@@ -130,3 +130,11 @@ The first `hc wait` right after `hc send` (spike-a, turn 0) returned at once wit
 - The first `hc wait` after `hc send` can return early with `reason: "message"`.
 - The brief files first came out empty: in this shell `cat` is aliased to `bat`, which failed. Write briefs with the Write tool or `/bin/cat`.
 - Another terminal (t6q) appeared during the run. It was not mine and was not touched.
+
+## Addendum: ephemeral space per task
+
+`herdr-app do space.new --name <n> --folder <repo> --argv '["claude","--model","haiku"]' --task "<first message>" --focus false`
+returned `{"space": "...", "tab": "...", "terminal": "t6w"}`. The terminal started the agent with the
+task as its first message, `hc wait <terminal>` returned `reason: "status"`, `status: "done"` at
+turn 1, and `herdr-app do space.close --id <space> --confirmed true` returned `{"ok": true}`. The
+space was gone from `herdr-app ls` `spaces`; the app keeps a line in its `recent` list for it.

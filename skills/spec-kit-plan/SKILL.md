@@ -193,7 +193,8 @@ plan: "[[<prefix>-plan]]"
 
 # Tasks: <title>
 
-The runner (`spec-kit-run`) is the only writer of the `status`, `attempts` and `pr` segments.
+The runner (`spec-kit-run`) is the only writer of the `status`, `attempts`, `pr`, `space` and
+`term` segments.
 
 - [ ] [[<prefix>-plan#Task 1]] · T1 · repo ../app · tier sonnet · gate pr · status pending
 - [ ] [[<prefix>-plan#Task 2]] · T2 · needs T1 · repo ../web · tier haiku · gate cmd:pnpm test · status pending
@@ -206,7 +207,8 @@ The runner parses these lines, so keep to this grammar.
 - A line is `- [ ] [[<prefix>-plan#Task <n>]]` followed by segments, each preceded by ` · `.
 - Segments: `T<n>` (the task ID); `needs <ID>[@pr-ready|@merged], ...`; `repo <path>`;
   `tier haiku|sonnet|opus`; `gate cmd:<command>|pr|manual`;
-  `status pending|running|waiting|done|blocked`; `attempts <tier>[>tier...]`; `pr <url>`.
+  `status pending|running|waiting|done|blocked`; `attempts <tier>[>tier...]`; `pr <url>`;
+  `space <id>` and `term <addr>` (the running task's ephemeral space and terminal).
 - The runner ticks the checkbox when `status done`. Unknown segments are ignored.
 
 ## Red flags

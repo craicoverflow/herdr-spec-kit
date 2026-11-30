@@ -5,7 +5,7 @@ Spec-driven development skills and a task runner for agents in [Herdr](https://h
 An idea becomes a spec, the spec becomes a plan and a tasks file, and a Herdr-aware coordinator
 dispatches each task, serially and in dependency order, to the cheapest capable model. It checks a
 gate, escalates a tier on failure, and records status in the tasks file. It drives agents with the Herdr Core
-`hc` CLI (`hc run`, `hc send`, `hc wait`); it does not depend on `herdr-task`.
+`hc` CLI and the app's `herdr-app do space.new` / `space.close`; it does not depend on `herdr-task`.
 
 ## Skills
 
@@ -15,7 +15,7 @@ gate, escalates a tier on failure, and records status in the tasks file. It driv
 | 1 | `spec-kit-spec` | Writes the spec, runs `spec-kit-review` on it, and gets your approval. |
 | 1 | `spec-kit-review` | Fresh-context spec review. Blockers and suggestions; never edits. |
 | 2 | `spec-kit-plan` | Writes the plan, the tasks file (repo, tier, gate, needs per task) and one brief per task. Dispatches nothing. |
-| 3 | `spec-kit-run` | The coordinator. Dispatches tasks as `hc` terminals, checks gates, escalates tiers. |
+| 3 | `spec-kit-run` | The coordinator. Runs each task in its own ephemeral Herdr space, checks gates, escalates tiers. |
 | 3 | `spec-kit-build` | What each worker follows: thin slices, tests first, handoff note. |
 
 Tiers are `haiku`, `sonnet`, `opus`. Effort is fixed per tier in your local config, not per task.
