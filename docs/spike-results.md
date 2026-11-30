@@ -4,8 +4,8 @@ Status: COMPLETE for experiments 1 to 7, after the user trusted the repo. Cleanu
 
 ## Run history and cwd
 
-- Run 1: cwd = repo (`/Users/endaphelan/code/github.com/craicoverflow/herdr-spec-kit`), untrusted. Blocked on "trust this folder".
-- Run 2: cwd = `/Users/endaphelan`. The coordinator said this was trusted. It was not: same dialog ("This is your home folder, so Yes lasts for this session only."). Esc exited Claude. Nothing answered.
+- Run 1: cwd = repo (`<repo>`), untrusted. Blocked on "trust this folder".
+- Run 2: cwd = `~`. The coordinator said this was trusted. It was not: same dialog ("This is your home folder, so Yes lasts for this session only."). Esc exited Claude. Nothing answered.
 - Run 3 (final): cwd = repo, after the user trusted it. No dialog. Experiments 2 to 7 ran here.
 
 Finding for the coordinator: a fresh, untrusted cwd (repo or home) goes to `status: {state: "blocked", kind: "permission", msg: "trust this folder"}`. `hc wait` returns at once with `reason: "status"`. Pressing esc on that dialog exits Claude (`reason: "exited"`, exit 0), so it is not a safe back-out. A coordinator must pre-trust its work dirs.
@@ -25,7 +25,7 @@ Finding for the coordinator: a fresh, untrusted cwd (repo or home) goes to `stat
 | Wait on an idle/done agent | Returns at once with the current state. Does not hang. | Experiment 4 |
 | Send then wait, race | Mostly reliable, but see the race note below. | Experiment 4 |
 | Read brief outside cwd | Yes, no dialog. Brief in scratch dir was read, and handoff written there with no prompt. Auto mode showed "Allowed by auto mode". | Experiment 3, screen |
-| Write outside cwd | Yes, same as above (`/private/tmp/...` scratch dir). | handoff-1.md |
+| Write outside cwd | Yes, same as above (`<scratch dir>` scratch dir). | handoff-1.md |
 | Permission prompt (touch in ~/Library) | No prompt. Auto mode approved it; the file was created. Blocked detection was not exercised. | Experiment 5 |
 | Kill and remove | `hc kill` gives `reason: "killed"`, `state: "finished"`, `exit_code: 129`. `hc rm` gives `{"removed":...}`. | Cleanup |
 
@@ -34,7 +34,7 @@ Finding for the coordinator: a fresh, untrusted cwd (repo or home) goes to `stat
 Start (run 3, spike-a):
 
 ```
-{"address":"t6r","agent":"claude","cwd":"/Users/endaphelan/code/github.com/craicoverflow/herdr-spec-kit","name":"spike-a","state":"live","turn":0}
+{"address":"t6r","agent":"claude","cwd":"<repo>","name":"spike-a","state":"live","turn":0}
 ```
 
 `hc get` at t+10 s, idle:
