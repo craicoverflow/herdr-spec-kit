@@ -18,7 +18,9 @@ commands return JSON: read IDs from responses, never guess them.
 - `plans/<prefix>-tasks.md` and its briefs exist and the plan's `status` is approved. If not, send
   the person to `spec-kit-plan`.
 - Local config at `~/.config/herdr-spec-kit/config.toml` (see `config.example.toml`) gives the
-  `pr-loop` command, the per-tier effort and the timeouts. It is machine-local and never committed.
+  per-tier effort and the timeouts. The `pr` gate's rule is a separate local file,
+  `~/.config/herdr-spec-kit/gates/pr.md` (see `docs/extending-gates.md`). Both are machine-local
+  and never committed.
 
 ## The loop
 
@@ -66,11 +68,13 @@ On wake, inspect the state with `herdr agent get <name>`:
 
 - `cmd:<command>`: run it in the task's repo (`herdr pane run` in a fresh sibling pane, then
   `pane wait-output`, or plain shell if you have it). Exit 0 passes.
-- `pr-loop`: read the PR URL from the handoff, record it as `pr <url>`, then prompt the same agent
-  to run the configured review-fix loop for it. Passes when the bot approves and CI is green; that
-  state comes from the forge, not from the agent's own say-so. Bound it by `pr_loop_timeout`, not by
-  counting rounds. UNVERIFIED: whether the loop can be driven by `agent prompt --wait` and how to
-  know it finished.
+- `pr`: read the PR URL from the handoff and record it as `pr <url>`. Read the rule from
+  `~/.config/herdr-spec-kit/gates/pr.md`, replace `{pr}` with the URL, and prompt the same agent
+  with it. The kit ships no rule: if the file is missing, set `status waiting`, notify the person
+  and move on; never invent one. The agent ends with `gate: pass` or `gate: fail <why>`. Treat
+  that as a claim and confirm the PR state with the forge CLI where you can. Bound the wait by
+  `gates.pr.timeout_minutes`, not by counting rounds. UNVERIFIED: whether a long-running rule can
+  be driven by `agent prompt --wait` and how to know it finished.
 - `manual`: set `status waiting` and notify the person.
 
 Trust the gate, not the agent's "done". Check that the handoff file exists and says `done`.

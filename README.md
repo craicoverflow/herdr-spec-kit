@@ -20,7 +20,8 @@ gate, escalates a tier on failure, and records status in the tasks file. It uses
 | 3 | `spec-kit-build` | What each worker follows: thin slices, tests first, handoff note. |
 
 Tiers are `haiku`, `sonnet`, `opus`. Effort is fixed per tier in your local config, not per task.
-Gates are `cmd:<command>`, `pr-loop` (PR bot approves and CI green) or `manual`.
+Gates are `cmd:<command>`, `pr` or `manual`. The `pr` gate's rule is not shipped: you supply it
+locally (see [docs/extending-gates.md](docs/extending-gates.md)).
 
 ## Status
 

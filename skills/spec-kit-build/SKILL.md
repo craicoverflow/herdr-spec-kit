@@ -15,7 +15,7 @@ your handoff. Work from the brief alone.
   your handoff. Don't build it.
 - **Work on your own branch** `<prefix>/T<n>`, created from the base the brief names. Don't touch
   other branches.
-- **Never merge.** If the gate is `pr-loop`, push your task branch and open a pull request, then
+- **Never merge.** If the gate is `pr`, push your task branch and open a pull request, then
   stop. Otherwise don't push.
 - **Don't start other agents** unless the task says so.
 - **If you're blocked or the task is unclear, ask the user** and wait. Don't guess and don't go
@@ -51,7 +51,7 @@ If a slice goes wrong, stop. Find the root cause and revert to the last good com
 ## 4. Finish
 
 1. Run the full tests, linters and build one last time. Everything committed, tree clean.
-2. If the gate is `pr-loop`: push your branch and open the PR.
+2. If the gate is `pr`: push your branch and open the PR.
 3. **Write your handoff** to the path the brief gives, then say "done" in your final message.
 
 Handoff format, short and for the next agent, not for a human reader:

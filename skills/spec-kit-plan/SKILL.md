@@ -59,8 +59,8 @@ medium).
 Every task has a gate: how the runner decides it is done. Never leave it empty.
 
 - `cmd:<command>`: an executable check run in the task's repo (tests, typecheck). Exit 0 passes.
-- `pr-loop`: the task opens a PR, then the review-fix loop from the runner's local config runs
-  until the review bot approves and CI is green. Use for most code tasks in repos with a PR bot.
+- `pr`: the task opens a PR, then a rule supplied on the user's machine (not part of this kit, see
+  `docs/extending-gates.md`) drives it to ready. Use for most code tasks in repos that gate on PRs.
 - `manual`: the person confirms. Use only when nothing can be checked, and say why.
 
 ## Needs
@@ -122,7 +122,7 @@ Follow the `spec-kit-build` skill.
 - <rules from AGENTS.md / CLAUDE.md that apply>
 
 ## Gate
-<cmd:<command> | pr-loop | manual>
+<cmd:<command> | pr | manual>
 
 ## Handoff
 Write your handoff to `<absolute path>/plans/<prefix>-handoffs/T<n>.md`.
@@ -165,7 +165,7 @@ tasks: "[[<prefix>-tasks]]"
 **Files likely touched:** `<path>`
 **Size:** XS | S | M
 **Tier:** haiku | sonnet | opus: <one-line reason>
-**Gate:** cmd:<command> | pr-loop | manual: <one-line reason>
+**Gate:** cmd:<command> | pr | manual: <one-line reason>
 
 ### Checkpoint: after Tasks 1-3
 - [ ] Tests pass and it builds
@@ -195,7 +195,7 @@ plan: "[[<prefix>-plan]]"
 
 The runner (`spec-kit-run`) is the only writer of the `status`, `attempts` and `pr` segments.
 
-- [ ] [[<prefix>-plan#Task 1]] · T1 · repo ../app · tier sonnet · gate pr-loop · status pending
+- [ ] [[<prefix>-plan#Task 1]] · T1 · repo ../app · tier sonnet · gate pr · status pending
 - [ ] [[<prefix>-plan#Task 2]] · T2 · needs T1 · repo ../web · tier haiku · gate cmd:pnpm test · status pending
 ````
 
@@ -205,7 +205,7 @@ The runner parses these lines, so keep to this grammar.
 
 - A line is `- [ ] [[<prefix>-plan#Task <n>]]` followed by segments, each preceded by ` · `.
 - Segments: `T<n>` (the task ID); `needs <ID>[@pr-ready|@merged], ...`; `repo <path>`;
-  `tier haiku|sonnet|opus`; `gate cmd:<command>|pr-loop|manual`;
+  `tier haiku|sonnet|opus`; `gate cmd:<command>|pr|manual`;
   `status pending|running|waiting|done|blocked`; `attempts <tier>[>tier...]`; `pr <url>`.
 - The runner ticks the checkbox when `status done`. Unknown segments are ignored.
 

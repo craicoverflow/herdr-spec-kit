@@ -8,7 +8,7 @@ Extend the task template with structured fields. The planner fills `tier` and `g
 
 ```
 id, repo, needs[], tier (haiku|sonnet|opus),
-gate (cmd:<command> | pr-loop), status (pending|running|waiting|done|blocked),
+gate (cmd:<command> | pr), status (pending|running|waiting|done|blocked),
 pr, handoff
 ```
 
@@ -24,7 +24,7 @@ A thin Claude coordinator in a Herdr pane loops through ready tasks:
 
 ### Gates
 - `cmd:<command>`: tasks with a natural executable check (tests, typecheck).
-- `pr-loop`: the task opens a PR and a review-fix loop runs until the review bot approves and CI is green. The concrete command is local config, not part of the tracked spec. If the bot has not approved after N rounds, escalate the tier.
+- `pr`: the task opens a PR, then a rule supplied only on the user's machine drives it to ready. The kit ships the contract, not the rule (see `docs/extending-gates.md`). If the gate has not passed within a timeout, escalate the tier.
 
 ### Cross-repo edges
 `needs: A.T3@pr-ready` (default) or `needs: A.T3@merged` (opt-in per edge).
@@ -43,7 +43,7 @@ Long-lived by default, `/clear` at task boundaries (especially after long waits)
 - [ ] Haiku plus a gate handles "trivial" tasks. Run 5-10 real ones and count escapes.
 - [ ] Handoff notes give cold agents enough context.
 - [ ] The planner can write a usable `gate` for most tasks.
-- [ ] A cheaper-tier agent can drive the review-fix loop to approval. Measure rounds per tier.
+- [ ] A cheaper-tier agent can drive a `pr` gate rule to a pass. Measure time and retries per tier.
 - [ ] Attaching to and taking over panes is something actually used. If not, plain Claude subagents with a `model` param are simpler.
 
 ## MVP Scope
@@ -61,7 +61,7 @@ Prove it on one real multi-task plan across two repos.
 - Employer-specific tooling in tracked files: gate commands live in local config.
 
 ## Open Questions
-- Round cap on `pr-loop` before escalating a tier?
+- Round cap on `pr` before escalating a tier?
 - `pr-ready` cross-repo edges: stacked branches or checked-out dependency?
 - Who writes handoff notes: the agent or the coordinator?
 - ~~Relationship to `herdr-specd`~~ Resolved: this repo is its successor. No Herdr.app mod or layout, and no dependency on `herdr-task` (it is not part of Herdr core). Only `herdr pane` and `herdr agent` are used. The interview, spec and review skills are carried over with a rename; plan and build are rewritten around the tasks file; `spec-kit-run` is the new coordinator.
