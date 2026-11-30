@@ -1,6 +1,6 @@
 ---
 name: spec-kit-run
-description: The coordinator. Use when plans/<name>-tasks.md exists and the person wants it run. Walks the tasks serially in dependency order, starts each task's agent in a Herdr Core terminal in the task's repo on its chosen model tier (hc run), waits for it (hc wait), checks the gate, escalates a tier on failure, and records status in the tasks file. Needs Herdr Core (HC_TERMINAL_SOCKET). Behavior marked UNVERIFIED was not exercised by the spike.
+description: The coordinator. Use when plans/<name>-tasks.md exists and the person wants it run. Walks the tasks serially in dependency order, starts each task's agent in a Herdr Core terminal in the task's repo on its chosen model tier (hc run), waits for it (hc wait), checks the gate, escalates a tier on failure, and records status in the tasks file. Needs Herdr Core (HC_TERMINAL_SOCKET). Assumes agents run in auto mode.
 ---
 
 # spec-kit-run
@@ -16,6 +16,9 @@ You drive agents with the `hc` CLI (Herdr Core). Facts below come from `docs/spi
 - `test -n "${HC_TERMINAL_SOCKET:-}"`. If empty, say you are not in Herdr Core and stop.
 - `plans/<prefix>-tasks.md` and its briefs exist and the plan's `status` is approved. If not, send
   the person to `spec-kit-plan`.
+- Agents run in **auto mode** (the spike and this design assume it), so they do not stop for
+  routine permission prompts. In other modes a task can block mid-way on a prompt; treat that as
+  `blocked` and tell the person.
 - Every repo a task uses is **trusted by Claude Code**. A fresh, untrusted folder (even the home
   folder) blocks the agent on a "trust this folder" dialog before it reads any prompt. You cannot
   and must not answer it: trusting a folder changes the person's settings. You find out by
@@ -62,9 +65,8 @@ Repeat until no task is `pending`, `running` or `waiting`:
 4. For a retry after escalation, the prompt also says what the previous attempt's gate reported
    and points to its handoff, if one was written.
 
-Briefs outside the repo are readable and handoffs writable without a dialog (verified in auto
-mode). UNVERIFIED in other permission modes: if the agent blocks on it, inline the brief text in
-the prompt.
+Briefs outside the repo are readable and handoffs writable without a dialog in auto mode
+(verified).
 
 ## Waiting
 
@@ -84,11 +86,10 @@ Read `reason`, `status` and `turn`:
   - "trust this folder": set `status blocked`, `hc kill` and `hc rm` the terminal, and tell the
     person which folder to trust (run `claude` in it once and accept).
   - anything else: set `status blocked`, leave the terminal open for the person, and report it.
-    UNVERIFIED: how a mid-task permission dialog looks, because the spike ran in auto mode.
 - `reason: "exited"`: the program ended. Treat it as a failed attempt unless the handoff file says
   `done`.
 - Timeout check-in with no result: keep waiting until the task's `agent_timeout_minutes`, then treat
-  it as a failed attempt. UNVERIFIED: timeout and error reasons were not observed.
+  it as a failed attempt. Timeout and error reasons were not observed.
 
 ## Gate
 
@@ -99,8 +100,9 @@ Read `reason`, `status` and `turn`:
   agent. The kit ships no rule: if the file is missing, set `status waiting` and tell the person;
   never invent one. The agent ends with `gate: pass` or `gate: fail <why>`: read only the last
   lines of `hc read`. Treat that as a claim and confirm the PR state with the forge CLI where you
-  can. Wait as above, bounded by `gates.pr.timeout_minutes`. UNVERIFIED: how a long-running rule
-  (for example one that loops) shows in `hc wait` between its iterations.
+  can. Wait as above, bounded by `gates.pr.timeout_minutes`. Not tested: how a long-running rule
+  (for example one that loops) shows in `hc wait` between its iterations. Adjust this step the
+  first time you use it.
 - `manual`: set `status waiting` and tell the person.
 
 Trust the gate, not the agent's "done". Check that the handoff file exists and says `done`.

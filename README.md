@@ -27,8 +27,8 @@ locally (see [docs/extending-gates.md](docs/extending-gates.md)).
 
 `spec-kit-interview`, `-spec`, `-review` are carried over from `herdr-specd` with a rename. `-plan`
 and `-build` are rewritten for the tasks-file contract. `spec-kit-run` is built on the findings in
-[docs/spike-results.md](docs/spike-results.md). Not yet exercised: a blocked state on a real
-permission dialog, timeout and error reasons, and a long-running `pr` gate rule. Design notes:
+[docs/spike-results.md](docs/spike-results.md). Agents are assumed to run in auto mode. Not tested: timeout and error reasons, and a
+long-running `pr` gate rule. Design notes:
 [docs/ideas/herdr-task-runner.md](docs/ideas/herdr-task-runner.md).
 
 ## Config
