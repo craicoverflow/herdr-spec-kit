@@ -1,11 +1,11 @@
 ---
-name: spec-kit-interview
-description: Front door of the spec-kit workflow. Interviews the user one question at a time until the real intent is clear, optionally widens and narrows options, then hands off to spec-kit-spec to write the spec. Use when an ask is vague ("build me X"), when the user says "interview me" or "grill me", or before any spec, plan or code exists.
+name: interview
+description: Front door of the spec-kit workflow. Interviews the user one question at a time until the real intent is clear, optionally widens and narrows options, then hands off to spec to write the spec. Use when an ask is vague ("build me X"), when the user says "interview me" or "grill me", or before any spec, plan or code exists.
 ---
 
-# spec-kit-interview
+# interview
 
-Find out what the user wants, not what they think they should want. Then write it down with `spec-kit-spec`.
+Find out what the user wants, not what they think they should want. Then write it down with `spec`.
 
 Run only with a live user. In a non-interactive run, say the ask is underspecified and stop.
 
@@ -33,7 +33,7 @@ Run only with a live user. In a non-interactive run, say the ask is underspecifi
 
 ## Hand-off
 
-After the explicit yes, invoke the `spec-kit-spec` skill. Pass it the confirmed restate and the Jira ID, if you have one. Write no spec before the yes.
+After the explicit yes, invoke the `spec` skill. Pass it the confirmed restate and the Jira ID, if you have one. Write no spec before the yes.
 
 ## Red flags
 

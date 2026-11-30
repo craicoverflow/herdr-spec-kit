@@ -1,20 +1,20 @@
 ---
-name: spec-kit-plan
-description: Turns an approved spec into a plan, a tasks file and one stand-alone brief per task. Use when specs/<name>-spec.md exists and the work needs breaking into vertical slices that run in dependency order. Writes plans/<name>-plan.md, plans/<name>-tasks.md and plans/<name>-briefs/T<n>.md with a repo, a model tier and a gate per task. Does not dispatch anything: spec-kit-run does.
+name: plan
+description: Turns an approved spec into a plan, a tasks file and one stand-alone brief per task. Use when specs/<name>-spec.md exists and the work needs breaking into vertical slices that run in dependency order. Writes plans/<name>-plan.md, plans/<name>-tasks.md and plans/<name>-briefs/T<n>.md with a repo, a model tier and a gate per task. Does not dispatch anything: run does.
 ---
 
-# spec-kit-plan
+# plan
 
 Reads one spec, slices the work vertically, and chooses a repo, a model tier and a gate for each
 task. It writes three things: the plan, the tasks file and a brief per task. It stops there. The
-person reviews the tier and gate columns, then runs `spec-kit-run`.
+person reviews the tier and gate columns, then runs `run`.
 
 ## When to use
 
 - `specs/<name>-spec.md` exists, is `status: approved`, and the work needs breaking into tasks.
 - A task feels too big to start.
 
-Not for a one-file change with obvious scope. No spec yet: use `spec-kit-spec` first.
+Not for a one-file change with obvious scope. No spec yet: use `spec` first.
 
 ## Where files live
 
@@ -30,7 +30,7 @@ specs/<prefix>-spec.md
 plans/<prefix>-plan.md
 plans/<prefix>-tasks.md
 plans/<prefix>-briefs/T1.md, T2.md, ...
-plans/<prefix>-handoffs/          (created and filled by spec-kit-run)
+plans/<prefix>-handoffs/          (created and filled by run)
 ```
 
 The prefix is the spec's file name without `-spec.md`. Take it from the spec; never rename it.
@@ -85,21 +85,21 @@ code: stack its branch on the other task's branch, or check that branch out. Nev
 5. **Write the tasks file** from the tasks template, one line per task.
 6. **Write one brief per task** to `plans/<prefix>-briefs/T<n>.md` from the brief template.
 7. **Stop.** Tell the user the tier and gate columns are ready to review, and that the next skill is
-   `spec-kit-run`. Do not start any agent.
+   `run`. Do not start any agent.
 
 ## The task brief
 
 A worker may run in a different repo and has not read the plan. The brief stands alone: it says what
 the task is, the files in and out of scope, the acceptance criteria, the verification commands, the
 spec boundaries that apply, the repo rules that matter, the gate, the handoff path and which earlier
-handoffs to read. It tells the worker to follow `spec-kit-build`.
+handoffs to read. It tells the worker to follow `herdr-spec-kit:build`.
 
 ````markdown
 # <Task title>
 
 <One paragraph: what this task delivers and why.>
 
-Follow the `spec-kit-build` skill.
+Follow the `herdr-spec-kit:build` skill.
 
 ## Scope
 - In: <files and areas>
@@ -193,7 +193,7 @@ plan: "[[<prefix>-plan]]"
 
 # Tasks: <title>
 
-The runner (`spec-kit-run`) is the only writer of the `status`, `attempts`, `pr`, `space` and
+The runner (`run`) is the only writer of the `status`, `attempts`, `pr`, `space` and
 `term` segments.
 
 - [ ] [[<prefix>-plan#Task 1]] · T1 · repo ../app · tier sonnet · gate pr · status pending
