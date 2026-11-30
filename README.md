@@ -12,7 +12,7 @@ gate, escalates a tier on failure, and records status in the tasks file. It driv
 | Step | Skill | What it does |
 |---|---|---|
 | 1 | `spec-kit-interview` | Asks one question at a time until the intent is clear, then hands off to `spec-kit-spec`. |
-| 1 | `spec-kit-spec` | Writes the spec, runs `spec-kit-review` on it, and gets your approval. |
+| 1 | `spec-kit-spec` | Dispatches a drafter agent (model and effort chosen from the spec) that writes and reviews the spec; the coordinator relays the result and gets your approval. |
 | 1 | `spec-kit-review` | Fresh-context spec review. Blockers and suggestions; never edits. |
 | 2 | `spec-kit-plan` | Writes the plan, the tasks file (repo, tier, gate, needs per task) and one brief per task. Dispatches nothing. |
 | 3 | `spec-kit-run` | The coordinator. Runs each task in its own ephemeral Herdr space, checks gates, escalates tiers. |
