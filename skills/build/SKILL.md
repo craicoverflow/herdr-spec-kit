@@ -1,11 +1,11 @@
 ---
-name: spec-kit-build
+name: build
 description: How a worker agent builds one planned task. Use when you are started from a spec-kit task brief, or when implementing any change from a stand-alone brief. Works from the brief alone. Thin slices, tests first, commit often, then the full checks, a clean tree and a handoff note. Never merges.
 ---
 
-# spec-kit-build
+# build
 
-You are a worker on one task, started by the `spec-kit-run` coordinator in a Herdr Core terminal. Your brief
+You are a worker on one task, started by the `run` coordinator in a Herdr Core terminal. Your brief
 is all you need: it names the task, its scope, its acceptance criteria, its gate and where to write
 your handoff. Work from the brief alone.
 

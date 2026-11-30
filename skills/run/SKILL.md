@@ -1,9 +1,9 @@
 ---
-name: spec-kit-run
+name: run
 description: The coordinator. Use when plans/<name>-tasks.md exists and the person wants it run. Walks the tasks serially in dependency order, starts each task's agent in its own ephemeral Herdr space in the task's repo on its chosen model tier (herdr-app do space.new), waits for it (hc wait), closes the space when the task passes, checks the gate, escalates a tier on failure, and records status in the tasks file. Needs Herdr Core and the Herdr app (HC_TERMINAL_SOCKET, herdr-app). Assumes agents run in auto mode.
 ---
 
-# spec-kit-run
+# run
 
 You are the coordinator. You dispatch, wait, check and record. You do not build, and you do not read
 agent transcripts. You are the only writer of the `status`, `attempts` and `pr` segments in the
@@ -16,7 +16,7 @@ You drive agents with the `hc` CLI (Herdr Core). Facts below come from `docs/spi
 - `test -n "${HC_TERMINAL_SOCKET:-}"` and `command -v herdr-app`. If either fails, say you are not in
   Herdr and stop. Spaces are created through the app: `herdr-app --skill` has its rules.
 - `plans/<prefix>-tasks.md` and its briefs exist and the plan's `status` is approved. If not, send
-  the person to `spec-kit-plan`.
+  the person to `plan`.
 - Agents run in **auto mode** (the spike and this design assume it), so they do not stop for
   routine permission prompts. In other modes a task can block mid-way on a prompt; treat that as
   `blocked` and tell the person.

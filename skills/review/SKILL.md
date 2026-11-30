@@ -1,16 +1,16 @@
 ---
-name: spec-kit-review
-description: Reviews a spec before the user approves it. Use at the end of spec-kit-spec, when the spec is drafted. A fresh agent that has not seen the interview reads the spec as a worker would and returns blockers and suggestions in under about 30 lines. Never edits the spec.
+name: review
+description: Reviews a spec before the user approves it. Use at the end of spec, when the spec is drafted. A fresh agent that has not seen the interview reads the spec as a worker would and returns blockers and suggestions in under about 30 lines. Never edits the spec.
 ---
 
-# spec-kit-review
+# review
 
 A review of a drafted spec, run by an agent that has not seen the interview. It reads the spec the way a worker would: with nothing but the file and the specs it builds on. It reports what would stop or mislead that worker. It never edits the spec.
 
 ## Who runs it
 
 - **Fresh context.** Run it in a subagent where your CLI has one. Pass it the spec path, the paths of any specs it builds on, and this skill. Do not pass the interview or your own notes: the reviewer's value is that it only knows what the spec says.
-- **No subagent?** Tell the user to run the review in a new session: open a fresh session in the same project and run `spec-kit-review` on the spec path.
+- **No subagent?** Tell the user to run the review in a new session: open a fresh session in the same project and run `review` on the spec path.
 - **Model.** Use the strongest model available, at `high` effort (in Claude Code, Opus 5.5 at `high`).
 - **Read-only.** Never dispatch the review as a task: it is read-only and must not open a branch or a pull request.
 
@@ -34,7 +34,7 @@ A review of a drafted spec, run by an agent that has not seen the interview. It 
 Under about 30 lines, in this shape:
 
 ```text
-spec-kit-review: <spec name>
+review: <spec name>
 Blockers (the author must fix before approval)
   1. <check number> <where in the spec>: <what is wrong, and what would fix it>
 Suggestions (optional)

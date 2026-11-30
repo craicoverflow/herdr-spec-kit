@@ -1,9 +1,9 @@
 ---
-name: spec-kit-spec
-description: Writes the spec file, specs/<JIRA-ID>-<brief-description>-spec.md, with Obsidian frontmatter and wikilinks to the plan and tasks files. Use when the intent is clear and no spec exists, when spec-kit-interview hands off, or when the user asks for a spec or PRD.
+name: spec
+description: Writes the spec file, specs/<JIRA-ID>-<brief-description>-spec.md, with Obsidian frontmatter and wikilinks to the plan and tasks files. Use when the intent is clear and no spec exists, when interview hands off, or when the user asks for a spec or PRD.
 ---
 
-# spec-kit-spec
+# spec
 
 Write the spec before any code. The spec is the shared source of truth for what we build, why, and how we know it is done.
 
@@ -17,7 +17,7 @@ reviews it and fixes blockers. You never write the spec body and never read the 
 
 ## Steps
 
-1. **Confirm the intent.** If the user's intent is still vague, run `spec-kit-interview` first.
+1. **Confirm the intent.** If the user's intent is still vague, run `interview` first.
 2. **Get the Jira ID.** Take it from context: the branch name, a commit prefix, or the user's message. If none, ask: "Is there a Jira ID for this?" If the user says there is none, drop the prefix. Never guess one.
 3. **Pick the name.** `<JIRA-ID>-<brief-description>`, lowercase kebab-case for the description, e.g. `HS2-18-clean-home-guides`. Without a Jira ID, just `<brief-description>`. The same name is used for the plan and tasks files.
 4. **List your assumptions** (stack, platform, existing code you rely on). Ask the user to correct them before you dispatch.
@@ -33,18 +33,18 @@ reviews it and fixes blockers. You never write the spec body and never read the 
    | Cross-cutting, unclear or risky: migrations, concurrency, new architecture, several repos | `opus` | `medium` |
 
    When the call is close, go up one row. Left to your own judgment, never `haiku` (the spec is the source of truth) and never `xhigh` or `max`: those only on the user's say-so.
-7. **Dispatch the drafter** in an ephemeral space (needs Herdr Core and `herdr-app`, as in `spec-kit-run`):
+7. **Dispatch the drafter** in an ephemeral space (needs Herdr Core and `herdr-app`, as in `run`):
 
    ```sh
    herdr-app do space.new --name spec-<short-name> --folder <spec folder> --focus false \
      --argv '["claude","--model","<model>","--effort","<effort>"]' \
-     --task "Follow the spec-kit-spec drafter instructions. Read <absolute brief path>."
+     --task "Follow the spec drafter instructions. Read <absolute brief path>."
    ```
 
    Record the reply's `terminal` and `space`. If you are not in Herdr, draft it yourself with the
    drafter steps below, in a fresh subagent where your CLI has one.
 8. **Wait.** `hc wait <terminal> --json --timeout 180` as a background command, looped as in
-   `spec-kit-run` (`reason: "message"` is not a finish; never answer a dialog or press `esc`). On
+   `run` (`reason: "message"` is not a finish; never answer a dialog or press `esc`). On
    `done`, read **only** `specs/.drafts/<name>-result.md`. Do not read the transcript.
 9. **Relay to the user.** Show the result: the spec path, what the review found and fixed, and any
    suggestions left. Ask them to approve the file. To revise, `hc send <terminal>` the user's
@@ -52,7 +52,7 @@ reviews it and fixes blockers. You never write the spec body and never read the 
 10. **Approve.** Set `status: approved` in the spec's frontmatter (the only edit you make to it),
     close the space (`herdr-app do space.close --id <space> --confirmed true`, then `hc rm <terminal>`
     if listed), and delete `specs/.drafts/`.
-11. **Next step.** Tell the user the next skill is `spec-kit-plan`.
+11. **Next step.** Tell the user the next skill is `plan`.
 
 ## Drafter steps
 
@@ -77,8 +77,8 @@ The drafter reads only its brief and the files the brief names. It does not talk
    ---
    ```
 
-   The `plan` and `tasks` links name files that do not exist yet. `spec-kit-plan` creates them in `plans/` with the same prefix. Keep the quotes: bare `[[...]]` is invalid YAML.
-3. **Review the spec.** Run `spec-kit-review` on it in a fresh subagent on the strongest model at `high` effort. It returns blockers and suggestions and never edits the spec. Fix every blocker, then review again until none is left.
+   The `plan` and `tasks` links name files that do not exist yet. `plan` creates them in `plans/` with the same prefix. Keep the quotes: bare `[[...]]` is invalid YAML.
+3. **Review the spec.** Run `review` on it in a fresh subagent on the strongest model at `high` effort. It returns blockers and suggestions and never edits the spec. Fix every blocker, then review again until none is left.
 4. **Write `specs/.drafts/<name>-result.md`**, at most 15 lines: the spec path, the blockers fixed, the suggestions left, and open questions for the user. Then stop. On later feedback from the coordinator, revise the spec, review again, and rewrite the result.
 
 ## Keep it alive
