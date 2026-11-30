@@ -7,6 +7,18 @@ dispatches each task, serially and in dependency order, to the cheapest capable 
 gate, escalates a tier on failure, and records status in the tasks file. It drives agents with the Herdr Core
 `hc` CLI and the app's `herdr-app do space.new` / `space.close`; it does not depend on `herdr-task`.
 
+## Install
+
+As a Claude Code plugin:
+
+```sh
+/plugin install herdr-spec-kit --marketplace craicoverflow/herdr-spec-kit
+```
+
+The skills then appear namespaced, for example `/herdr-spec-kit:spec-kit-spec`. The skills refer to
+each other by their short names (`spec-kit-plan`); Claude resolves them. The runner needs Herdr Core
+(`hc`) and the Herdr app (`herdr-app`) on your PATH, which a plugin cannot install for you.
+
 ## Skills
 
 | Step | Skill | What it does |
