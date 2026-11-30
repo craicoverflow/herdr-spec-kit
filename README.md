@@ -1,7 +1,6 @@
 # herdr-spec-kit
 
-Spec-driven development skills and a task runner for agents in [Herdr](https://herdr.dev). Successor
-to `herdr-specd`, without the Herdr.app mod or layout.
+Spec-driven development skills and a task runner for agents in [Herdr](https://herdr.dev).
 
 An idea becomes a spec, the spec becomes a plan and a tasks file, and a Herdr-aware coordinator
 dispatches each task, serially and in dependency order, to the cheapest capable model. It checks a
@@ -25,8 +24,7 @@ locally (see [docs/extending-gates.md](docs/extending-gates.md)).
 
 ## Status
 
-`spec-kit-interview`, `-spec`, `-review` are carried over from `herdr-specd` with a rename. `-plan`
-and `-build` are rewritten for the tasks-file contract. `spec-kit-run` is built on the findings in
+`spec-kit-plan` and `-build` are built around the tasks-file contract. `spec-kit-run` is built on the findings in
 [docs/spike-results.md](docs/spike-results.md). Agents are assumed to run in auto mode. Not tested: timeout and error reasons, and a
 long-running `pr` gate rule. Design notes:
 [docs/ideas/herdr-task-runner.md](docs/ideas/herdr-task-runner.md).
@@ -35,3 +33,7 @@ long-running `pr` gate rule. Design notes:
 
 Copy `config.example.toml` to `~/.config/herdr-spec-kit/config.toml`. It holds machine-specific
 settings such as per-tier effort and timeouts. The `pr` gate rule is a separate local file. Never commit your copy.
+
+## License
+
+[MIT](LICENSE)
