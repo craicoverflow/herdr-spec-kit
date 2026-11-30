@@ -33,4 +33,4 @@ behavior is marked UNVERIFIED until the spike in
 ## Config
 
 Copy `config.example.toml` to `~/.config/herdr-spec-kit/config.toml`. It holds machine-specific
-settings such as the PR review loop command. Never commit your copy.
+settings such as per-tier effort and timeouts. The `pr` gate rule is a separate local file. Never commit your copy.
