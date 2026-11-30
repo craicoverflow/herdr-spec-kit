@@ -1,0 +1,11 @@
+{
+  "name": "herdr-spec-kit",
+  "owner": { "name": "craicoverflow" },
+  "plugins": [
+    {
+      "name": "herdr-spec-kit",
+      "source": "./",
+      "description": "Spec-driven development skills and a task runner for agents in Herdr"
+    }
+  ]
+}
