@@ -5,8 +5,8 @@ to `herdr-specd`, without the Herdr.app mod or layout.
 
 An idea becomes a spec, the spec becomes a plan and a tasks file, and a Herdr-aware coordinator
 dispatches each task, serially and in dependency order, to the cheapest capable model. It checks a
-gate, escalates a tier on failure, and records status in the tasks file. It uses only Herdr core
-(`herdr pane`, `herdr agent`); it does not depend on `herdr-task`.
+gate, escalates a tier on failure, and records status in the tasks file. It drives agents with the Herdr Core
+`hc` CLI (`hc run`, `hc send`, `hc wait`); it does not depend on `herdr-task`.
 
 ## Skills
 
@@ -16,7 +16,7 @@ gate, escalates a tier on failure, and records status in the tasks file. It uses
 | 1 | `spec-kit-spec` | Writes the spec, runs `spec-kit-review` on it, and gets your approval. |
 | 1 | `spec-kit-review` | Fresh-context spec review. Blockers and suggestions; never edits. |
 | 2 | `spec-kit-plan` | Writes the plan, the tasks file (repo, tier, gate, needs per task) and one brief per task. Dispatches nothing. |
-| 3 | `spec-kit-run` | The coordinator. Dispatches tasks in Herdr panes, checks gates, escalates tiers. **Draft.** |
+| 3 | `spec-kit-run` | The coordinator. Dispatches tasks as `hc` terminals, checks gates, escalates tiers. |
 | 3 | `spec-kit-build` | What each worker follows: thin slices, tests first, handoff note. |
 
 Tiers are `haiku`, `sonnet`, `opus`. Effort is fixed per tier in your local config, not per task.
@@ -26,9 +26,10 @@ locally (see [docs/extending-gates.md](docs/extending-gates.md)).
 ## Status
 
 `spec-kit-interview`, `-spec`, `-review` are carried over from `herdr-specd` with a rename. `-plan`
-and `-build` are rewritten for the tasks-file contract. `spec-kit-run` is a draft: its Herdr
-behavior is marked UNVERIFIED until the spike in
-[docs/ideas/herdr-task-runner.md](docs/ideas/herdr-task-runner.md) confirms it.
+and `-build` are rewritten for the tasks-file contract. `spec-kit-run` is built on the findings in
+[docs/spike-results.md](docs/spike-results.md). Not yet exercised: a blocked state on a real
+permission dialog, timeout and error reasons, and a long-running `pr` gate rule. Design notes:
+[docs/ideas/herdr-task-runner.md](docs/ideas/herdr-task-runner.md).
 
 ## Config
 

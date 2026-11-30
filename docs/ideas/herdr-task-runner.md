@@ -12,7 +12,7 @@ gate (cmd:<command> | pr), status (pending|running|waiting|done|blocked),
 pr, handoff
 ```
 
-A thin Claude coordinator in a Herdr pane loops through ready tasks:
+A thin Claude coordinator in a Herdr Core terminal loops through ready tasks:
 
 1. Start an agent pane in the task's repo.
 2. Prompt it with the task plus prior handoff notes.
@@ -64,6 +64,6 @@ Prove it on one real multi-task plan across two repos.
 - Round cap on `pr` before escalating a tier?
 - `pr-ready` cross-repo edges: stacked branches or checked-out dependency?
 - Who writes handoff notes: the agent or the coordinator?
-- ~~Relationship to `herdr-specd`~~ Resolved: this repo is its successor. No Herdr.app mod or layout, and no dependency on `herdr-task` (it is not part of Herdr core). Only `herdr pane` and `herdr agent` are used. The interview, spec and review skills are carried over with a rename; plan and build are rewritten around the tasks file; `spec-kit-run` is the new coordinator.
+- ~~Relationship to `herdr-specd`~~ Resolved: this repo is its successor. No Herdr.app mod or layout, and no dependency on `herdr-task` (it is not part of Herdr Core). Agents are driven with the `hc` CLI (`hc run`, `hc send`, `hc wait`); the separate `herdr` multiplexer CLI is not used. The interview, spec and review skills are carried over with a rename; plan and build are rewritten around the tasks file; `spec-kit-run` is the new coordinator.
 - Can an agent in a repo read a brief file that lives in the spec folder without a permission dialog, or must the brief be inlined in the prompt?
 - How to set per-tier effort on the agent (`agent start -- <native args>`), and whether `--model` takes the aliases directly.

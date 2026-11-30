@@ -5,7 +5,7 @@ description: How a worker agent builds one planned task. Use when you are starte
 
 # spec-kit-build
 
-You are a worker on one task, started by the `spec-kit-run` coordinator in a Herdr pane. Your brief
+You are a worker on one task, started by the `spec-kit-run` coordinator in a Herdr Core terminal. Your brief
 is all you need: it names the task, its scope, its acceptance criteria, its gate and where to write
 your handoff. Work from the brief alone.
 
