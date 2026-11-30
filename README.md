@@ -15,8 +15,8 @@ As a Claude Code plugin:
 /plugin install herdr-spec-kit --marketplace craicoverflow/herdr-spec-kit
 ```
 
-The skills then appear namespaced, for example `/herdr-spec-kit:spec-kit-spec`. The skills refer to
-each other by their short names (`spec-kit-plan`); Claude resolves them. The runner needs Herdr Core
+The skills are namespaced by the plugin: `/herdr-spec-kit:interview`, `:spec`, `:review`, `:plan`,
+`:run` and `:build`. They refer to each other by short name (`plan`); Claude resolves them. The runner needs Herdr Core
 (`hc`) and the Herdr app (`herdr-app`) on your PATH, which a plugin cannot install for you.
 
 ## Skills
