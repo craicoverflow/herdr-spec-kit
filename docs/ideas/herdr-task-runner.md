@@ -20,7 +20,7 @@ A thin Claude coordinator in a Herdr pane loops through ready tasks:
 4. Run the gate.
 5. Pass: record `done` and the handoff note. Fail: retry one tier up (Haiku -> Sonnet -> Opus), then stop and ask.
 
-`tasks.md` is both the dashboard and the resume point.
+`tasks.md` is both the dashboard and the resume point. The coordinator is its only writer: workers report through a handoff file, so there is one writer and no races.
 
 ### Gates
 - `cmd:<command>`: tasks with a natural executable check (tests, typecheck).
@@ -64,4 +64,6 @@ Prove it on one real multi-task plan across two repos.
 - Round cap on `pr-loop` before escalating a tier?
 - `pr-ready` cross-repo edges: stacked branches or checked-out dependency?
 - Who writes handoff notes: the agent or the coordinator?
-- Relationship to `herdr-specd`, which already has spec -> plan -> tasks, per-task tier/effort/repo, `herdr-task add --after`, and `specd-build`. Extend it, fork from it, or keep this repo as a separate skill set that targets the same Herdr task primitives?
+- ~~Relationship to `herdr-specd`~~ Resolved: this repo is its successor. No Herdr.app mod or layout, and no dependency on `herdr-task` (it is not part of Herdr core). Only `herdr pane` and `herdr agent` are used. The interview, spec and review skills are carried over with a rename; plan and build are rewritten around the tasks file; `spec-kit-run` is the new coordinator.
+- Can an agent in a repo read a brief file that lives in the spec folder without a permission dialog, or must the brief be inlined in the prompt?
+- How to set per-tier effort on the agent (`agent start -- <native args>`), and whether `--model` takes the aliases directly.
