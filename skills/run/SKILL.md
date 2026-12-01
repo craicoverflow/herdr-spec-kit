@@ -1,20 +1,23 @@
 ---
 name: run
-description: The coordinator. Use when plans/<name>-tasks.md exists and the person wants it run. Walks the tasks serially in dependency order, starts each task's agent in its own ephemeral Herdr space in the task's repo on its chosen model tier (herdr-app do space.new), waits for it (hc wait), closes the space when the task passes, checks the gate, escalates a tier on failure, and records status in the tasks file. Needs Herdr Core and the Herdr app (HC_TERMINAL_SOCKET, herdr-app). Assumes agents run in auto mode.
+description: The coordinator. Use when plans/<name>-tasks.md exists and the person wants it run. Walks the tasks serially in dependency order, starts each task's agent in its own tab of the coordinator's Herdr space, in the task's repo on its chosen model tier (herdr-app do tab.new), waits for the agent's hc message (with hc wait as a safety net), closes the tab when the task passes, checks the gate, escalates a tier on failure, and records status in the tasks file. Needs Herdr Core and the Herdr app (HC_TERMINAL_SOCKET, herdr-app). Assumes agents run in auto mode.
 ---
 
 # run
 
 You are the coordinator. You dispatch, wait, check and record. You do not build, and you do not read
-agent transcripts. You are the only writer of the `status`, `attempts` and `pr` segments in the
-tasks file, and that file is your only state: if you are cleared or restarted, you resume from it.
+agent transcripts. You are the only writer of the `status`, `attempts`, `pr`, `tab`, `term` and
+`started` segments in the tasks file, and that file is your only state: if you are cleared or
+restarted, you resume from it.
 
 You drive agents with the `hc` CLI (Herdr Core). Facts below come from `docs/spike-results.md`.
 
 ## Preconditions
 
 - `test -n "${HC_TERMINAL_SOCKET:-}"` and `command -v herdr-app`. If either fails, say you are not in
-  Herdr and stop. Spaces are created through the app: `herdr-app --skill` has its rules.
+  Herdr and stop. Tabs are created through the app: `herdr-app --skill` has its rules.
+- You are in a Herdr space: `hc get $HC_TERMINAL_ID --json` has a `herdr.space` label. That is the
+  space every task's tab goes in. Never create a space.
 - `plans/<prefix>-tasks.md` and its briefs exist and the plan's `status` is approved. If not, send
   the person to `plan`.
 - Agents run in **auto mode** (the spike and this design assume it), so they do not stop for
@@ -46,24 +49,28 @@ Repeat until no task is `pending`, `running` or `waiting`:
 
 ## Dispatch one task
 
-Every task runs in its own **ephemeral space**: created when the task starts, closed when it passes.
+Every task runs in its own **ephemeral tab** in your space: created when the task starts, closed
+when it passes.
 
 1. Set `status running` and `attempts <tier>` in the tasks file.
-2. Create the space with the agent and its first message in one call. Build `--argv` as a JSON
-   array from the tier's model and effort, and pass the prompt as `--task`:
+2. Create the tab with the agent and its first message in one call. Build `--argv` as a JSON
+   array from the tier's model and effort, and pass the prompt as `--task`, with your address:
 
    ```sh
-   herdr-app do space.new --name t1-<short-title> --folder <repo> --focus false \
-     --argv '["claude","--model","<haiku|sonnet|opus>","--effort","<level>"]' \
-     --task "Read <absolute brief path> and do exactly what it says."
+   herdr-app do tab.new --space <your space id> --name t1-<short-title> --folder <repo> \
+     --focus false --argv '["claude","--model","<haiku|sonnet|opus>","--effort","<level>"]' \
+     --task "Read <absolute brief path> and do exactly what it says. Coordinator: $HC_TERMINAL_ID."
    ```
 
    - `--focus false` is required: don't move the person's view. Always give an explicit name,
      `t<n>-<short-title>` (the attempt number goes in `attempts`, not the name).
    - Effort comes from the config's per-tier value. Haiku gets no `--effort`.
-   - The reply is `{"space": "...", "tab": "...", "terminal": "t6w"}`. Write the `space` and
-     `terminal` into the task's line (`space <id>`, `term <addr>`) so you can resume after a
-     `/clear`. Wait on the `terminal` address.
+   - The reply is `{"space": "...", "tab": "...", "terminal": "t6w"}`. Write the `tab`, the
+     `terminal` and the start time into the task's line (`tab <id>`, `term <addr>`,
+     `started <ISO time>`, from `date -u +%Y-%m-%dT%H:%M:%SZ`) so you can resume after a `/clear`.
+     Wait on the `terminal` address.
+   - A tab's terminal has no hc parent, so its reports reach you only because the prompt names
+     your address. Never leave it out.
    - The agent starts with the task as its first message, so there is no startup race (it needs
      about 10 seconds before it is `idle`).
 3. A task that shows `blocked` at `turn 0` is a trust problem or a startup problem. Go to
@@ -115,25 +122,29 @@ Trust the gate, not the agent's "done". Check that the handoff file exists and s
 
 ## Pass, fail, escalate
 
-Close a space with `herdr-app do space.close --id <space> --confirmed true`, then `hc rm <terminal>`
-if it is listed. Closing ends the space's terminals.
+Close a tab with `herdr-app do tab.close --id <tab> --confirmed true`, then `hc rm <terminal>`
+if it is listed. Closing ends the tab's terminals.
 
-- **Pass:** set `status done`, tick the checkbox, close the task's space, and carry the handoff
+- **Pass:** set `status done`, tick the checkbox, close the task's tab, and carry the handoff
   forward to dependent tasks.
-- **Fail or loop timeout:** close the failed space, escalate one tier (haiku, then sonnet, then
-  opus), and dispatch a new space for the new attempt with the failure summary in its prompt.
+- **Fail or wait timeout:** close the failed tab, escalate one tier (haiku, then sonnet, then
+  opus), and dispatch a new tab for the new attempt with the failure summary in its prompt.
   Append the new tier to `attempts`.
-- **Opus failed:** set `status blocked`, **keep the space open** for inspection, tell the person and
+- **Opus failed:** set `status blocked`, **keep the tab open** for inspection, tell the person and
   stop.
-- **Blocked on a dialog:** keep the space open (except the trust dialog, above).
+- **Blocked on a dialog:** keep the tab open (except the trust dialog, above).
+- **Agent sent `blocked: <why>`:** set `status blocked`, keep the tab open, and tell the person why.
 
-Only close spaces and remove terminals you created, named `t<n>-…`. Everything else is the
-person's. Each closed space leaves one entry in the app's "recent" list; that is expected.
+Only close tabs and remove terminals you created, named `t<n>-…`. Everything else is the
+person's.
 
 ## Context hygiene
 
 Read gate results and handoff notes, never full transcripts. `/clear` at task boundaries,
-especially after a long wait; on restart, re-read the tasks file and continue.
+especially after a long wait; on restart, re-read the tasks file and continue. A `/clear` drops
+your background wait. For each `running` task, `hc get <term>` and check its handoff, then start a
+fresh wait. A `done:` message that arrives after a clear names its sender: match it to a `term` in
+the tasks file.
 
 ## Red flags
 
@@ -141,5 +152,9 @@ especially after a long wait; on restart, re-read the tasks file and continue.
 - Answering a dialog, or pressing `esc` to dismiss one.
 - Treating `reason: "message"` as a finished turn.
 - Trusting "done" without running the gate.
+- Creating a Herdr space (`space.new`), or a task prompt without your `Coordinator:` address.
+- A `tab.new` without `--focus false` or a `t<n>-…` name, or a dispatch that does not record `tab`,
+  `term` and `started` in the tasks line.
+- Closing the space (`space.close`) instead of the task's tab.
 - Writing status anywhere except the tasks file, or letting a worker write it.
-- Closing a space, or sending to a terminal, that you did not create.
+- Closing a tab, or sending to a terminal, that you did not create.
