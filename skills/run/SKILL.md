@@ -58,13 +58,15 @@ when it passes.
 
    ```sh
    herdr-app do tab.new --space <your space id> --name t1-<short-title> --folder <repo> \
-     --focus false --argv '["claude","--model","<haiku|sonnet|opus>","--effort","<level>"]' \
+     --focus false --argv '["claude","--model","<model>","--effort","<level>"]' \
      --task "Read <absolute brief path> and do exactly what it says. Coordinator: $HC_TERMINAL_ID."
    ```
 
    - `--focus false` is required: don't move the person's view. Always give an explicit name,
      `t<n>-<short-title>` (the attempt number goes in `attempts`, not the name).
-   - Effort comes from `[tiers.<tier>] effort` in the config (default `medium`). Haiku gets no `--effort`.
+   - The model comes from `[tiers.<tier>] model` in the config (default: the tier name, `haiku`, `sonnet` or
+    `opus`). Effort comes from `[tiers.<tier>] effort` (default `medium`). Haiku gets no `--effort`.
+    Use the config skill to change either.
    - The reply is `{"space": "...", "tab": "...", "terminal": "t6w"}`. Write the `tab`, the
      `terminal` and the start time into the task's line (`tab <id>`, `term <addr>`,
      `started <ISO time>`, from `date -u +%Y-%m-%dT%H:%M:%SZ`) so you can resume after a `/clear`.
