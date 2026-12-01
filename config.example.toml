@@ -1,0 +1,8 @@
+# Copy this file to ~/.config/herdr-spec-kit/config.toml. Never commit your copy.
+
+# [review]
+# The command that starts the spec reviewer in Herdr. The review prompt is appended as the last
+# argument. The argv must start an interactive agent that can run shell commands, because the
+# reviewer calls `hc send` to report back.
+# Default when unset: ["claude", "--model", "opus", "--effort", "high"]
+# argv = ["agent", "--model", "<model id>"]   # e.g. the Cursor CLI on a work machine
