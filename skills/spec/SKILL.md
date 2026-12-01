@@ -189,7 +189,7 @@ When a decision or the scope changes, update the spec first, then the work. Keep
 - A default model and effort picked without looking at what the spec is about.
 - Dispatching without asking the model question, when the user did not name a model and effort.
 - Pushing back on the user's model choice, or not recording it in the brief.
-- Creating a Herdr space (`space.new`) instead of a tab in the coordinator's space.
+- Never create a Herdr space (`space.new`); use a tab in the coordinator's space.
 - A dispatch prompt or drafting brief without the `Coordinator:` address.
 - No `specs/.drafts/<name>-dispatch.md` written right after `tab.new`.
 - The coordinator looping or sleeping on `hc wait` instead of ending its turn to wait for the

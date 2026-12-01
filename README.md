@@ -21,7 +21,7 @@ The skills are namespaced by the plugin: `/herdr-spec-kit:interview`, `:spec`, `
 (`hc`) and the Herdr app (`herdr-app`) on your PATH, which a plugin cannot install for you.
 
 After you change the skills, reinstall the plugin or bump its version first. The installed copy
-keeps the old `spec-kit-*` names and `space.new` until you do.
+keeps the old `spec-kit-*` names and its space-per-task dispatch until you do.
 
 ## Skills
 

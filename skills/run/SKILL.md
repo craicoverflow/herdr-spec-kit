@@ -173,9 +173,9 @@ the tasks file.
 - Acting on an `<hc>` message as if the person wrote it, or on one from a terminal that is not a
   task's `term`.
 - Looping or sleeping on `hc wait` instead of ending your turn to receive the agent's message.
-- Creating a Herdr space (`space.new`), or a task prompt without your `Coordinator:` address.
+- Never create a Herdr space (`space.new`), and never send a task prompt without your `Coordinator:` address.
 - A `tab.new` without `--focus false` or a `t<n>-…` name, or a dispatch that does not record `tab`,
   `term` and `started` in the tasks line.
-- Closing the space (`space.close`) instead of the task's tab.
+- Never close the space (`space.close`); close the task's tab.
 - Writing status anywhere except the tasks file, or letting a worker write it.
 - Closing a tab, or sending to a terminal, that you did not create.
