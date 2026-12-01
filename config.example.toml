@@ -6,3 +6,19 @@
 # reviewer calls `hc send` to report back.
 # Default when unset: ["claude", "--model", "opus", "--effort", "high"]
 # argv = ["agent", "--model", "<model id>"]   # e.g. the Cursor CLI on a work machine
+
+# [tiers]
+# Effort passed to `claude --effort` for each model tier. Default when unset: "medium".
+# haiku has no effort setting, so the run skill never passes --effort for it.
+# [tiers.sonnet]
+# effort = "medium"
+# [tiers.opus]
+# effort = "medium"
+
+# How long one task attempt may run before the run skill fails it and escalates a tier.
+# Default when unset: 60
+# agent_timeout_minutes = 60
+
+# [gates.pr]
+# How long the run skill waits for a `pr` gate rule to report. Default when unset: 120
+# timeout_minutes = 120

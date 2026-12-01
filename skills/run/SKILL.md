@@ -64,7 +64,7 @@ when it passes.
 
    - `--focus false` is required: don't move the person's view. Always give an explicit name,
      `t<n>-<short-title>` (the attempt number goes in `attempts`, not the name).
-   - Effort comes from the config's per-tier value. Haiku gets no `--effort`.
+   - Effort comes from `[tiers.<tier>] effort` in the config (default `medium`). Haiku gets no `--effort`.
    - The reply is `{"space": "...", "tab": "...", "terminal": "t6w"}`. Write the `tab`, the
      `terminal` and the start time into the task's line (`tab <id>`, `term <addr>`,
      `started <ISO time>`, from `date -u +%Y-%m-%dT%H:%M:%SZ`) so you can resume after a `/clear`.
@@ -112,7 +112,7 @@ The agent's message is the finish; `hc wait` is only a safety net.
    - `reason: "exited"`: the program ended. Don't nudge: a send fails with `finished` (exit 11).
      Check the handoff file; if it is missing, the attempt fails.
    - Timeout: a check-in, not a failure. Start a new wait. The cap is the task's
-     `agent_timeout_minutes` from the config, counted from `started`: after it, the attempt fails and
+     `agent_timeout_minutes` from the config (default 60), counted from `started`: after it, the attempt fails and
      escalates a tier.
 
 ## Gate
@@ -125,7 +125,7 @@ The agent's message is the finish; `hc wait` is only a safety net.
   never invent one. The agent reports `gate: pass` or `gate: fail <why>` to you with `hc send`.
   Match its `from` to the task's `term`, treat it as a claim and confirm the PR state with the forge
   CLI where you can. Wait as above (one background wait, end your turn), bounded by
-  `gates.pr.timeout_minutes`. Not tested: how a long-running rule (for example one that loops)
+  `[gates.pr] timeout_minutes` (default 120). Not tested: how a long-running rule (for example one that loops)
   shows in `hc wait` between its iterations. Adjust this step the first time you use it.
 - `manual`: set `status waiting` and tell the person.
 
