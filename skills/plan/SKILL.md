@@ -193,8 +193,8 @@ plan: "[[<prefix>-plan]]"
 
 # Tasks: <title>
 
-The runner (`run`) is the only writer of the `status`, `attempts`, `pr`, `space` and
-`term` segments.
+The runner (`run`) is the only writer of the `status`, `attempts`, `pr`, `tab`, `term` and
+`started` segments.
 
 - [ ] [[<prefix>-plan#Task 1]] · T1 · repo ../app · tier sonnet · gate pr · status pending
 - [ ] [[<prefix>-plan#Task 2]] · T2 · needs T1 · repo ../web · tier haiku · gate cmd:pnpm test · status pending
@@ -208,7 +208,8 @@ The runner parses these lines, so keep to this grammar.
 - Segments: `T<n>` (the task ID); `needs <ID>[@pr-ready|@merged], ...`; `repo <path>`;
   `tier haiku|sonnet|opus`; `gate cmd:<command>|pr|manual`;
   `status pending|running|waiting|done|blocked`; `attempts <tier>[>tier...]`; `pr <url>`;
-  `space <id>` and `term <addr>` (the running task's ephemeral space and terminal).
+  `tab <id>`, `term <addr>` and `started <ISO time>` (the running task's ephemeral tab, terminal and
+  start time, which the runner writes when it starts the agent and uses to time the wait).
 - The runner ticks the checkbox when `status done`. Unknown segments are ignored.
 
 ## Red flags
