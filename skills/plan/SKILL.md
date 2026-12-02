@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Turns an approved spec into a thin plan, a tasks file and one stand-alone brief per task, each with a repo, a model tier and a gate, then has the plan reviewed. Use when specs/<name>-spec.md is approved and the work needs slicing. Dispatches no task: run does.
+description: Turns an approved spec into a thin plan, a tasks file and one stand-alone brief per task, each with a repo, a model tier and a gate, then has the plan reviewed. Use when specs/<name>-spec.md is approved and the work needs slicing. Dispatches one Sonnet medium planner agent in Herdr, which writes the plan and starts the reviewer; run does the building.
 ---
 
 # plan
@@ -8,8 +8,20 @@ description: Turns an approved spec into a thin plan, a tasks file and one stand
 Reads one spec, slices the work vertically, and chooses a repo, a model tier and a gate for each
 task. It writes three things: a thin plan, the tasks file and a brief per task. The briefs carry
 the task detail; the plan only indexes it. A fresh reviewer then checks the plan and, on its first
-round only, whether each task's tier is right sized. It stops there. The person reviews the tier and
-gate columns and approves, then runs `run`.
+round only, whether each task's tier is right sized. The person reviews the tier and gate columns
+and approves, then runs `run`.
+
+## Who does what
+
+You are the coordinator: stay thin. You talk to the person, dispatch and relay. A **planner agent**,
+in its own tab in your Herdr space, follows `<skill dir>/planner.md`. It writes the plan, the tasks
+file and the briefs, starts the reviewer, fixes blockers, and messages you when it is done. You
+never write the plan body and never read the planner's review or transcript. (`<skill dir>` is the
+folder that holds this SKILL.md.)
+
+Agents talk with `hc send <address> "<text>"`. Every address is a terminal ID such as `t7`, and your
+own is `$HC_TERMINAL_ID`. Read `<skill dir>/../run/hc-wait.md` once before you dispatch: it holds the
+wait, dialog and close rules.
 
 ## When to use
 
@@ -86,6 +98,59 @@ stack its branch on the other task's branch, or check that branch out. Never lea
 
 ## Process
 
+The planner agent does the planning, following `planner.md`. The coordinator does these steps.
+
+1. **Check the spec.** It must exist at `specs/<prefix>-spec.md` with `status: approved`. If not,
+   stop and send the person to `spec`. The prefix is the spec's file name without `-spec.md`.
+2. **Check for an existing plan.** If `plans/<prefix>-plan.md` or `plans/<prefix>-tasks.md` already
+   exists, ask the person before overwriting either.
+3. **Write the drafting brief** to `plans/.drafts/<prefix>-brief.md` with your Write tool: the
+   absolute spec path, the prefix, the repos the spec touches (absolute paths, from the spec), the
+   fixed model and effort (`sonnet medium`), the config's tier table if one exists, and
+   `Coordinator: <your $HC_TERMINAL_ID>` (omit it outside Herdr). Nothing else.
+4. **Dispatch the planner** in a new tab of your own space, with one call. Never create a space.
+   Your space ID is the `herdr.space` label of `hc get $HC_TERMINAL_ID --json`:
+
+   ```sh
+   herdr-app do tab.new --space <your space id> --name plan-<short-name> --folder <spec folder> \
+     --focus false --argv '["claude","--model","sonnet","--effort","medium"]' \
+     --task "Read <absolute path>/skills/plan/planner.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID."
+   ```
+
+   The reply is `{"space": "...", "tab": "...", "terminal": "t7"}`. Right after it, write
+   `plans/.drafts/<prefix>-dispatch.md` with three lines: `term: <terminal>`, `tab: <tab>`,
+   `started: <time>`, the time from `date -u +%Y-%m-%dT%H:%M:%SZ`. It is how you recover after a
+   `/clear`.
+5. **Wait** for the planner's message as in hc-wait.md, with a `--timeout` of 1800 seconds. The
+   planner sends `done: <result path>` or `blocked: <why>`; it counts only if its `from` is the
+   dispatch file's `term`. The expected result file is `plans/.drafts/<prefix>-result.md`.
+   - `done: <path>`: read **only** the result file. Go to step 6.
+   - `blocked: <why>`: tell the person why. Send their answer with `hc send <terminal> "<answer>"`,
+     then start one new wait.
+   - Timeout: tell the person, keep the tab open, and start a new wait.
+   - A dialog, or an exit with no result file: tell the person.
+
+   **After a `/clear`:** a `done:` with no context names a result path. Read the dispatch file,
+   check the sender's `from` is its `term`, then read the result and go on from step 6.
+6. **Relay to the person.** Show the task count, the tier and gate per task, the reviewer's
+   result (blockers fixed and left, sizing suggestions), the lint result, and the repos that are
+   not trusted. Name the untrusted repos and ask the person to run `claude` in each once and accept
+   the prompt, before `run`. Ask them to review the tier and gate columns and to approve. To revise,
+   `hc send <terminal>` their feedback to the same planner and go back to step 5. Keep the tab open
+   until approval.
+7. **Approve.** On an explicit yes, set `status: approved` in the frontmatter of both the plan and
+   the tasks file (the only edits you make to them), close the planner's tab in the order of
+   hc-wait.md step 5 (`herdr-app do tab.close --id <tab> --confirmed true` first), and delete
+   `plans/.drafts/`, dispatch file included. "Looks fine" about one part is not approval of the
+   whole; ask once more if unsure.
+8. **Next step.** Tell the person the next skill is `run`, and that the untrusted repos (if any)
+   must be trusted first.
+
+## Planner process (in planner.md)
+
+These are the steps the planner follows. They are kept here so the tier, gate and template rules
+stay with the rest of this skill.
+
 1. **Read, read-only.** Read the spec in full and the AGENTS.md or CLAUDE.md of each repo it
    touches. Write no code. If an open question blocks the slicing, ask the user.
 2. **Map dependencies.** Foundations first: schema before API, contract before consumers.
@@ -118,12 +183,10 @@ stack its branch on the other task's branch, or check that branch out. Never lea
    Fix every blocker. A sizing finding is a suggestion: change the tier when the reason holds, or
    keep it and say why in the tier reason. If blockers remain after round two, list them as open
    questions for the user. The reviewer is the only agent planning starts.
-9. **Stop** and ask the user to review the tier and gate columns, with any sizing suggestions left.
-   Run `python3 <skill dir>/../run/scripts/tasks.py repos plans/<prefix>-tasks.md` and name each repo
-   with `trusted: false`: the user must run `claude` in it once and accept before `run`.
-10. **On an explicit yes,** set `status: approved` in the frontmatter of both the plan and the tasks
-   file, and tell the user the next skill is `run`. "Looks fine" about one part is not approval of
-   the whole; ask once more if unsure.
+9. **Report and stop.** Run `python3 <skill dir>/../run/scripts/tasks.py repos plans/<prefix>-tasks.md`
+   and list each repo with `trusted: false` in the result file. Write the result file and send
+   `done:` to the coordinator. Never set `status: approved`: the coordinator does that on the
+   person's explicit yes.
 
 ## The task brief
 
@@ -254,11 +317,14 @@ The runner reads and writes these lines only through `tasks.py`; `tasks.py lint`
 - A `grep` gate on a code task.
 - A brief that names the spec or plan file.
 - Setting `status: approved` without an explicit yes.
-- Starting an agent other than the plan reviewer. Planning never dispatches a task.
+- The coordinator writing the plan body, or reading the planner's review or transcript.
+- Starting an agent other than the planner (which starts the plan reviewer). Planning never dispatches a task.
+- Creating a Herdr space (`space.new`), or answering a planner's dialog.
+- Dispatching a planner on any model or effort other than sonnet medium, unless the person names one.
 
 ## Verification
 
 - [ ] `tasks.py lint` passes
 - [ ] The Coverage table has no empty row and every spec acceptance criterion is in it
 - [ ] Spec, plan, tasks and briefs share one prefix and link with `[[wikilinks]]`
-- [ ] The plan was reviewed (sizing check on round 1 only), nothing was committed to a code repo and no task agent was started
+- [ ] The plan was reviewed (sizing check on round 1 only), nothing was committed to a code repo, and the planner's tab is closed after approval
