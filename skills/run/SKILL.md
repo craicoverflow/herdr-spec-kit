@@ -1,6 +1,6 @@
 ---
 name: run
-description: The coordinator. Use when plans/<name>-tasks.md is approved and the person wants it run. Runs each task serially in its own Herdr tab on its model tier, checks the gate, retries or escalates on failure, and records status. Needs hc, herdr-app and python3.
+description: The coordinator. Use when plans/<name>-tasks.md is approved and the person wants it run. Runs each task serially as a sub-agent of the coordinator on its model tier, checks the gate, retries or escalates on failure, and records status. Needs hc, herdr-app and python3.
 ---
 
 # run
@@ -15,10 +15,10 @@ You drive agents with the `hc` CLI (Herdr Core). Facts below come from `docs/spi
 ## Preconditions
 
 - `test -n "${HC_TERMINAL_SOCKET:-}"` and `command -v herdr-app`. If either fails, say you are not in
-  Herdr and stop. Tabs are created through the app: `herdr-app --skill` has its rules.
+  Herdr and stop.
 - `python3` is on PATH.
 - You are in a Herdr space: `hc get $HC_TERMINAL_ID --json` has a `herdr.space` label. That is the
-  space every task's tab goes in. Never create a space.
+  space you run in. Never create a space.
 - `tasks next` exits 3 if the tasks file is not approved: send the person to `plan`.
 - Agents run in **auto mode** (the spike and this design assume it), so they do not stop for
   routine permission prompts. In other modes a task can block mid-way on a prompt; treat that as
@@ -42,7 +42,7 @@ Each pass starts with `tasks next <file>`. Act on `state`:
 - `running`: a resume. `hc get <term>`; if `handoff_exists`, go to the gate; else start a wait
   with the time left (cap minus `elapsed_seconds`).
 - `blocked`: tell the person which task and why (from the handoff or the last report). Stop.
-  When they have dealt with it: if the task still has a `tab`, send their answer to that agent
+  When they have dealt with it: if the task still has a `term`, send their answer to that agent
   with `hc send <term> "<answer>"`, then `status=running` and a new wait; if it has none (a trust
   block), `tasks set <file> T<n> status=pending` and loop.
 - `wait`: tell the person what is waiting. For each `merge_pending` entry, check its PR with the
@@ -52,28 +52,33 @@ Each pass starts with `tasks next <file>`. Act on `state`:
 
 ## Dispatch
 
-Every task runs in its own **ephemeral tab** in your space: created when the attempt starts,
-closed when the task passes or the attempt is abandoned.
+Every task runs as a **sub-agent of you** (the coordinator): started when the attempt starts,
+ended when the task passes or the attempt is abandoned. It has no tab of its own. Its `hc` parent
+is your terminal, so it shows in your trail in the agents list, and a worker that starts its own
+agent nests that agent under it.
 
-1. Create the tab with the agent and its first message in one call. Build `--argv` as a JSON
-   array from the tier's model and effort:
+1. Start the agent with its first message in one call. Use the tier's model and effort:
 
    ```sh
-   herdr-app do tab.new --space <your space id> --name t<n>-<short-title> --folder <repo_abs> \
-     --focus false --argv '["claude","--model","<model>","--effort","<level>"]' \
-     --task "Read <brief> and do exactly what it says. Coordinator: $HC_TERMINAL_ID."
+   hc run --bg --json --keep --cwd <repo_abs> --name t<n>-<short-title> \
+     --parent "$HC_TERMINAL_ID" --outlive-parent \
+     -- claude --model <model> --effort <level> \
+     "Read <brief> and do exactly what it says. Coordinator: $HC_TERMINAL_ID."
    ```
 
-   - `--focus false` is required: don't move the person's view. The name is `t<n>-<short-title>`
-     (the attempt goes in `attempts`, not the name).
+   - `--parent "$HC_TERMINAL_ID"` is required. Without it the agent is a top-level terminal and
+     nothing nests it. `--outlive-parent` keeps it running if you end before it does; drop it
+     only if the person wants a worker to end with its coordinator.
+   - The name is `t<n>-<short-title>` (the attempt goes in `attempts`, not the name).
    - The model is `[tiers.<tier>] model` from the config (default: the tier name). Effort is
      `[tiers.<tier>] effort` (default `medium`). Haiku gets no `--effort`.
-   - A tab's terminal has no hc parent: its reports reach you only because the prompt names your
-     address. Never leave it out.
-   - The reply is `{"space": "...", "tab": "...", "terminal": "t6w"}`.
+   - The reply is JSON with the new terminal's `address`. The prompt names your address, so its
+     reports reach you (`hc wait` and `hc send` work by terminal address, with no pane needed).
+   - A sub-agent has no pane, so the person can't see it in a tab. They can open it from the
+     agents list (peek), or keep it as a tab with `terminal.keep`.
 2. Record it in one call:
-   `tasks set <file> T<n> status=running attempts=+<tier> tab=<tab> term=<terminal> started=now`.
-   If `tab.new` failed, nothing was recorded.
+   `tasks set <file> T<n> status=running attempts=+<tier> term=<address> started=now`.
+   If `hc run` failed, nothing was recorded.
 3. Start the wait (hc-wait.md) with `--timeout` = `agent_timeout_minutes × 60` (default 60
    minutes) and end your turn.
 
@@ -85,7 +90,7 @@ Briefs outside the repo are readable and handoffs writable without a dialog in a
 Match `from` to the task's `term` first (hc-wait.md step 3).
 
 - `done: <handoff path>`: go to the gate.
-- `blocked: <why>`: `tasks set <file> T<n> status=blocked`, keep the tab, tell the person, stop.
+- `blocked: <why>`: `tasks set <file> T<n> status=blocked`, keep the agent running, tell the person, stop.
   No tier escalation: a block is a question, not a failure. Their answer goes to the same agent
   with `hc send <term> "<answer>"`; then `status=running` and a new wait.
 - `gate: pass` or `gate: fail <why>`: meaningful only as the answer to a `pr` gate rule you sent.
@@ -95,10 +100,10 @@ Match `from` to the task's `term` first (hc-wait.md step 3).
 
 Only what differs from hc-wait.md:
 
-- A "trust this folder" dialog: the attempt never started. Close the tab, then
-  `tasks set <file> T<n> status=blocked attempts=- tab= term= started=` (`attempts=-` undoes
+- A "trust this folder" dialog: the attempt never started. End the agent (`hc kill <term>`), then
+  `tasks set <file> T<n> status=blocked attempts=- term= started=` (`attempts=-` undoes
   the attempt, so it costs no retry). Name the folder to trust and stop.
-- Any other dialog: `tasks set <file> T<n> status=blocked`, keep the tab, tell the person.
+- Any other dialog: `tasks set <file> T<n> status=blocked`, keep the agent running, tell the person.
 - Timeout, `exited` with no handoff, or a second silent `done`: the attempt fails **with no
   same-agent retry**. Go to "Fail" and escalate.
 
@@ -120,7 +125,9 @@ task object, and check that the handoff file exists and says `done`.
 
 ## Pass
 
-`tasks set <file> T<n> status=done`, close the tab (hc-wait.md step 5), loop.
+`tasks set <file> T<n> status=done`, end the agent (`hc kill <term>`, then
+`hc wait <term> --timeout 10` and `hc rm <term>` as hc-wait.md step 5 does, without the tab step),
+loop.
 
 ## Fail: retry, then escalate
 
@@ -130,11 +137,11 @@ Read `attempts` from the task object.
   `hc send <term> "gate: fail. <command> exited <code>. Last lines: <…>. Fix it on the same
   branch, update the handoff, then report done: again."`, then
   `tasks set <file> T<n> attempts=+<same tier> started=now` and wait.
-- **Otherwise escalate:** close the tab, then dispatch a new tab on the next tier (haiku → sonnet
+- **Otherwise escalate:** end the agent (`hc kill <term>`), then dispatch a new sub-agent on the next tier (haiku → sonnet
   → opus). Its `--task` adds what the gate reported, the previous handoff path if one exists, and
   "The branch `<prefix>/T<n>` holds the previous attempt's commits: build on what is sound, or
   reset it to its base if it is not."
-- **Already on opus and it failed again:** `tasks set <file> T<n> status=blocked`, keep the tab,
+- **Already on opus and it failed again:** `tasks set <file> T<n> status=blocked`, keep the agent running,
   tell the person, stop.
 
 So the longest path is `haiku>haiku>sonnet>sonnet>opus>opus`.
@@ -154,5 +161,5 @@ drops your background wait). Suggest a `/clear` to the person only when you stop
 - Editing the tasks file by hand instead of with `tasks`.
 - Escalating a tier on a `blocked:` report, or dispatching while a task is blocked.
 - Acting on an `<hc>` message from a terminal that is not the running task's `term`.
-- `space.new` or `space.close`, or `tab.new` without `--focus false`.
+- `space.new` or `space.close`, or `hc run` without `--parent "$HC_TERMINAL_ID"`.
 - Closing a tab or terminal you did not create.
