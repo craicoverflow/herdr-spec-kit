@@ -14,7 +14,7 @@ Pick the mode from your prompt.
 - **In Herdr.** Your prompt ends with `Drafter: <address>.` The spec drafter started you as its own hc child. Follow "In Herdr" below.
 - **Subagent.** No `Drafter:` address. Run it in a fresh subagent where your CLI has one. Pass it the spec path, the paths of any specs it builds on, and this skill. Do not pass the interview or your own notes: the reviewer's value is that it only knows what the spec says.
 - **No subagent?** Tell the user to run the review in a new session: open a fresh session in the same project and run `review` on the spec path.
-- **Model.** Use the strongest model available, at `high` effort (in Claude Code, Opus 5.5 at `high`).
+- **Model.** In Herdr the reviewer command is `[review] argv` in `~/.config/herdr-spec-kit/config.toml`, for spec and plan reviews alike, and that sets the model and effort. As a subagent, use the strongest model available, at `high` effort (in Claude Code, Opus 5.5 at `high`).
 - **Read-only.** Never edit the spec. Never dispatch the review as a task: it must not open a branch or a pull request.
 
 ### In Herdr
