@@ -23,10 +23,12 @@ You drive agents with the `hc` CLI (Herdr Core). Facts below come from `docs/spi
 - Agents run in **auto mode** (the spike and this design assume it), so they do not stop for
   routine permission prompts. In other modes a task can block mid-way on a prompt; treat that as
   `blocked` and tell the person.
-- Every repo a task uses is **trusted by Claude Code**. A fresh, untrusted folder (even the home
-  folder) blocks the agent on a "trust this folder" dialog before it reads any prompt. You cannot
-  and must not answer it: trusting a folder changes the person's settings. You find out by
-  dispatching, so the first task in a new repo is where this shows up.
+- Every repo a task uses is **trusted by Claude Code**. An untrusted folder blocks the agent on a
+  "trust this folder" dialog before it reads any prompt, and you must not answer it: trusting a
+  folder changes the person's settings. Before the first dispatch, run `tasks repos <file>`. For
+  each repo with `trusted: false`, ask the person to run `cd <repo_abs> && claude` once, accept
+  the prompt and exit, or to confirm it is already trusted. A trusted parent folder does not
+  cover a git repo inside it (observed). Never edit `~/.claude.json`.
 - Local config at `~/.config/herdr-spec-kit/config.toml` (see `config.example.toml`) gives the
   per-tier model and effort and the timeouts. The `pr` gate's rule is a separate local file,
   `~/.config/herdr-spec-kit/gates/pr.md` (see `docs/extending-gates.md`). Both are machine-local
@@ -40,6 +42,9 @@ Each pass starts with `tasks next <file>`. Act on `state`:
 - `running`: a resume. `hc get <term>`; if `handoff_exists`, go to the gate; else start a wait
   with the time left (cap minus `elapsed_seconds`).
 - `blocked`: tell the person which task and why (from the handoff or the last report). Stop.
+  When they have dealt with it: if the task still has a `tab`, send their answer to that agent
+  with `hc send <term> "<answer>"`, then `status=running` and a new wait; if it has none (a trust
+  block), `tasks set <file> T<n> status=pending` and loop.
 - `wait`: tell the person what is waiting. For each `merge_pending` entry, check its PR with the
   forge CLI; if any are merged, call `tasks next <file> --merged <ids>` and continue. Otherwise
   stop: the person re-runs you after they act.
@@ -90,8 +95,10 @@ Match `from` to the task's `term` first (hc-wait.md step 3).
 
 Only what differs from hc-wait.md:
 
-- A dialog: `status=blocked`, tell the person, keep the tab. For "trust this folder", close the
-  tab instead and name the folder to trust (run `claude` in it once and accept).
+- A "trust this folder" dialog: the attempt never started. Close the tab, then
+  `tasks set <file> T<n> status=blocked attempts=- tab= term= started=` (`attempts=-` undoes
+  the attempt, so it costs no retry). Name the folder to trust and stop.
+- Any other dialog: `tasks set <file> T<n> status=blocked`, keep the tab, tell the person.
 - Timeout, `exited` with no handoff, or a second silent `done`: the attempt fails **with no
   same-agent retry**. Go to "Fail" and escalate.
 
