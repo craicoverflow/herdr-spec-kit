@@ -4,7 +4,7 @@ Spec-driven development skills and a task runner for agents in [Herdr](https://h
 
 An idea becomes a spec, the spec becomes a plan and a tasks file, and a Herdr-aware coordinator
 dispatches each task, serially and in dependency order, to the cheapest capable model. It checks a
-gate, escalates a tier on failure, and records status in the tasks file. It drives agents with the Herdr Core
+gate, retries the same agent once and then escalates a tier on failure, and records status in the tasks file. It drives agents with the Herdr Core
 `hc` CLI and the app's `herdr-app do tab.new` / `tab.close`. Agents open tabs in the coordinator's
 space, never new spaces. They report back with `hc send`. It does not depend on `herdr-task`.
 
@@ -18,10 +18,10 @@ As a Claude Code plugin:
 
 The skills are namespaced by the plugin: `/herdr-spec-kit:interview`, `:spec`, `:review`, `:plan`,
 `:run`, `:build`, `:idea-refine` and `:config`. They refer to each other by short name (`plan`); Claude resolves them. The runner needs Herdr Core
-(`hc`) and the Herdr app (`herdr-app`) on your PATH, which a plugin cannot install for you.
+(`hc`), the Herdr app (`herdr-app`) and `python3` (3.9+) on your PATH, which a plugin cannot install
+for you.
 
-After you change the skills, reinstall the plugin or bump its version first. The installed copy
-keeps the old `spec-kit-*` names and its space-per-task dispatch until you do.
+After you change the skills, reinstall the plugin or bump its version first.
 
 ## Skills
 
@@ -30,8 +30,8 @@ keeps the old `spec-kit-*` names and its space-per-task dispatch until you do.
 | 1 | `interview` | Asks one question at a time until the intent is clear, then hands off to `spec`. |
 | 1 | `spec` | Dispatches a drafter agent (model and effort chosen from the spec) that writes and reviews the spec; the coordinator relays the result and gets your approval. |
 | 1 | `review` | Fresh-context spec review. Blockers and suggestions; never edits. |
-| 2 | `plan` | Writes the plan, the tasks file (repo, tier, gate, needs per task) and one brief per task. Dispatches nothing. |
-| 3 | `run` | The coordinator. Runs each task in its own ephemeral tab of the coordinator's Herdr space, checks gates, escalates tiers. |
+| 2 | `plan` | Writes a thin plan (task index and spec coverage), the tasks file (repo, tier, gate, needs per task) and one stand-alone brief per task that carries the detail. Lints the tasks file with `tasks.py lint` and sets `status: approved` only on your explicit yes. Dispatches nothing. |
+| 3 | `run` | The coordinator. Runs each task in its own ephemeral tab of the coordinator's Herdr space and checks its gate. On a failed gate it retries the same agent once, then escalates a tier. Reads and writes the tasks file only through `skills/run/scripts/tasks.py`. |
 | 3 | `build` | What each worker follows: thin slices, tests first, handoff note. |
 | any | `idea-refine` | Refines a vague idea through divergent and convergent thinking. Copied from [Addy Osmani's agent-skills](https://github.com/addyosmani/agent-skills) (MIT; see `skills/idea-refine/LICENSE`). |
 | any | `config` | Edits your local `config.toml`: model and effort per tier, the reviewer command, timeouts. Run it with no arguments for a guided session, or with `key = value` to set one key. In Claude Code, invoke it as `/herdr-spec-kit:config`, because `/config` is Claude Code's own command. |
@@ -43,9 +43,11 @@ for a PR (see [docs/extending-gates.md](docs/extending-gates.md)).
 
 ## Status
 
-`plan` and `-build` are built around the tasks-file contract. `run` is built on the findings in
-[docs/spike-results.md](docs/spike-results.md). Agents are assumed to run in auto mode. Not tested: timeout and error reasons, and a
-long-running `pr` gate rule. Design notes:
+`plan` and `build` are built around the tasks-file contract, which `skills/run/scripts/tasks.py`
+parses and writes (tests: `python3 -m unittest discover -s tests -v`). `run` is built on the
+findings in [docs/spike-results.md](docs/spike-results.md). Agents are assumed to run in auto mode.
+Not tested live: the long wait timeout (the time left before the attempt cap), the same-agent
+retry, the `pr` gate including a long-running rule, and `/clear` recovery. Design notes:
 [docs/ideas/herdr-task-runner.md](docs/ideas/herdr-task-runner.md).
 
 ## Config

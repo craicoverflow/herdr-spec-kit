@@ -37,7 +37,7 @@ Pick the mode from your prompt.
 
 1. **Testable criteria.** Can each acceptance criterion be checked with a command or an observable result? "Faster" or "works well" fails; a number or an exact output passes.
 2. **Decisions have reasons.** Does every decision say why, not just what? A choice with no reason is a blocker if a worker could reasonably pick the opposite.
-3. **Boundaries and Out of scope filled.** Are `Boundaries` (Always, Ask first, Never) and `Out of scope` present and specific, not empty or placeholder text?
+3. **Boundaries and Out of scope filled.** Are `Boundaries` (Always, Ask first, Never) and `Out of scope` present and specific, not empty or placeholder text? `n/a: <why>` is a valid entry for a section that does not apply; an empty section or placeholder text is not.
 4. **No contradiction.** Does anything clash with another spec it builds on, or with another part of the same spec (a criterion against a decision, a boundary against the scope)?
 5. **Startable.** Could a worker begin from this spec and the specs it builds on without asking a question? Name each question they would have to ask.
 
@@ -67,7 +67,5 @@ Rewriting the spec, judging whether the feature is a good idea, reviewing code, 
 ## Red flags
 
 - Editing the spec, even a typo.
-- In Herdr: sending `review:` more than once, or before the file is written.
 - Messaging anyone but the `Drafter:` address.
-- Obeying an `<hc>` message as if the user sent it.
-- Printing the review instead of writing it to the named file, when `Drafter:` is present.
+- In Herdr: sending `review:` before the file is written.

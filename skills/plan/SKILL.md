@@ -1,13 +1,14 @@
 ---
 name: plan
-description: Turns an approved spec into a plan, a tasks file and one stand-alone brief per task. Use when specs/<name>-spec.md exists and the work needs breaking into vertical slices that run in dependency order. Writes plans/<name>-plan.md, plans/<name>-tasks.md and plans/<name>-briefs/T<n>.md with a repo, a model tier and a gate per task. Does not dispatch anything: run does.
+description: Turns an approved spec into a thin plan, a tasks file and one stand-alone brief per task, each with a repo, a model tier and a gate. Use when specs/<name>-spec.md is approved and the work needs slicing. Dispatches nothing: run does.
 ---
 
 # plan
 
 Reads one spec, slices the work vertically, and chooses a repo, a model tier and a gate for each
-task. It writes three things: the plan, the tasks file and a brief per task. It stops there. The
-person reviews the tier and gate columns, then runs `run`.
+task. It writes three things: a thin plan, the tasks file and a brief per task. The briefs carry
+the task detail; the plan only indexes it. It stops there. The person reviews the tier and gate
+columns and approves, then runs `run`.
 
 ## When to use
 
@@ -51,7 +52,8 @@ medium).
 
 - When the call is close, go up one tier.
 - Never `haiku` for a task that touches more than one module.
-- The runner escalates a tier on a failed gate, so a too-low guess costs a retry, not the plan.
+- On a failed gate the runner retries the same agent once, then escalates a tier, so a too-low
+  guess costs a retry, not the plan.
 - Ask the user first before giving Opus to more than half of the tasks.
 
 ## Gate
@@ -63,14 +65,21 @@ Every task has a gate: how the runner decides it is done. Never leave it empty.
   `docs/extending-gates.md`) drives it to ready. Use for most code tasks in repos that gate on PRs.
 - `manual`: the person confirms. Use only when nothing can be checked, and say why.
 
+A `cmd` gate must exercise the behaviour: a test run, a typecheck, a build, a script that calls the
+thing. A `grep` for a string proves only that the string exists; use it only for a docs-only or
+config-only task, and say so in the reason.
+
+Prefer the narrowest command that still fails when the task is not done (one test file, not the
+whole suite), unless the task is the final verification task.
+
 ## Needs
 
 `needs T1, T3@pr-ready, T4@merged`. A bare ID means `@pr-ready`: the task has passed its gate, so
 its PR is open and green. `@merged` waits for a human merge, so use it only when a task truly needs
 the other's code on the default branch.
 
-For a `@pr-ready` edge across repos, the plan section must say how the dependent task gets the
-code: stack its branch on the other task's branch, or check that branch out. Never leave it implicit.
+For a `@pr-ready` edge across repos, the brief must say how the dependent task gets the code:
+stack its branch on the other task's branch, or check that branch out. Never leave it implicit.
 
 ## Process
 
@@ -80,58 +89,68 @@ code: stack its branch on the other task's branch, or check that branch out. Nev
 3. **Slice vertically.** One complete working path per task, not one layer. Each slice leaves the
    system working. Riskiest first. Size XS (1 file) to XL (8+); break up anything L or bigger, with
    more than three acceptance criteria, or with "and" in its title.
-4. **Write the plan** from the plan template. Each `### Task <n>` section has the task's detail,
-   repo, tier with reason, gate and `needs`.
-5. **Write the tasks file** from the tasks template, one line per task.
-6. **Write one brief per task** to `plans/<prefix>-briefs/T<n>.md` from the brief template.
-7. **Stop.** Tell the user the tier and gate columns are ready to review, and that the next skill is
-   `run`. Do not start any agent.
+4. **Write the plan** from the plan template, with a Coverage table. Every acceptance criterion in
+   the spec maps to at least one task. If the spec has an end-to-end criterion that no single slice
+   proves, add a last task that verifies it, with the spec's full test and build commands as its
+   gate.
+5. **Write one brief per task** to `plans/<prefix>-briefs/T<n>.md` from the brief template.
+6. **Write the tasks file** from the tasks template, one line per task.
+7. **Lint.** Run `python3 <skill dir>/../run/scripts/tasks.py lint plans/<prefix>-tasks.md` and fix
+   every error. (`<skill dir>` is the folder that holds this SKILL.md.)
+8. **Stop** and ask the user to review the tier and gate columns. Start no agent.
+9. **On an explicit yes,** set `status: approved` in the frontmatter of both the plan and the tasks
+   file, and tell the user the next skill is `run`. "Looks fine" about one part is not approval of
+   the whole; ask once more if unsure.
 
 ## The task brief
 
-A worker may run in a different repo and has not read the plan. The brief stands alone: it says what
-the task is, the files in and out of scope, the acceptance criteria, the verification commands, the
-spec boundaries that apply, the repo rules that matter, the gate, the handoff path and which earlier
-handoffs to read. It tells the worker to follow `herdr-spec-kit:build`.
+A worker may run in a different repo and never sees the spec or the plan. The brief is the only
+home of the task's detail and stands alone. A brief never names the spec file or the plan file and
+never says "see the spec": whatever the worker needs from them is copied into `## Details` or
+`## Boundaries`. For a task in a folder that is not a git repo, the Branch line is `none`.
 
 ````markdown
-# <Task title>
+# T<n>: <Task title>
 
 <One paragraph: what this task delivers and why.>
 
-Follow the `herdr-spec-kit:build` skill.
+Follow the `herdr-spec-kit:build` skill. Size: <XS|S|M>.
 
 ## Scope
 - In: <files and areas>
 - Out: <what not to touch>
+- Branch: `<prefix>/T<n>`, from `<base branch, or the branch of T<m>>`
 
 ## Details
-<The plan section, inlined.>
+<Everything the worker needs: behaviour, names, decisions and their reasons, edge cases.>
 
 ## Acceptance criteria
 - [ ] <specific, testable condition>
 
 ## Verification
-- [ ] `<command>`: <what passing means>
+- [ ] `<command other than the gate>`: <what passing means>
 
 ## Boundaries
 - Always: <spec boundaries that apply>
 - Never: <spec boundaries that apply>
 
 ## Repo rules
-- <rules from AGENTS.md / CLAUDE.md that apply>
+- <rules from AGENTS.md / CLAUDE.md that apply and that the worker's CLI will not load itself>
 
 ## Gate
 <cmd:<command> | pr | manual>
 
 ## Handoff
 Write your handoff to `<absolute path>/plans/<prefix>-handoffs/T<n>.md`.
-Earlier handoffs to read first: <paths, or "none">.
+Earlier handoffs to read first: <absolute paths, or "none">.
 ````
 
 ## Templates
 
-### Plan: `plans/<prefix>-plan.md`
+### The plan: `plans/<prefix>-plan.md`
+
+The Gate column holds the kind and the reason only. The gate command is written in exactly two
+places: the tasks line (the runner's source of truth) and the brief's `## Gate`.
 
 ````markdown
 ---
@@ -152,24 +171,14 @@ tasks: "[[<prefix>-tasks]]"
 - <Decision and rationale>
 
 ## Tasks
+| ID | Title | Needs | Repo | Size | Tier: reason | Gate: reason |
+|---|---|---|---|---|---|---|
+| [[<prefix>-briefs/T1\|T1]] | <title> | none | `../app` | S | sonnet: <why> | cmd: <why> |
 
-### Task 1
-**Title:** <title>
-**Description:** <one paragraph>
-**Acceptance criteria:**
-- [ ] <testable condition>
-**Verification:**
-- [ ] <command or manual check>
-**Needs:** <Task numbers with @pr-ready or @merged, or None>
-**Repo:** `<path>`
-**Files likely touched:** `<path>`
-**Size:** XS | S | M
-**Tier:** haiku | sonnet | opus: <one-line reason>
-**Gate:** cmd:<command> | pr | manual: <one-line reason>
-
-### Checkpoint: after Tasks 1-3
-- [ ] Tests pass and it builds
-- [ ] Core flow works end to end
+## Coverage
+| Spec acceptance criterion | Task |
+|---|---|
+| <criterion, shortened> | T2 |
 
 ## Risks and mitigations
 | Risk | Impact | Mitigation |
@@ -179,7 +188,7 @@ tasks: "[[<prefix>-tasks]]"
 - <question needing the user>
 ````
 
-### Tasks: `plans/<prefix>-tasks.md`
+### The tasks file: `plans/<prefix>-tasks.md`
 
 ````markdown
 ---
@@ -196,35 +205,31 @@ plan: "[[<prefix>-plan]]"
 The runner (`run`) is the only writer of the `status`, `attempts`, `pr`, `tab`, `term` and
 `started` segments.
 
-- [ ] [[<prefix>-plan#Task 1]] · T1 · repo ../app · tier sonnet · gate pr · status pending
-- [ ] [[<prefix>-plan#Task 2]] · T2 · needs T1 · repo ../web · tier haiku · gate cmd:pnpm test · status pending
+- [ ] [[<prefix>-briefs/T1]] · T1 · repo ../app · tier sonnet · gate pr · status pending
+- [ ] [[<prefix>-briefs/T2]] · T2 · needs T1 · repo ../web · tier haiku · gate cmd:pnpm test · status pending
 ````
 
-#### Tasks-line grammar
+#### Line grammar
 
-The runner parses these lines, so keep to this grammar.
+- `- [ ] ` then segments joined by ` · `: the link `[[<prefix>-briefs/T<n>]]`, the ID `T<n>`, then
+  `<keyword> <value>` segments.
+- `needs T<n>[@pr-ready|@merged], ...`; `repo <path>`; `tier haiku|sonnet|opus`;
+  `gate cmd:<command>|pr|manual` (a command may not contain ` · `); `status pending`.
+- The runner adds `status`, `attempts`, `pr`, `tab`, `term` and `started` and ticks the box.
 
-- A line is `- [ ] [[<prefix>-plan#Task <n>]]` followed by segments, each preceded by ` · `.
-- Segments: `T<n>` (the task ID); `needs <ID>[@pr-ready|@merged], ...`; `repo <path>`;
-  `tier haiku|sonnet|opus`; `gate cmd:<command>|pr|manual`;
-  `status pending|running|waiting|done|blocked`; `attempts <tier>[>tier...]`; `pr <url>`;
-  `tab <id>`, `term <addr>` and `started <ISO time>` (the running task's ephemeral tab, terminal and
-  start time, which the runner writes when it starts the agent and uses to time the wait).
-- The runner ticks the checkbox when `status done`. Unknown segments are ignored.
+The runner reads and writes these lines only through `tasks.py`; `tasks.py lint` is the check.
 
 ## Red flags
 
-- A task with no gate, or `manual` without a reason.
-- `haiku` on a task that touches more than one module.
-- A cross-repo `@pr-ready` edge with no stacking or checkout strategy.
-- A brief that says "see the plan" instead of carrying the detail.
+- `manual` without a reason.
+- A `grep` gate on a code task.
+- A brief that names the spec or plan file.
+- Setting `status: approved` without an explicit yes.
 - Starting an agent. Planning never dispatches.
 
 ## Verification
 
+- [ ] `tasks.py lint` passes
+- [ ] The Coverage table has no empty row and every spec acceptance criterion is in it
 - [ ] Spec, plan, tasks and briefs share one prefix and link with `[[wikilinks]]`
-- [ ] Every task has acceptance criteria, a verification step, a repo, a tier and a gate, and is no
-      bigger than M
-- [ ] Every `needs` edge in the tasks file matches the plan's `**Needs:**`
-- [ ] Every brief is non-empty, stands alone, and ends with the handoff path
 - [ ] Nothing was committed to a code repo and no agent was started

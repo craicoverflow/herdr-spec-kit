@@ -25,7 +25,8 @@ When a task's agent reports `done:` and its handoff names a PR URL, the run skil
 5. Treats that reply as a claim, and checks the PR state itself where it can (for example with `gh pr view`).
 
 The wait is bounded by `[gates.pr] timeout_minutes` in `~/.config/herdr-spec-kit/config.toml`
-(default 120). If the agent does not reply in time, the attempt fails and the run skill escalates a tier.
+(default 120). If the agent does not reply in time, the attempt fails and the run skill escalates a
+tier, with no same-agent retry.
 
 The agent sends one report for the gate: `gate: pass`, or `gate: fail <why>`. If your rule asks the agent to
 keep checking for a long time, that is a long-running rule. The kit has not tested how one shows up between
