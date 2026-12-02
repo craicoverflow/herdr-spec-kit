@@ -142,6 +142,10 @@ Follow the `herdr-spec-kit:build` skill. Size: <XS|S|M>.
 ## Gate
 <cmd:<command> | pr | manual>
 
+## Agents
+<None, or the agents this task starts and why. Each is a sub-agent of you: start it with
+`hc run --parent "$HC_TERMINAL_ID"` (build skill, Ground rules), never in a tab.>
+
 ## Handoff
 Write your handoff to `<absolute path>/plans/<prefix>-handoffs/T<n>.md`.
 Earlier handoffs to read first: <absolute paths, or "none">.
@@ -204,8 +208,8 @@ plan: "[[<prefix>-plan]]"
 
 # Tasks: <title>
 
-The runner (`run`) is the only writer of the `status`, `attempts`, `pr`, `tab`, `term` and
-`started` segments.
+The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`, `term` and
+`started` segments. `owner` is the coordinator's terminal: it maps each task's agent to its owner.
 
 - [ ] [[<prefix>-briefs/T1]] · T1 · repo ../app · tier sonnet · gate pr · status pending
 - [ ] [[<prefix>-briefs/T2]] · T2 · needs T1 · repo ../web · tier haiku · gate cmd:pnpm test · status pending
@@ -217,7 +221,9 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `pr`, `tab`, 
   `<keyword> <value>` segments.
 - `needs T<n>[@pr-ready|@merged], ...`; `repo <path>`; `tier haiku|sonnet|opus`;
   `gate cmd:<command>|pr|manual` (a command may not contain ` · `); `status pending`.
-- The runner adds `status`, `attempts`, `pr`, `tab`, `term` and `started` and ticks the box.
+- The runner adds `status`, `attempts`, `owner`, `pr`, `term` and `started` and ticks the box.
+  Each agent is a sub-agent of the coordinator (`hc run --parent`), so the trail runs
+  coordinator, then task agent, then any agent that task starts (see build's ground rules).
 
 The runner reads and writes these lines only through `tasks.py`; `tasks.py lint` is the check.
 

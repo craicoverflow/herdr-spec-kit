@@ -23,8 +23,9 @@ import sys
 import tempfile
 
 SEP = " · "
-KEYWORDS = ("needs", "repo", "tier", "gate", "status", "attempts", "pr", "tab", "term", "started")
-RUNNER_KEYS = ("status", "attempts", "pr", "tab", "term", "started")
+# tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
+KEYWORDS = ("needs", "repo", "tier", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started")
+RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started")
 STATUSES = ("pending", "running", "waiting", "done", "blocked")
 TIERS = ("haiku", "sonnet", "opus")
 TIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
@@ -214,6 +215,7 @@ class TasksFile:
             "status": t.get("status"),
             "attempts": attempts.split(">") if attempts else [],
             "pr": t.get("pr") or None,
+            "owner": t.get("owner") or None,
             "tab": t.get("tab") or None,
             "term": t.get("term") or None,
             "started": started or None,
@@ -336,8 +338,8 @@ def cmd_set(tf, tid, pairs):
 
     given = {k for k, _ in changes}
     if ("status", "pending") in changes:
-        # A pending task has no live attempt: drop the last one's tab, term and start time.
-        changes += [(k, "") for k in ("tab", "term", "started") if k not in given]
+        # A pending task has no live attempt: drop the last one's owner, tab, term and start time.
+        changes += [(k, "") for k in ("owner", "tab", "term", "started") if k not in given]
     new_keys = [k for k, v in changes if v and v != "-" and t.find(k) is None]
     # Existing segments change in place; new ones are appended in RUNNER_KEYS order.
     for key in RUNNER_KEYS:

@@ -5,8 +5,9 @@ Spec-driven development skills and a task runner for agents in [Herdr](https://h
 An idea becomes a spec, the spec becomes a plan and a tasks file, and a Herdr-aware coordinator
 dispatches each task, serially and in dependency order, to the cheapest capable model. It checks a
 gate, retries the same agent once and then escalates a tier on failure, and records status in the tasks file. It drives agents with the Herdr Core
-`hc` CLI and the app's `herdr-app do tab.new` / `tab.close`. Agents open tabs in the coordinator's
-space, never new spaces. They report back with `hc send`. It does not depend on `herdr-task`.
+`hc` CLI. Each task agent is a sub-agent of the coordinator (`hc run --parent`), so it nests under
+the coordinator in the agents list and has no tab of its own. Agents never create new spaces. They
+report back with `hc send`. It does not depend on `herdr-task`.
 
 ## Install
 
@@ -31,7 +32,7 @@ After you change the skills, reinstall the plugin or bump its version first.
 | 1 | `spec` | Dispatches a drafter agent (model and effort chosen from the spec) that writes and reviews the spec; the coordinator relays the result and gets your approval. |
 | 1 | `review` | Fresh-context spec review. Blockers and suggestions; never edits. |
 | 2 | `plan` | Writes a thin plan (task index and spec coverage), the tasks file (repo, tier, gate, needs per task) and one stand-alone brief per task that carries the detail. Lints the tasks file with `tasks.py lint` and sets `status: approved` only on your explicit yes. Dispatches nothing. |
-| 3 | `run` | The coordinator. Runs each task in its own ephemeral tab of the coordinator's Herdr space and checks its gate. On a failed gate it retries the same agent once, then escalates a tier. Reads and writes the tasks file only through `skills/run/scripts/tasks.py`, and checks each repo is trusted by Claude Code before the first dispatch. |
+| 3 | `run` | The coordinator. Runs each task as an ephemeral sub-agent of itself (recorded as the task's owner) and checks its gate. On a failed gate it retries the same agent once, then escalates a tier. Reads and writes the tasks file only through `skills/run/scripts/tasks.py`, and checks each repo is trusted by Claude Code before the first dispatch. |
 | 3 | `build` | What each worker follows: thin slices, tests first, handoff note. |
 | any | `idea-refine` | Refines a vague idea through divergent and convergent thinking. Copied from [Addy Osmani's agent-skills](https://github.com/addyosmani/agent-skills) (MIT; see `skills/idea-refine/LICENSE`). |
 | any | `config` | Edits your local `config.toml`: model and effort per tier, the reviewer command, timeouts. Run it with no arguments for a guided session, or with `key = value` to set one key. In Claude Code, invoke it as `/herdr-spec-kit:config`, because `/config` is Claude Code's own command. |
