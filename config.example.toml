@@ -2,6 +2,7 @@
 # Never commit your copy.
 
 # How long one task attempt may run before the run skill fails it and escalates a tier.
+# Also the wait timeout: the run skill waits on an agent for the time left before this cap.
 # Default when unset: 60
 agent_timeout_minutes = 60
 
