@@ -48,9 +48,10 @@ medium).
 |---|---|---|
 | Trivial | `haiku` | docs, renames, config, copy, mechanical edits with an obvious check |
 | Standard (default) | `sonnet` | most tasks |
-| Complex | `opus` | cross-cutting changes, unclear requirements, tricky refactors, concurrency, migrations |
+| Complex | `opus` | work whose approach is still open: unclear requirements, a design the spec does not settle, tricky refactors, concurrency |
 
-- When the call is close, go up one tier.
+- A task that implements a design the spec already settles is `sonnet`, however large it is or whether it is a migration. `opus` is for work where the approach is still open; name what is open in the tier reason.
+- When the call is close, stay on the lower tier. A failed gate retries once, then escalates, so a too-low guess costs a retry, not the plan.
 - Never `haiku` for a task that touches more than one module.
 - On a failed gate the runner retries the same agent once, then escalates a tier, so a too-low
   guess costs a retry, not the plan.
