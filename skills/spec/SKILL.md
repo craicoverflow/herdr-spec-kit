@@ -47,7 +47,7 @@ the wait, dialog and close rules.
    | Normal feature, a few modules | `sonnet` | `high` |
    | Cross-cutting, unclear or risky: migrations, concurrency, new architecture, several repos | `opus` | `medium` |
 
-   When the call is close, go up one row. Your pick is never `haiku` (the spec is the source of
+   When the call is close, stay on the lower row. Your pick is never `haiku` (the spec is the source of
    truth) and never `xhigh` or `max`. Then ask the user one multiple-choice question before
    dispatch (`AskUserQuestion` in Claude Code; a numbered list elsewhere):
    - option 1: your pick, labelled with its model and effort and "(Recommended)", with the row's

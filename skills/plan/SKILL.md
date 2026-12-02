@@ -1,14 +1,15 @@
 ---
 name: plan
-description: Turns an approved spec into a thin plan, a tasks file and one stand-alone brief per task, each with a repo, a model tier and a gate. Use when specs/<name>-spec.md is approved and the work needs slicing. Dispatches nothing: run does.
+description: Turns an approved spec into a thin plan, a tasks file and one stand-alone brief per task, each with a repo, a model tier and a gate, then has the plan reviewed. Use when specs/<name>-spec.md is approved and the work needs slicing. Dispatches no task: run does.
 ---
 
 # plan
 
 Reads one spec, slices the work vertically, and chooses a repo, a model tier and a gate for each
 task. It writes three things: a thin plan, the tasks file and a brief per task. The briefs carry
-the task detail; the plan only indexes it. It stops there. The person reviews the tier and gate
-columns and approves, then runs `run`.
+the task detail; the plan only indexes it. A fresh reviewer then checks the plan and, on its first
+round only, whether each task's tier is right sized. It stops there. The person reviews the tier and
+gate columns and approves, then runs `run`.
 
 ## When to use
 
@@ -50,11 +51,12 @@ medium).
 | Standard (default) | `sonnet` | most tasks |
 | Complex | `opus` | work whose approach is still open: unclear requirements, a design the spec does not settle, tricky refactors, concurrency |
 
-- A task that implements a design the spec already settles is `sonnet`, however large it is or whether it is a migration. `opus` is for work where the approach is still open; name what is open in the tier reason.
-- When the call is close, stay on the lower tier. A failed gate retries once, then escalates, so a too-low guess costs a retry, not the plan.
+- A task that implements a design the spec already settles is `sonnet`, however large it is or
+  whether it is a migration. `opus` is for work where the approach is still open; name what is
+  open in the tier reason.
+- When the call is close, stay on the lower tier. A failed gate retries the same agent once, then
+  escalates a tier, so a too-low guess costs a retry, not the plan.
 - Never `haiku` for a task that touches more than one module.
-- On a failed gate the runner retries the same agent once, then escalates a tier, so a too-low
-  guess costs a retry, not the plan.
 - Ask the user first before giving Opus to more than half of the tasks.
 
 ## Gate
@@ -98,10 +100,28 @@ stack its branch on the other task's branch, or check that branch out. Never lea
 6. **Write the tasks file** from the tasks template, one line per task.
 7. **Lint.** Run `python3 <skill dir>/../run/scripts/tasks.py lint plans/<prefix>-tasks.md` and fix
    every error. (`<skill dir>` is the folder that holds this SKILL.md.)
-8. **Stop** and ask the user to review the tier and gate columns. Start no agent. Run
-   `python3 <skill dir>/../run/scripts/tasks.py repos plans/<prefix>-tasks.md` and name each repo
+8. **Review the plan**, at most two rounds. Each round uses a fresh reviewer that returns findings
+   and never edits. **Round two runs only if round one had blockers.** A failed round counts toward
+   the cap. The prompt names the round number: round 1 includes the sizing check (is each task's
+   tier, and the effort the config gives that tier, right for the task), later rounds skip it.
+   - **Outside Herdr** (no `$HC_TERMINAL_ID`): run `review` in plan mode in a fresh subagent on the
+     strongest model at `high` effort. Pass the plan, tasks and briefs paths, the config's tier
+     table and the round number.
+   - **In Herdr**, start the reviewer as a split pane beside yours, as `spec/drafter.md` step 3
+     does (reviewer command from `[review]` in the config, wait and close rules in
+     `../run/hc-wait.md`). The prompt is:
+
+     ```text
+     Follow <absolute path>/skills/review/SKILL.md in plan mode on plans/<prefix>-plan.md. Round: <n>. Read-only. Write the review to plans/.drafts/<prefix>-plan-review-<n>.md, then hc send <your address> "review: <that path>". Message nobody else. Planner: $HC_TERMINAL_ID.
+     ```
+
+   Fix every blocker. A sizing finding is a suggestion: change the tier when the reason holds, or
+   keep it and say why in the tier reason. If blockers remain after round two, list them as open
+   questions for the user. The reviewer is the only agent planning starts.
+9. **Stop** and ask the user to review the tier and gate columns, with any sizing suggestions left.
+   Run `python3 <skill dir>/../run/scripts/tasks.py repos plans/<prefix>-tasks.md` and name each repo
    with `trusted: false`: the user must run `claude` in it once and accept before `run`.
-9. **On an explicit yes,** set `status: approved` in the frontmatter of both the plan and the tasks
+10. **On an explicit yes,** set `status: approved` in the frontmatter of both the plan and the tasks
    file, and tell the user the next skill is `run`. "Looks fine" about one part is not approval of
    the whole; ask once more if unsure.
 
@@ -234,11 +254,11 @@ The runner reads and writes these lines only through `tasks.py`; `tasks.py lint`
 - A `grep` gate on a code task.
 - A brief that names the spec or plan file.
 - Setting `status: approved` without an explicit yes.
-- Starting an agent. Planning never dispatches.
+- Starting an agent other than the plan reviewer. Planning never dispatches a task.
 
 ## Verification
 
 - [ ] `tasks.py lint` passes
 - [ ] The Coverage table has no empty row and every spec acceptance criterion is in it
 - [ ] Spec, plan, tasks and briefs share one prefix and link with `[[wikilinks]]`
-- [ ] Nothing was committed to a code repo and no agent was started
+- [ ] The plan was reviewed (sizing check on round 1 only), nothing was committed to a code repo and no task agent was started
