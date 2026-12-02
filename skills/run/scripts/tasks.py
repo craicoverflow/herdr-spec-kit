@@ -23,8 +23,9 @@ import sys
 import tempfile
 
 SEP = " · "
-KEYWORDS = ("needs", "repo", "tier", "gate", "status", "attempts", "pr", "tab", "term", "started")
-RUNNER_KEYS = ("status", "attempts", "pr", "tab", "term", "started")
+# tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
+KEYWORDS = ("needs", "repo", "tier", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started")
+RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started")
 STATUSES = ("pending", "running", "waiting", "done", "blocked")
 TIERS = ("haiku", "sonnet", "opus")
 TIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
@@ -214,6 +215,7 @@ class TasksFile:
             "status": t.get("status"),
             "attempts": attempts.split(">") if attempts else [],
             "pr": t.get("pr") or None,
+            "owner": t.get("owner") or None,
             "tab": t.get("tab") or None,
             "term": t.get("term") or None,
             "started": started or None,

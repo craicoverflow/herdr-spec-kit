@@ -77,7 +77,8 @@ agent nests that agent under it.
    - A sub-agent has no pane, so the person can't see it in a tab. They can open it from the
      agents list (peek), or keep it as a tab with `terminal.keep`.
 2. Record it in one call:
-   `tasks set <file> T<n> status=running attempts=+<tier> term=<address> started=now`.
+   `tasks set <file> T<n> status=running attempts=+<tier> owner=$HC_TERMINAL_ID term=<address> started=now`.
+   `owner` is you, so each task's agent maps to its coordinator in the tasks file and in the trail.
    If `hc run` failed, nothing was recorded.
 3. Start the wait (hc-wait.md) with `--timeout` = `agent_timeout_minutes × 60` (default 60
    minutes) and end your turn.
