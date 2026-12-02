@@ -8,6 +8,8 @@ plan: "[[<name>-plan]]"
 tasks: "[[<name>-tasks]]"
 ---
 
+<!-- A section that does not apply: one line, "n/a: <why>". Point to AGENTS.md rather than restating it. -->
+
 # Spec: <title>
 
 One or two lines: what this is and why.
