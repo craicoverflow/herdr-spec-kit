@@ -338,8 +338,8 @@ def cmd_set(tf, tid, pairs):
 
     given = {k for k, _ in changes}
     if ("status", "pending") in changes:
-        # A pending task has no live attempt: drop the last one's tab, term and start time.
-        changes += [(k, "") for k in ("tab", "term", "started") if k not in given]
+        # A pending task has no live attempt: drop the last one's owner, tab, term and start time.
+        changes += [(k, "") for k in ("owner", "tab", "term", "started") if k not in given]
     new_keys = [k for k, v in changes if v and v != "-" and t.find(k) is None]
     # Existing segments change in place; new ones are appended in RUNNER_KEYS order.
     for key in RUNNER_KEYS:

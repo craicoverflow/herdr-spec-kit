@@ -23,6 +23,7 @@ on each outcome (fail, escalate, tell the person) is in your own skill; these ar
      and start one new wait. A second silent `done` is a failure.
    - `reason: "exited"`: the program ended. Do not nudge (a send fails). Check for the output file.
    - Timeout: the cap is reached.
-5. Closing: close the tab or pane first, then `hc wait <terminal> --timeout 10`, then
-   `hc rm <terminal>`. If `rm` says "still running", wait 5 seconds and retry once.
+5. Closing: end the program first (`hc kill <terminal>`), then `hc wait <terminal> --timeout 10`,
+   then `hc rm <terminal>`. If `rm` says "still running", wait 5 seconds and retry once. A terminal
+   that has a tab or pane of its own (a legacy task) closes that tab or pane first.
 6. Only close tabs, panes and terminals you created.

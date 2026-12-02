@@ -300,6 +300,13 @@ class Set(unittest.TestCase):
         self.assertIn("[[x-plan#Task 2]] · T2 · repo . · tier sonnet · gate pr · status running"
                       " · attempts sonnet\n", self.fx.text())
 
+    def test_owner_is_recorded_after_attempts_and_before_term(self):
+        code, task, err = run("set", self.fx.path, "T1", "owner=t5", "term=t6w",
+                              "status=running", "attempts=+haiku")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(task["owner"], "t5")
+        self.assertIn("· attempts haiku · owner t5 · term t6w", self.fx.text())
+
     def test_refuses_plan_owned_keys(self):
         before = self.fx.text()
         for kv in ("tier=opus", "gate=manual", "repo=../b", "needs=T2", "tier="):
@@ -439,6 +446,12 @@ class Recovery(unittest.TestCase):
         _, task, _ = run("set", self.fx.path, "T1", "attempts=-")
         self.assertEqual(task["attempts"], [])
         self.assertNotIn("attempts", self.fx.text())
+
+    def test_pending_clears_owner(self):
+        run("set", self.fx.path, "T1", "owner=t5")
+        _, task, _ = run("set", self.fx.path, "T1", "status=pending")
+        self.assertIsNone(task["owner"])
+        self.assertNotIn("owner", self.fx.text())
 
     def test_pending_clears_tab_term_started(self):
         _, task, _ = run("set", self.fx.path, "T1", "status=pending")

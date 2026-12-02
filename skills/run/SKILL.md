@@ -66,9 +66,10 @@ agent nests that agent under it.
      "Read <brief> and do exactly what it says. Coordinator: $HC_TERMINAL_ID."
    ```
 
-   - `--parent "$HC_TERMINAL_ID"` is required. Without it the agent is a top-level terminal and
-     nothing nests it. `--outlive-parent` keeps it running if you end before it does; drop it
-     only if the person wants a worker to end with its coordinator.
+   - `--parent "$HC_TERMINAL_ID"` names you as the parent explicitly. `hc run` already defaults to
+     the terminal it is started from, but the flag makes the trail a rule, not a side effect.
+     `--outlive-parent` keeps a worker running if you end first (so it survives a restarted
+     coordinator); leave it out only if the person wants workers to end with you.
    - The name is `t<n>-<short-title>` (the attempt goes in `attempts`, not the name).
    - The model is `[tiers.<tier>] model` from the config (default: the tier name). Effort is
      `[tiers.<tier>] effort` (default `medium`). Haiku gets no `--effort`.
@@ -76,11 +77,14 @@ agent nests that agent under it.
      reports reach you (`hc wait` and `hc send` work by terminal address, with no pane needed).
    - A sub-agent has no pane, so the person can't see it in a tab. They can open it from the
      agents list (peek), or keep it as a tab with `terminal.keep`.
-2. Record it in one call:
-   `tasks set <file> T<n> status=running attempts=+<tier> owner=$HC_TERMINAL_ID term=<address> started=now`.
+2. Confirm it took the brief: `hc read <address>` shows it working on the brief. The `hc run`
+   reply has `first_message` only for template runs, so this read is the check. If it has not
+   started after a minute, end it (see "Ending an agent"), record nothing, and dispatch the same
+   tier once more; a second failed start is a blocked task.
+3. Record it in one call, clearing any legacy `tab`:
+   `tasks set <file> T<n> status=running attempts=+<tier> owner=$HC_TERMINAL_ID term=<address> tab= started=now`.
    `owner` is you, so each task's agent maps to its coordinator in the tasks file and in the trail.
-   If `hc run` failed, nothing was recorded.
-3. Start the wait (hc-wait.md) with `--timeout` = `agent_timeout_minutes × 60` (default 60
+4. Start the wait (hc-wait.md) with `--timeout` = `agent_timeout_minutes × 60` (default 60
    minutes) and end your turn.
 
 Briefs outside the repo are readable and handoffs writable without a dialog in auto mode
@@ -101,8 +105,8 @@ Match `from` to the task's `term` first (hc-wait.md step 3).
 
 Only what differs from hc-wait.md:
 
-- A "trust this folder" dialog: the attempt never started. End the agent (`hc kill <term>`), then
-  `tasks set <file> T<n> status=blocked attempts=- term= started=` (`attempts=-` undoes
+- A "trust this folder" dialog: the attempt never started. End the agent (see "Ending an agent"),
+  then `tasks set <file> T<n> status=blocked attempts=- owner= term= started=` (`attempts=-` undoes
   the attempt, so it costs no retry). Name the folder to trust and stop.
 - Any other dialog: `tasks set <file> T<n> status=blocked`, keep the agent running, tell the person.
 - Timeout, `exited` with no handoff, or a second silent `done`: the attempt fails **with no
@@ -126,9 +130,19 @@ task object, and check that the handoff file exists and says `done`.
 
 ## Pass
 
-`tasks set <file> T<n> status=done`, end the agent (`hc kill <term>`, then
-`hc wait <term> --timeout 10` and `hc rm <term>` as hc-wait.md step 5 does, without the tab step),
-loop.
+`tasks set <file> T<n> status=done`, end the agent (see "Ending an agent"), loop.
+
+## Ending an agent
+
+Use this for every agent you end: a pass, an abandoned attempt, a trust block, an escalation. Only
+end agents you created.
+
+1. `hc kill <term>`.
+2. `hc wait <term> --timeout 10`.
+3. `hc rm <term>`. If it says "still running", wait 5 seconds and retry once.
+
+A task with a legacy `tab` (set before 0.4.0) closes that tab first, with
+`herdr-app do tab.close --id <tab> --confirmed true`, and the same `tasks set` call clears `tab=`.
 
 ## Fail: retry, then escalate
 
@@ -138,10 +152,11 @@ Read `attempts` from the task object.
   `hc send <term> "gate: fail. <command> exited <code>. Last lines: <…>. Fix it on the same
   branch, update the handoff, then report done: again."`, then
   `tasks set <file> T<n> attempts=+<same tier> started=now` and wait.
-- **Otherwise escalate:** end the agent (`hc kill <term>`), then dispatch a new sub-agent on the next tier (haiku → sonnet
-  → opus). Its `--task` adds what the gate reported, the previous handoff path if one exists, and
-  "The branch `<prefix>/T<n>` holds the previous attempt's commits: build on what is sound, or
-  reset it to its base if it is not."
+- **Otherwise escalate:** end the agent (see "Ending an agent"), then dispatch a new sub-agent on
+  the next tier (haiku → sonnet → opus), with the same command as Dispatch. Put the retry context
+  in its first message, the final argument: what the gate reported, the previous handoff path if
+  one exists, and "The branch `<prefix>/T<n>` holds the previous attempt's commits: build on what
+  is sound, or reset it to its base if it is not." Then record it as in Dispatch step 3.
 - **Already on opus and it failed again:** `tasks set <file> T<n> status=blocked`, keep the agent running,
   tell the person, stop.
 
