@@ -1,6 +1,6 @@
 ---
 name: config
-description: Set up or change the machine-local herdr-spec-kit settings in ~/.config/herdr-spec-kit/config.toml: the model and effort for each tier, the spec reviewer command, and the timeouts. Run with no arguments for an interactive session, or with one `key = value` to set a single key (for example `timeout_minutes = 120`). Use when the person asks to configure, check or change the spec-kit settings. In Claude Code, invoke it as `/herdr-spec-kit:config`, because `/config` is Claude Code's own command.
+description: Shows or changes the machine-local herdr-spec-kit settings (tier models and effort, reviewer command, timeouts) in ~/.config/herdr-spec-kit/config.toml. No arguments for a guided session, or one key = value. In Claude Code invoke it as /herdr-spec-kit:config.
 ---
 
 # config
@@ -18,7 +18,7 @@ holds no secrets. The `run` and `spec` skills read it. Changing it does not chan
 | `tiers.opus.model` | Model for the complex tier | `opus` |
 | `tiers.opus.effort` | Effort for the complex tier | `medium` |
 | `review.argv` | Command that starts the spec reviewer (the prompt is appended last) | `["claude","--model","opus","--effort","high"]` |
-| `agent_timeout_minutes` | How long one task attempt may run before it fails and escalates | `60` |
+| `agent_timeout_minutes` | How long one attempt may run before it fails and escalates; also the wait timeout | `60` |
 | `gates.pr.timeout_minutes` | How long the `run` skill waits for a `pr` gate rule to report | `120` |
 
 Haiku has no effort setting, so there is no `tiers.haiku.effort`. Setting it is refused.

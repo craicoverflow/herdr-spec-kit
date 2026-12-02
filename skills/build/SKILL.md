@@ -1,6 +1,6 @@
 ---
 name: build
-description: How a worker agent builds one planned task. Use when you are started from a spec-kit task brief, or when implementing any change from a stand-alone brief. Works from the brief alone. Thin slices, tests first, commit often, then the full checks, a clean tree and a handoff note. Never merges.
+description: How a worker agent builds one planned task. Use when you are started from a spec-kit task brief, or when implementing any change from a stand-alone brief. Works from the brief alone. Thin slices, tests first, commit often, then full checks, a clean tree and a handoff. Never merges.
 ---
 
 # build
