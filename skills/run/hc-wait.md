@@ -18,6 +18,8 @@ on each outcome (fail, escalate, tell the person) is in your own skill; these ar
      return caused by your own `hc send`). If no message follows, start one new wait.
    - `status: "blocked"`: a dialog. Read the last 30 lines of `hc read <terminal>`. Never answer
      it, never `hc send --force`, never send `esc` (on the trust dialog `esc` quits the program).
+     One exception: a permission prompt (`hc get <terminal> --json` has `status.kind: "permission"`)
+     may be approved when the person's own rules grant that (see "Permission prompts" below).
    - `status: "done"` with no report: check for the expected output file. If it is missing, nudge
      once with `hc send --if idle <terminal> "No report received. Send <the expected report>."`
      and start one new wait. A second silent `done` is a failure.
@@ -27,3 +29,17 @@ on each outcome (fail, escalate, tell the person) is in your own skill; these ar
    then `hc rm <terminal>`. If `rm` says "still running", wait 5 seconds and retry once. A terminal
    that has a tab or pane of its own (a legacy task) closes that tab or pane first.
 6. Only close tabs, panes and terminals you created.
+
+## Permission prompts
+
+By default a permission prompt is a dialog: you do not answer it. The person can opt in by
+writing a rule in the project's `AGENTS.md` or `CLAUDE.md` (or their global `CLAUDE.md`) that
+lets the coordinator approve permission prompts. Without such a rule, treat every dialog as
+blocked. With one, follow it and these limits, which no rule can lift:
+
+- Only a prompt with `status.kind: "permission"`. Never the "trust this folder" dialog, a
+  question for the person, or any other dialog.
+- Only when the command is inside the rule's stated scope. If you are not sure, it is not.
+- Pick the plain "Yes" option once. Never a "don't ask again" option, never `esc`, never
+  `hc send --force`. Read `hc read <terminal>` first and confirm which option is selected.
+- Say in your next message to the person which prompt you approved and why.
