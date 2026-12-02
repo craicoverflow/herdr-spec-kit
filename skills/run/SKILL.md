@@ -108,6 +108,9 @@ Only what differs from hc-wait.md:
 - A "trust this folder" dialog: the attempt never started. End the agent (see "Ending an agent"),
   then `tasks set <file> T<n> status=blocked attempts=- owner= term= started=` (`attempts=-` undoes
   the attempt, so it costs no retry). Name the folder to trust and stop.
+- A permission prompt, when the person's own rules let you approve it and the command is inside
+  that rule's scope (see "Permission prompts" in hc-wait.md): approve it, say so in your next
+  message, and keep waiting. If the rule does not cover it, treat it as any other dialog.
 - Any other dialog: `tasks set <file> T<n> status=blocked`, keep the agent running, tell the person.
 - Timeout, `exited` with no handoff, or a second silent `done`: the attempt fails **with no
   same-agent retry**. Go to "Fail" and escalate.
@@ -172,7 +175,7 @@ drops your background wait). Suggest a `/clear` to the person only when you stop
 ## Red flags
 
 - Merging, approving or marking anything done on the person's behalf.
-- Answering a dialog, `esc`, or `hc send --force`.
+- Answering a dialog, `esc`, or `hc send --force`, except approving a permission prompt the person's rules allow.
 - Passing a task without running its gate.
 - Editing the tasks file by hand instead of with `tasks`.
 - Escalating a tier on a `blocked:` report, or dispatching while a task is blocked.
