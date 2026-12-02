@@ -82,9 +82,10 @@ class Fixture:
             return f.read()
 
 
-def run(*args):
+def run(*args, env=None):
     p = subprocess.run(
-        [sys.executable, SCRIPT] + list(args), capture_output=True, text=True, encoding="utf-8"
+        [sys.executable, SCRIPT] + list(args), capture_output=True, text=True, encoding="utf-8",
+        env=env,
     )
     out = json.loads(p.stdout) if p.stdout.strip() else None
     return p.returncode, out, p.stderr
@@ -414,6 +415,74 @@ class Lint(unittest.TestCase):
         code, out, _ = self.lint(body, briefs=(1,))
         self.assertEqual(code, 2)
         self.assertTrue(any("duplicate" in e for e in out["errors"]), out["errors"])
+
+
+class Recovery(unittest.TestCase):
+    """A dispatch that never started (trust dialog) is undone; a reset task has no stale fields."""
+
+    def setUp(self):
+        body = line(1, "repo . · tier sonnet · gate pr · status running · attempts haiku>sonnet"
+                       " · tab tb1 · term t6 · started 2026-12-02T08:23:56Z")
+        self.fx = Fixture(self, body)
+
+    def test_attempts_minus_drops_last(self):
+        code, task, err = run("set", self.fx.path, "T1", "status=blocked", "attempts=-",
+                              "tab=", "term=", "started=")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(task["attempts"], ["haiku"])
+        self.assertIsNone(task["tab"])
+        self.assertTrue(self.fx.text().endswith(
+            "T1 · repo . · tier sonnet · gate pr · status blocked · attempts haiku\n"))
+
+    def test_attempts_minus_on_last_entry_removes_segment(self):
+        run("set", self.fx.path, "T1", "attempts=haiku")
+        _, task, _ = run("set", self.fx.path, "T1", "attempts=-")
+        self.assertEqual(task["attempts"], [])
+        self.assertNotIn("attempts", self.fx.text())
+
+    def test_pending_clears_tab_term_started(self):
+        _, task, _ = run("set", self.fx.path, "T1", "status=pending")
+        self.assertEqual((task["tab"], task["term"], task["started"]), (None, None, None))
+        self.assertEqual(task["attempts"], ["haiku", "sonnet"])
+        self.assertTrue(self.fx.text().endswith(
+            "status pending · attempts haiku>sonnet\n"))
+
+    def test_running_creates_handoffs_folder(self):
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · status pending"))
+        folder = os.path.join(fx.plans, "x-handoffs")
+        self.assertFalse(os.path.isdir(folder))
+        run("set", fx.path, "T1", "status=running")
+        self.assertTrue(os.path.isdir(folder))
+
+
+class Repos(unittest.TestCase):
+    def test_lists_repos_with_trust(self):
+        body = (
+            line(1, "repo ./app · tier haiku · gate pr · status pending")
+            + line(2, "repo /opt/web · tier haiku · gate pr · status pending")
+            + line(3, "repo app · tier haiku · gate pr · status pending")
+        )
+        fx = Fixture(self, body)
+        app = os.path.join(fx.root, "app")
+        cfg = os.path.join(fx.root, "cfg")
+        os.makedirs(cfg)
+        with open(os.path.join(cfg, ".claude.json"), "w") as f:
+            json.dump({"projects": {app: {"hasTrustDialogAccepted": True},
+                                    "/opt/web": {"hasTrustDialogAccepted": False}}}, f)
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=cfg)
+        code, out, err = run("repos", fx.path, env=env)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, {"repos": [
+            {"repo_abs": app, "tasks": ["T1", "T3"], "trusted": True},
+            {"repo_abs": "/opt/web", "tasks": ["T2"], "trusted": False},
+        ]})
+
+    def test_no_claude_config(self):
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · status pending"))
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=os.path.join(fx.root, "missing"))
+        code, out, _ = run("repos", fx.path, env=env)
+        self.assertEqual(code, 0)
+        self.assertFalse(out["repos"][0]["trusted"])
 
 
 class RepoAbs(unittest.TestCase):

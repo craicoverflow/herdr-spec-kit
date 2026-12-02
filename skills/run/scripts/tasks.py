@@ -7,6 +7,7 @@ The only code that parses or writes task lines. Standard library only, Python 3.
     tasks.py get  <tasks-file> T<n>
     tasks.py set  <tasks-file> T<n> <key>=<value>...
     tasks.py lint <tasks-file>
+    tasks.py repos <tasks-file>
 
 JSON goes to stdout, errors to stderr. Exit codes: 0 ok, 1 usage error or unknown task,
 2 grammar or lint errors, 3 tasks file not approved (next only).
@@ -324,7 +325,7 @@ def cmd_set(tf, tid, pairs):
         if key == "status":
             if value not in STATUSES:
                 raise Usage("bad status %r (one of %s)" % (value, ", ".join(STATUSES)))
-        elif key == "attempts" and value:
+        elif key == "attempts" and value and value != "-":
             check_tiers(value[1:] if value.startswith("+") else value)
         elif key == "started" and value:
             if value == "now":
@@ -333,7 +334,11 @@ def cmd_set(tf, tid, pairs):
                 raise Usage("started must be now or YYYY-MM-DDTHH:MM:SSZ")
         changes.append((key, value))
 
-    new_keys = [k for k, v in changes if v and t.find(k) is None]
+    given = {k for k, _ in changes}
+    if ("status", "pending") in changes:
+        # A pending task has no live attempt: drop the last one's tab, term and start time.
+        changes += [(k, "") for k in ("tab", "term", "started") if k not in given]
+    new_keys = [k for k, v in changes if v and v != "-" and t.find(k) is None]
     # Existing segments change in place; new ones are appended in RUNNER_KEYS order.
     for key in RUNNER_KEYS:
         for k, v in changes:
@@ -342,12 +347,18 @@ def cmd_set(tf, tid, pairs):
             if k == "attempts" and v.startswith("+"):
                 old = t.get("attempts")
                 v = (old + ">" if old else "") + v[1:]
+            elif k == "attempts" and v == "-":
+                # Undo the last attempt, for a dispatch that never started (a trust dialog).
+                old = t.get("attempts")
+                v = ">".join(old.split(">")[:-1]) if old else ""
             if k in new_keys:
                 t.segments.append("%s %s" % (k, v))
                 new_keys.remove(k)
             else:
                 t.put(k, v)
     t.checked = t.get("status") == "done"
+    if t.get("status") == "running":
+        os.makedirs(os.path.dirname(tf.handoff_path(t)), exist_ok=True)
     tf.write_line(t)
     emit(tf.obj(t))
     return 0
@@ -450,6 +461,36 @@ def lint(tf):
     return 2 if errors else 0
 
 
+def claude_trusted():
+    """Folders Claude Code has an exact trust entry for (read-only)."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
+    try:
+        with open(os.path.join(base, ".claude.json"), encoding="utf-8") as f:
+            projects = json.load(f).get("projects", {})
+    except (OSError, ValueError, AttributeError):
+        return set()
+    return {p for p, v in projects.items()
+            if isinstance(v, dict) and v.get("hasTrustDialogAccepted") is True}
+
+
+def cmd_repos(tf):
+    if tf.errors:
+        return fail_grammar(tf)
+    trusted = claude_trusted()
+    repos = []
+    for t in tf.tasks():
+        path = tf.repo_abs(t.get("repo"))
+        if path is None:
+            continue
+        entry = next((r for r in repos if r["repo_abs"] == path), None)
+        if entry is None:
+            entry = {"repo_abs": path, "tasks": [], "trusted": path in trusted}
+            repos.append(entry)
+        entry["tasks"].append(t.id)
+    emit({"repos": repos})
+    return 0
+
+
 def main(argv=None):
     p = Parser(prog="tasks.py", description="Read and update a herdr-spec-kit tasks file.")
     sub = p.add_subparsers(dest="cmd")
@@ -465,10 +506,12 @@ def main(argv=None):
     s.add_argument("pairs", nargs="+", metavar="key=value")
     s = sub.add_parser("lint", help="check the file and its briefs")
     s.add_argument("file")
+    s = sub.add_parser("repos", help="each repo, its tasks, and whether Claude Code trusts it")
+    s.add_argument("file")
     try:
         a = p.parse_args(argv)
         if not a.cmd:
-            raise Usage("a command is required: next, get, set or lint")
+            raise Usage("a command is required: next, get, set, lint or repos")
         tf = TasksFile(a.file)
         if a.cmd == "next":
             merged = {m.strip() for m in a.merged.split(",") if m.strip()}
@@ -477,6 +520,8 @@ def main(argv=None):
             return cmd_get(tf, a.id)
         if a.cmd == "set":
             return cmd_set(tf, a.id, a.pairs)
+        if a.cmd == "repos":
+            return cmd_repos(tf)
         return lint(tf)
     except Usage as e:
         print("tasks.py: %s" % e, file=sys.stderr)

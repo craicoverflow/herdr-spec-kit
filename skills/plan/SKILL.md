@@ -31,7 +31,7 @@ specs/<prefix>-spec.md
 plans/<prefix>-plan.md
 plans/<prefix>-tasks.md
 plans/<prefix>-briefs/T1.md, T2.md, ...
-plans/<prefix>-handoffs/          (created and filled by run)
+plans/<prefix>-handoffs/          (created by tasks.py when a task starts, filled by workers)
 ```
 
 The prefix is the spec's file name without `-spec.md`. Take it from the spec; never rename it.
@@ -97,7 +97,9 @@ stack its branch on the other task's branch, or check that branch out. Never lea
 6. **Write the tasks file** from the tasks template, one line per task.
 7. **Lint.** Run `python3 <skill dir>/../run/scripts/tasks.py lint plans/<prefix>-tasks.md` and fix
    every error. (`<skill dir>` is the folder that holds this SKILL.md.)
-8. **Stop** and ask the user to review the tier and gate columns. Start no agent.
+8. **Stop** and ask the user to review the tier and gate columns. Start no agent. Run
+   `python3 <skill dir>/../run/scripts/tasks.py repos plans/<prefix>-tasks.md` and name each repo
+   with `trusted: false`: the user must run `claude` in it once and accept before `run`.
 9. **On an explicit yes,** set `status: approved` in the frontmatter of both the plan and the tasks
    file, and tell the user the next skill is `run`. "Looks fine" about one part is not approval of
    the whole; ask once more if unsure.
