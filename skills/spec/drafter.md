@@ -60,9 +60,10 @@ Write the spec, the result file and any other file with your Write tool, never a
         The reply is `{"pane": "...", "terminal": "t7h"}`. Keep the reviewer's pane and terminal
         in your context. Don't pass `--focus` or move the person's view; if focus moves anyway,
         say so in the result.
-     4. **Wait** as in hc-wait.md, with a `--timeout` of 1200 seconds. The reviewer's `review: <path>` ends the
-        round; it counts only if its `from` is the reviewer's terminal. A timeout, a dialog, an
-        exit or a second silent `done` fails the round. Note a failed round in the result.
+     4. **Wait** as in hc-wait.md, with a `--timeout` of 1200 seconds. The reviewer's
+        `review: <path>` ends the round; it counts only if its `from` is the reviewer's terminal.
+        A timeout, a dialog, an exit or a second silent `done` fails the round. Note a failed
+        round in the result.
      5. **End the round.** Read the review file. Close the reviewer's pane in the order of
         hc-wait.md step 5 (`herdr-app do pane.close --pane <reviewer pane>` first). Do the same
         after a failed round.

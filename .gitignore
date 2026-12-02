@@ -1,3 +1,4 @@
 config.toml
 *local*
 .DS_Store
+__pycache__/

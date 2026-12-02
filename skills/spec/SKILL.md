@@ -72,9 +72,9 @@ the wait, dialog and close rules.
    `tab: <tab>`, `started: <time>`, the time from `date -u +%Y-%m-%dT%H:%M:%SZ`. It is how you
    recover after a `/clear`. If you are not in Herdr (no `$HC_TERMINAL_ID`), follow `drafter.md`
    in a fresh subagent where your CLI has one, and skip step 8 and the `hc` parts of 9 and 10.
-8. **Wait for the drafter's message** as in hc-wait.md, with a `--timeout` of 1800 seconds. The drafter sends
-   `done: <result path>` or `blocked: <why>`; it counts only if its `from` is the dispatch file's
-   `term`. The expected output file is `specs/.drafts/<name>-result.md`.
+8. **Wait for the drafter's message** as in hc-wait.md, with a `--timeout` of 1800 seconds. The
+   drafter sends `done: <result path>` or `blocked: <why>`; it counts only if its `from` is the
+   dispatch file's `term`. The expected output file is `specs/.drafts/<name>-result.md`.
    - `done: <path>`: read **only** the result file. Never the transcript or the review files. Go
      to step 9.
    - `blocked: <why>`: tell the user why. Send their answer with `hc send <terminal> "<answer>"`,
