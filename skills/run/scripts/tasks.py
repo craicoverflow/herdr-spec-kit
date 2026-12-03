@@ -618,15 +618,33 @@ def git_repo(tf, t):
     return repo if git(repo, "rev-parse", "--git-dir", check=False) is not None else None
 
 
+def kit_paths(tf, repo):
+    """This kit's own folders that lie inside the repo, relative to its root."""
+    top = os.path.realpath(git(repo, "rev-parse", "--show-toplevel"))
+    out = []
+    for folder in (tf.dir, os.path.join(tf.spec_dir, "specs")):
+        rel = os.path.relpath(os.path.realpath(folder), top)
+        if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
+            out.append(rel)
+    return out
+
+
 def own_files_excluded(tf, repo):
     """Pathspec for everything but this kit's specs and plans, which may live in the repo."""
-    top = os.path.realpath(git(repo, "rev-parse", "--show-toplevel"))
-    spec = ["--", ":/"]
-    for name in ("plans", "specs"):
-        rel = os.path.relpath(os.path.realpath(os.path.join(tf.spec_dir, name)), top)
-        if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
-            spec.append(":(top,exclude)" + rel)
-    return spec
+    return ["--", ":/"] + [":(top,exclude)" + rel for rel in kit_paths(tf, repo)]
+
+
+def kit_files_differ(tf, repo, old, new):
+    """Whether moving between two commits would rewrite or delete the kit's own files."""
+    paths = [":(top)" + rel for rel in kit_paths(tf, repo)]
+    return bool(paths) and bool(git(repo, "diff", "--name-only", old, new, "--", *paths))
+
+
+def switch(tf, repo, *args, to):
+    if to and kit_files_differ(tf, repo, "HEAD", to):
+        raise Refused("switching to %s would change the specs or plans in %s: they are committed "
+                      "there and differ" % (to, repo))
+    git(repo, "switch", *args)
 
 
 def require_repo(tf, t):
@@ -664,7 +682,17 @@ def cmd_branch(tf, tid, base):
         emit({"branch": None, "created": False})
         return 0
     current = current_branch(repo)
+    # A group's first attempt starts it afresh, so an older run's base is stale.
+    fresh = t is tf.group(t)[0] and not t.get("attempts")
+
+    def record_base():
+        os.makedirs(os.path.dirname(base_path(tf, t)), exist_ok=True)
+        with open(base_path(tf, t), "w", encoding="utf-8") as f:
+            f.write(git(repo, "rev-parse", "HEAD") + "\n")
+
     if current == branch:
+        if fresh:
+            record_base()
         # Already there: a retry or the next task of a group. Its tree is the worker's business.
         emit({"branch": branch, "created": False})
         return 0
@@ -672,15 +700,16 @@ def cmd_branch(tf, tid, base):
     exists = git(repo, "rev-parse", "--verify", "-q", "refs/heads/" + branch, check=False)
     previous = current or git(repo, "rev-parse", "HEAD")
     if exists:
-        git(repo, "switch", branch)
+        switch(tf, repo, branch, to=branch)
     else:
-        git(repo, "switch", "-c", branch, *([base] if base else []))
+        switch(tf, repo, "-c", branch, *([base] if base else []), to=base)
     os.makedirs(os.path.dirname(prev_path(tf, t)), exist_ok=True)
-    with open(prev_path(tf, t), "w", encoding="utf-8") as f:
-        f.write(previous + "\n")
-    if not exists:
-        with open(base_path(tf, t), "w", encoding="utf-8") as f:
-            f.write(git(repo, "rev-parse", "HEAD") + "\n")
+    # Keep the first one: a later switch may start from a branch an agent made.
+    if not os.path.exists(prev_path(tf, t)):
+        with open(prev_path(tf, t), "w", encoding="utf-8") as f:
+            f.write(previous + "\n")
+    if fresh or not exists:
+        record_base()
     emit({"branch": branch, "created": not exists, "previous": previous})
     return 0
 
@@ -698,14 +727,77 @@ def cmd_restore(tf, tid):
     repo = require_repo(tf, t)
     if repo is not None:
         is_branch = git(repo, "rev-parse", "--verify", "-q", "refs/heads/" + previous, check=False)
-        git(repo, "switch", *([previous] if is_branch else ["--detach", previous]))
+        switch(tf, repo, *([previous] if is_branch else ["--detach", previous]), to=previous)
     os.unlink(prev_path(tf, t))
     emit({"restored": previous})
     return 0
 
 
+IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply",
+               "BISECT_LOG")
+
+
+def reset_target(tf, t):
+    """(commit, None) to go back to, or (None, why not)."""
+    earlier = [x for x in tf.group(t) if x.n < t.n and x.get("status") in PASSED]
+    if any(not x.get("head") for x in earlier):
+        return None, "a passed task has no recorded commit"
+    if earlier:
+        return earlier[-1].get("head"), None
+    try:
+        with open(base_path(tf, t), encoding="utf-8") as f:
+            return f.read().strip(), None
+    except OSError:
+        return None, "no recorded commit to go back to"
+
+
+def pushed(repo, branch, target):
+    """Why the commits after target count as published, or None. Asks the remotes themselves."""
+    local = git(repo, "rev-list", target + "..HEAD").split()
+    if len(git(repo, "rev-list", target + "..HEAD", "--not", "--remotes").split()) != len(local):
+        return "already pushed; resetting would need a force push"
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    for remote in git(repo, "remote").split():
+        try:
+            r = subprocess.run(["git", "-C", repo, "ls-remote", remote, "refs/heads/" + branch],
+                               capture_output=True, text=True, env=env, timeout=60,
+                               stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            r = None
+        if r is None or r.returncode:
+            return "cannot ask remote %s whether the branch was pushed" % remote
+        for line_ in r.stdout.splitlines():
+            sha = line_.split()[0]
+            if git(repo, "merge-base", "--is-ancestor", sha, target, check=False) is None:
+                return "already pushed to %s; resetting would need a force push" % remote
+    return None
+
+
+def reset_refusal(tf, t, repo, branch, target):
+    """Every reason not to reset, checked before anything is changed."""
+    for name in IN_PROGRESS:
+        path = git(repo, "rev-parse", "--git-path", name)
+        if os.path.exists(os.path.join(repo, path)):
+            return "a merge, rebase, cherry-pick, revert or bisect is in progress"
+    if git(repo, "rev-parse", "--verify", "-q", target + "^{commit}", check=False) is None:
+        return "the recorded commit %s does not exist" % target
+    if git(repo, "merge-base", "--is-ancestor", target, "HEAD", check=False) is None:
+        return "the recorded commit is not part of %s any more" % branch
+    if kit_files_differ(tf, repo, target, "HEAD"):
+        return "the attempt committed the specs or plans; resetting would rewrite them"
+    if any(l[:2] in ("1 ", "2 ") and l.split()[2].startswith("S")
+           for l in git(repo, "status", "--porcelain=v2").splitlines()) or any(
+               "160000" in l.split("\t")[0]
+               for l in git(repo, "diff", "--raw", target, "HEAD").splitlines()):
+        return "a submodule changed"
+    return pushed(repo, branch, target)
+
+
 def cmd_reset(tf, tid):
-    """After a killed attempt: back to the last passed commit, keeping the attempt on a branch."""
+    """After a killed attempt: back to the last passed commit, keeping the attempt on a branch.
+
+    Untracked files are never moved. Uncommitted changes to tracked files are saved in the
+    backup branch's last commit."""
     if tf.errors:
         return fail_grammar(tf)
     t = tf.task(tid)
@@ -720,31 +812,40 @@ def cmd_reset(tf, tid):
         return skipped("not a git repo")
     if current_branch(repo) != branch:
         return skipped("the repo is not on %s" % branch)
-    passed = [x.get("head") for x in tf.group(t) if x.n < t.n and x.get("head")]
-    target = passed[-1] if passed else None
-    if target is None:
-        try:
-            with open(base_path(tf, t), encoding="utf-8") as f:
-                target = f.read().strip()
-        except OSError:
-            return skipped("no recorded commit to go back to")
-    remote = git(repo, "rev-parse", "--verify", "-q", "refs/remotes/origin/" + branch, check=False)
-    if remote and git(repo, "merge-base", "--is-ancestor", remote, target, check=False) is None:
-        return skipped("already pushed; resetting would need a force push")
+    target, reason = reset_target(tf, t)
+    reason = reason or reset_refusal(tf, t, repo, branch, target)
+    if reason:
+        return skipped(reason)
+
     paths = own_files_excluded(tf, repo)
-    stashed = bool(git(repo, "status", "--porcelain", *paths))
-    if stashed:
-        git(repo, "stash", "push", "--include-untracked", "-m", "%s %s failed" % (branch, tid), *paths)
+    changed = set()
+    for extra in ([], ["--cached"]):
+        out = git(repo, "diff", "--name-only", "--no-renames", "-z", *extra, "HEAD", *paths)
+        changed.update(x for x in out.split("\0") if x)
+    top = git(repo, "rev-parse", "--show-toplevel")
+    # A commit of the index and tracked files that changes nothing in the checkout.
+    snapshot = git(repo, "stash", "create", "%s: %s uncommitted" % (branch, tid)) if changed else ""
+    keep = snapshot or git(repo, "rev-parse", "HEAD")
     backup = None
-    if git(repo, "rev-parse", "HEAD") != git(repo, "rev-parse", target):
+    if keep != git(repo, "rev-parse", target):
         k = 1
         while git(repo, "rev-parse", "--verify", "-q",
                   "refs/heads/%s-failed-%d" % (branch, k), check=False):
             k += 1
         backup = "%s-failed-%d" % (branch, k)
-        git(repo, "branch", backup)
+        git(repo, "branch", backup, keep)
+    try:
+        if changed:
+            git(top, "--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree",
+                "--", *sorted(changed))
         git(repo, "reset", "--keep", target)
-    emit({"reset": True, "to": target, "backup": backup, "stashed": stashed})
+    except Refused:
+        if snapshot:
+            git(repo, "stash", "apply", "--index", snapshot, check=False)
+        raise
+    left = git(top, "ls-files", "--others", "--exclude-standard", *paths).splitlines()
+    emit({"reset": True, "to": target, "backup": backup, "uncommitted": bool(snapshot),
+          "untracked": left[:20]})
     return 0
 
 

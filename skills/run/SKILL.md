@@ -192,6 +192,9 @@ end agents you created.
 2. `hc wait <term> --timeout 10`.
 3. `hc rm <term>`. If it says "still running", wait 5 seconds and retry once.
 
+An agent's own background processes (watchers, dev servers) can outlive it: if the worker reported
+any, tell the person.
+
 A task with a legacy `tab` (set before 0.4.0) closes that tab first, with
 `herdr-app do tab.close --id <tab> --confirmed true`, and the same `tasks set` call clears `tab=`.
 
@@ -207,11 +210,17 @@ Read `attempts` from the task object.
   then dispatch a new sub-agent on the tier **above the last one in `attempts`** (haiku → sonnet →
   opus), with that tier's model and effort, using the Dispatch command. Put the retry context in its
   first message: the gate log path, the previous handoff path if one exists, and what `reset` did:
-  "The failed attempt is on branch <backup>; `<branch>` is back at the last passed commit", or,
-  when it reports `reset: false`, "`<branch>` still holds the failed attempt's commits: build on or
-  revert them." The new agent takes over the rest of the group. Record it as in Dispatch step 3,
+  - `reset: true`: "`<branch>` is back at the last passed commit." Add, if `backup` is not null,
+    "The failed attempt is on branch <backup> (its last commit holds the uncommitted changes if
+    there were any)", and, if `untracked` is not empty, "These untracked files were left in place:
+    <list>."
+  - `reset: false`: "No reset was done (<reason>). Check the branch before you build on it."
+
+  Tell the person the same thing, with the backup branch or the reason. The new agent takes over the rest of the group. Record it as in Dispatch step 3,
   with `attempts=+<the tier you started>`.
-- `reset` exits 4: `status=blocked`, tell the person, stop.
+- `reset` exits 4: it undid what it could. Run
+  `tasks set <file> T<n> status=blocked term= owner= started=` (that agent is gone), tell the person
+  git's message, any `<branch>-failed-<k>` branch, and the tier you were about to start. Stop.
 - **Already on opus and it failed again:** `tasks set <file> T<n> status=blocked`, keep the agent running,
   tell the person, stop.
 

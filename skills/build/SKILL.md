@@ -21,6 +21,9 @@ your handoff. Work from the brief alone.
   and continue: it holds an earlier attempt. If not, create it from the base the brief names. If
   the brief says `none`, do not branch. Don't touch other branches. If a PR for the branch is
   already open, push to it; do not open a second one.
+- **Never commit specs or plans.** If the `specs/` or `plans/` folder your brief and handoff live
+  in is inside your repo, leave it out of every commit: stage files by name, never `git add -A`.
+  A "clean tree" does not count those folders.
 - **Never merge.** If the gate is `pr`, push your task branch and open a pull request, then
   stop. Otherwise don't push.
 - **Agents you start are your sub-agents.** Start one only when the task says so (its brief's

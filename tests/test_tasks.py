@@ -632,9 +632,14 @@ class GitAndGateTests(unittest.TestCase):
         self.f = Fixture(self, body, briefs=[1])
         self.repo = os.path.join(self.f.root, "app")
         os.mkdir(self.repo)
+        self.init()
+        self.commit("base")
+
+    def init(self):
         self.git("init", "-q", "-b", "main")
-        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
-                 "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base")
+        for key, value in (("user.name", "t"), ("user.email", "t@example.invalid"),
+                           ("commit.gpgsign", "false")):
+            self.git("config", key, value)
 
     def git(self, *args):
         return subprocess.run(["git", "-C", self.repo] + list(args), check=True,
@@ -668,7 +673,7 @@ class GitAndGateTests(unittest.TestCase):
     def test_spec_folder_that_is_the_repo(self):
         f = Fixture(self, line(1, "repo . · tier haiku · gate pr · status pending"), briefs=[1])
         self.repo = f.root
-        self.git("init", "-q", "-b", "main")
+        self.init()
         self.git("add", "plans")
         self.commit("plans")
         self.run_cli("set", f.path, "T1", "attempts=+haiku")
@@ -682,24 +687,142 @@ class GitAndGateTests(unittest.TestCase):
         self.assertFalse(self.run_cli("branch", self.f.path, "T1")[1]["created"])
         self.assertEqual(self.run_cli("restore", self.f.path, "T1")[1]["restored"], sha)
 
-    def test_reset_keeps_the_failed_attempt(self):
+    def write(self, name, text="x"):
+        path = os.path.join(self.repo, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def read(self, name):
+        with open(os.path.join(self.repo, name)) as f:
+            return f.read()
+
+    def reset(self, tid="T1", f=None):
+        code, out = self.run_cli("reset", (f or self.f).path, tid)
+        return code, out
+
+    def start(self):
+        self.write("app", "base")
+        self.git("add", "app")
+        self.commit("app")
         base = self.git("rev-parse", "HEAD")
         self.run_cli("branch", self.f.path, "T1")
+        return base
+
+    def test_reset_keeps_commits_and_changes_on_a_backup(self):
+        base = self.start()
         self.commit("T1: bad")
         bad = self.git("rev-parse", "HEAD")
-        open(os.path.join(self.repo, "leftover"), "w").close()
-        code, out = self.run_cli("reset", self.f.path, "T1")
-        self.assertEqual((code, out["to"], out["backup"], out["stashed"]),
-                         (0, base, "x/T1-failed-1", True))
+        self.write("app", "dirty")
+        self.write("staged")
+        self.git("add", "staged")
+        self.write("scratch")
+        code, out = self.reset()
+        self.assertEqual((code, out["to"], out["backup"], out["uncommitted"], out["untracked"]),
+                         (0, base, "x/T1-failed-1", True, ["scratch"]))
         self.assertEqual(self.git("rev-parse", "HEAD"), base)
-        self.assertEqual(self.git("rev-parse", "x/T1-failed-1"), bad)
-        self.assertIn("failed", self.git("stash", "list"))
+        self.assertEqual(self.read("app"), "base")
+        self.assertEqual(self.read("scratch"), "x")
+        self.assertEqual(self.git("show", "x/T1-failed-1:app"), "dirty")
+        self.assertEqual(self.git("show", "x/T1-failed-1:staged"), "x")
+        self.git("merge-base", "--is-ancestor", bad, "x/T1-failed-1")
+        self.assertEqual(self.git("stash", "list"), "")
 
-    def test_reset_will_not_rewrite_pushed_commits(self):
-        self.run_cli("branch", self.f.path, "T1")
+    def test_reset_with_only_uncommitted_changes(self):
+        self.start()
+        self.write("app", "dirty")
+        out = self.reset()[1]
+        self.assertEqual((out["backup"], self.read("app")), ("x/T1-failed-1", "base"))
+
+    def assert_refused(self, why, f=None, tid="T1"):
+        before = (self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"),
+                  self.git("branch", "--list"))
+        code, out = self.reset(tid, f)
+        self.assertEqual((code, out["reset"]), (0, False))
+        self.assertIn(why, out["reason"])
+        self.assertEqual(before, (self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"),
+                                  self.git("branch", "--list")))
+
+    def test_reset_refuses_pushed_commits_on_any_remote(self):
+        self.start()
         self.commit("T1: pushed")
-        self.git("update-ref", "refs/remotes/origin/x/T1", "HEAD")
-        self.assertFalse(self.run_cli("reset", self.f.path, "T1")[1]["reset"])
+        bare = os.path.join(self.f.root, "up.git")
+        subprocess.run(["git", "init", "-q", "--bare", bare], check=True)
+        self.git("remote", "add", "upstream", bare)
+        self.git("push", "-q", "upstream", "x/T1")
+        self.assert_refused("pushed")
+        # As in a single-branch clone: pushed, with no tracking ref.
+        self.git("update-ref", "-d", "refs/remotes/upstream/x/T1")
+        self.assert_refused("pushed to upstream")
+        self.git("remote", "set-url", "upstream", bare + "-gone")
+        self.assert_refused("cannot ask")
+
+    def test_reset_refuses_a_merge_in_progress(self):
+        self.start()
+        self.git("branch", "other")
+        self.commit("T1: work")
+        self.git("switch", "-q", "other")
+        self.write("o")
+        self.git("add", "o")
+        self.commit("o")
+        self.git("switch", "-q", "x/T1")
+        self.git("merge", "-q", "--no-commit", "--no-ff", "other")
+        self.assert_refused("in progress")
+
+    def test_reset_refuses_a_commit_that_is_no_longer_in_the_branch(self):
+        self.start()
+        with open(os.path.join(os.path.dirname(self.f.path), "x-handoffs", ".T1.base"), "w") as f:
+            f.write("0" * 40)
+        self.assert_refused("does not exist")
+
+    def in_repo(self, ignored=False):
+        f = Fixture(self, line(1, "repo . · tier haiku · gate pr · status pending"), briefs=[1])
+        self.repo = f.root
+        self.init()
+        if ignored:
+            self.write(".gitignore", "plans/\n")
+            self.git("add", ".gitignore")
+        self.write("app", "base")
+        self.git("add", "app")
+        self.commit("base")
+        self.run_cli("branch", f.path, "T1")
+        return f
+
+    def test_reset_never_rewrites_committed_plans(self):
+        f = self.in_repo()
+        self.git("add", "-A")
+        self.commit("T1: committed everything")
+        self.assert_refused("specs or plans", f)
+        self.assertTrue(os.path.exists(f.path))
+        self.assertEqual(self.run_cli("restore", f.path, "T1")[0], 4)
+        self.assertTrue(os.path.exists(f.path))
+
+    def test_reset_with_gitignored_plans(self):
+        f = self.in_repo(ignored=True)
+        self.write("app", "dirty")
+        code, out = self.reset(f=f)
+        self.assertEqual((code, out["reset"], self.read("app")), (0, True, "base"))
+        self.assertTrue(os.path.exists(f.path))
+
+    def test_reset_needs_the_commit_of_every_passed_task(self):
+        body = (line(1, "worker W1 · repo app · tier haiku · gate cmd:true · status done", checked=True)
+                + line(2, "needs T1 · worker W1 · repo app · tier haiku · gate pr · status pending"))
+        f = Fixture(self, body)
+        self.repo = os.path.join(f.root, "app")
+        os.mkdir(self.repo)
+        self.init()
+        self.commit("base")
+        self.git("switch", "-q", "-c", "x/T1")
+        self.assert_refused("no recorded commit", f, "T2")
+
+    def test_first_attempt_records_a_fresh_base_and_keeps_the_first_previous(self):
+        self.start()
+        self.commit("mine")
+        mine = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "-c", "rogue")
+        self.run_cli("branch", self.f.path, "T1")
+        self.assertEqual(self.reset()[1]["to"], mine)
+        self.assertEqual(self.run_cli("restore", self.f.path, "T1")[1]["restored"], "main")
 
     def test_done_records_the_commit(self):
         self.run_cli("branch", self.f.path, "T1")
