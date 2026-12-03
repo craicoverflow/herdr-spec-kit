@@ -5,6 +5,9 @@ description: Front door of the spec-kit workflow. Interviews the user one questi
 
 # interview
 
+**First, check your model.** Your system prompt names it. If your first message says you are the delegate, carry on here. Otherwise, if it
+is Haiku or you cannot tell, do not run this skill yourself: follow `delegate.md`. Otherwise carry on here.
+
 Find out what the user wants, not what they think they should want. Then write it down with `spec`.
 
 Run only with a live user. In a non-interactive run, say the ask is underspecified and stop.

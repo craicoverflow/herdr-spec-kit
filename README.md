@@ -37,6 +37,11 @@ After you change the skills, reinstall the plugin or bump its version first.
 | any | `idea-refine` | Refines a vague idea through divergent and convergent thinking. Copied from [Addy Osmani's agent-skills](https://github.com/addyosmani/agent-skills) (MIT; see `skills/idea-refine/LICENSE`). |
 | any | `config` | Edits your local `config.toml`: model and effort per tier, the reviewer command, timeouts. Run it with no arguments for a guided session, or with `key = value` to set one key. In Claude Code, invoke it as `/herdr-spec-kit:config`, because `/config` is Claude Code's own command. |
 
+Tasks that ship as one PR share a worker: one agent runs them in order, each with its own gate and
+commit. Coordinators only coordinate, so you can run them from Haiku; on Haiku, `interview` and
+`idea-refine` open a Sonnet agent in a tab for you to talk to. A finished task is `done`, and
+`accepted` once you sign it off.
+
 Tiers are `haiku`, `sonnet`, `opus`. Each tier's model and effort are set in your local config (use the
 `config` skill), not per task. Gates are `cmd:<command>`, `pr` or `manual`. The `pr` gate's rule is not
 shipped: you write it in `~/.config/herdr-spec-kit/gates/pr.md`, which is your own definition of done

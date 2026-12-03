@@ -5,6 +5,9 @@ description: Refines raw ideas into sharp, actionable concepts through structure
 
 # Idea Refine
 
+**First, check your model.** Your system prompt names it. If your first message says you are the delegate, carry on here. Otherwise, if it
+is Haiku or you cannot tell, do not run this skill yourself: follow `../interview/delegate.md`. Otherwise carry on here.
+
 ## Overview
 
 Refines raw ideas into sharp, actionable concepts worth building through structured divergent and convergent thinking.

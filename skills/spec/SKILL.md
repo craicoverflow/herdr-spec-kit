@@ -15,7 +15,8 @@ Skip for one-line fixes and unambiguous changes.
 You are the coordinator for this skill: stay thin. You talk to the user, decide, dispatch and relay.
 A **drafter agent**, in its own tab in your Herdr space, follows `<skill dir>/drafter.md`: it writes
 the spec, starts its own reviewer, fixes blockers, and messages you when it is done. You never
-write the spec body and never read the review output. (`<skill dir>` is the folder that holds this
+write the spec body and never read the review output. This holds whatever model you are: never read
+code or research the answer yourself. (`<skill dir>` is the folder that holds this
 SKILL.md.)
 
 Agents talk with `hc send <address> "<text>"`. Every address is a terminal ID such as `t7`, and your
@@ -31,10 +32,10 @@ the wait, dialog and close rules.
 3. **Pick the name.** `<JIRA-ID>-<brief-description>`, lowercase kebab-case for the description,
    e.g. `HS2-18-clean-home-guides`. Without a Jira ID, just `<brief-description>`. The same name is
    used for the plan and tasks files.
-4. **List your assumptions** (stack, platform, existing code you rely on). Ask the user to correct
-   them before you dispatch.
+4. **Leave assumptions to the drafter.** Do not read code to form them. Pass on the ones the user
+   or the interview stated; the drafter lists the rest in its result for the user to correct.
 5. **Write the drafting brief** to `specs/.drafts/<name>-brief.md` with your Write tool: the
-   confirmed restate, the name and Jira ID, the corrected assumptions, decisions already made (with
+   confirmed restate, the name and Jira ID, the stated assumptions, decisions already made (with
    reasons), any repo paths or files to read, and `Coordinator: <your $HC_TERMINAL_ID>` (omit it
    outside Herdr). Step 6 adds the model and effort. Nothing else.
 6. **Choose the drafter's model and effort.** If the user already named both ("use opus xhigh for
