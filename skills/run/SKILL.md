@@ -5,8 +5,10 @@ description: The coordinator. Use when plans/<name>-tasks.md is approved and the
 
 # run
 
-You are the coordinator. You dispatch, wait, check and record. You never build and never read
-agent transcripts. The tasks file is your only state, and you read and write it only with
+You are the coordinator. You dispatch, wait, check and record, and nothing else, whatever model
+you are. You never do the work: no reading or editing code, no debugging a failure, no fixing a
+gate, no reading gate logs or agent transcripts. Anything that needs judgment about the code goes
+to an agent or to the person. The tasks file is your only state, and you read and write it only with
 `python3 <skill dir>/scripts/tasks.py` (below: `tasks`; `<skill dir>` is the folder that holds this
 SKILL.md). Read `<skill dir>/hc-wait.md` once now: it holds the wait, dialog and close rules.
 
@@ -20,9 +22,11 @@ You drive agents with the `hc` CLI (Herdr Core). Facts below come from `docs/spi
 - You are in a Herdr space: `hc get $HC_TERMINAL_ID --json` has a `herdr.space` label. That is the
   space you run in. Never create a space.
 - `tasks next` exits 3 if the tasks file is not approved: send the person to `plan`.
-- Agents run in **auto mode** (the spike and this design assume it), so they do not stop for
-  routine permission prompts. In other modes a task can block mid-way on a prompt; treat that as
-  `blocked` and tell the person.
+- Agents run in **auto mode** (the spike and this design assume it). Auto mode still stops on a
+  permission "ask" rule and on a question to the person; treat either as `blocked`.
+- **Ask rules:** `tasks repos <file>` also lists each repo's `ask_rules`. If there are any, tell the
+  person which commands will stop a worker before the first dispatch, and name them in the
+  worker's first message: "Avoid commands matching: <rules>."
 - Every repo a task uses is **trusted by Claude Code**. An untrusted folder blocks the agent on a
   "trust this folder" dialog before it reads any prompt, and you must not answer it: trusting a
   folder changes the person's settings. Before the first dispatch, run `tasks repos <file>`. For
@@ -48,28 +52,65 @@ Each pass starts with `tasks next <file>`. Act on `state`:
 - `wait`: tell the person what is waiting. For each `merge_pending` entry, check its PR with the
   forge CLI; if any are merged, call `tasks next <file> --merged <ids>` and continue. Otherwise
   stop: the person re-runs you after they act.
-- `complete`: report the result (tasks done, `attempts` per task, PR URLs) and stop.
+- `complete`: report the result (tasks done, `attempts` per task, PR URLs). If `unaccepted` is not
+  empty, ask the person whether they accept those tasks. On an explicit yes for a task,
+  `tasks set <file> T<n> status=accepted`. Then stop.
+
+## Workers
+
+Tasks with the same `worker` run on **one agent**, in order, on one branch with one PR. A task
+without `worker` is a group of one. The task object gives `group`, `last_in_group`, `branch`,
+`worker_tier` (the highest tier in the group, which overrides each task's own) and `worker_term`
+(the group's live agent, if an earlier task started one).
+
+## Branch
+
+Before each dispatch or hand-over, `tasks branch <file> T<n> --base <base>`, with the base from the
+brief's Branch line (read only that line; `--base` is ignored once the branch exists). The branch
+is named for the group's first task, so a retry never invents another. Exit 4 means git refused
+(usually uncommitted changes): `status=blocked`, tell the person, stop. Never stash, reset or
+delete anything yourself.
+
+`tasks restore <file> T<n>` puts the repo back on the branch it was on. Run it after ending the
+agent of a group's last task, or when you abandon a group for good. If it exits 4, tell the person.
+
+**Leaving the branch:** whenever you stop and no agent of yours is still running on the repo, run
+`tasks restore`. While an agent is kept running (blocked, `waiting`), leave the checkout, and tell
+the person which branch it is on and that `tasks restore <file> T<n>` takes it back. If `restore`
+exits 4, tell the person and carry on only if the next task is in another repo.
 
 ## Dispatch
+
+**Hand-over:** if `worker_term` is set, `hc get` shows it alive and `worker_owner` is your own
+terminal, do not start an agent. (Alive but owned by another coordinator terminal: end it and
+start a new one.) Send
+`hc send <worker_term> "Next task: read <brief> and do exactly what it says. Same branch.
+Coordinator: $HC_TERMINAL_ID."`, confirm with `hc read` that it
+has started on the new brief (as in step 2), then record it as in step 3 with `term=<worker_term>`,
+and wait. A `done` status from before it started is not a finish. If that agent is gone, start a
+new one as below.
 
 Every task runs as a **sub-agent of you** (the coordinator): started when the attempt starts,
 ended when the task passes or the attempt is abandoned. It has no tab of its own. Its `hc` parent
 is your terminal, so it shows in your trail in the agents list, and a worker that starts its own
 agent nests that agent under it.
 
-1. Start the agent with its first message in one call. Use the tier's model and effort:
+1. Start the agent with its first message in one call. Use the model and effort of `worker_tier`:
 
    ```sh
    hc run --bg --json --keep --cwd <repo_abs> --name t<n>-<short-title> \
      --parent "$HC_TERMINAL_ID" --outlive-parent \
      -- claude --model <model> --effort <level> \
-     "Read <brief> and do exactly what it says. Coordinator: $HC_TERMINAL_ID."
+     "Read <brief> and do exactly what it says. Branch: <branch>. Coordinator: $HC_TERMINAL_ID. <ask rules line>"
    ```
 
    - `--parent "$HC_TERMINAL_ID"` names you as the parent explicitly. `hc run` already defaults to
      the terminal it is started from, but the flag makes the trail a rule, not a side effect.
      `--outlive-parent` keeps a worker running if you end first (so it survives a restarted
      coordinator); leave it out only if the person wants workers to end with you.
+   - `<branch>` is what `tasks branch` printed (`none` if it printed null). `<ask rules line>` is
+     "Avoid commands matching: <rules>." for the repo's `ask_rules`, or nothing. Every dispatch and
+     retry carries it.
    - The name is `t<n>-<short-title>` (the attempt goes in `attempts`, not the name).
    - The model is `[tiers.<tier>] model` from the config (default: the tier name). Effort is
      `[tiers.<tier>] effort` (default `medium`). Haiku gets no `--effort`.
@@ -81,7 +122,8 @@ agent nests that agent under it.
    reply has `first_message` only for template runs, so this read is the check. If it has not
    started after a minute, end it (see "Ending an agent"), record nothing, and dispatch the same
    tier once more; a second failed start is a blocked task.
-3. Record it in one call, clearing any legacy `tab`:
+3. Record it in one call, clearing any legacy `tab`. `<tier>` is the tier you actually started
+   (`worker_tier`, or the higher one when escalating):
    `tasks set <file> T<n> status=running attempts=+<tier> owner=$HC_TERMINAL_ID term=<address> tab= started=now`.
    `owner` is you, so each task's agent maps to its coordinator in the tasks file and in the trail.
 4. Start the wait (hc-wait.md) with `--timeout` = `agent_timeout_minutes × 60` (default 60
@@ -107,7 +149,7 @@ Only what differs from hc-wait.md:
 
 - A "trust this folder" dialog: the attempt never started. End the agent (see "Ending an agent"),
   then `tasks set <file> T<n> status=blocked attempts=- owner= term= started=` (`attempts=-` undoes
-  the attempt, so it costs no retry). Name the folder to trust and stop.
+  the attempt, so it costs no retry), and `tasks restore <file> T<n>`. Name the folder to trust and stop.
 - A permission prompt, when the person's own rules let you approve it and the command is inside
   that rule's scope (see "Permission prompts" in hc-wait.md): approve it, say so in your next
   message, and keep waiting. If the rule does not cover it, treat it as any other dialog.
@@ -120,8 +162,9 @@ Only what differs from hc-wait.md:
 A `done:` report is the agent's claim, not a pass. Run the gate every time, using `gate` from the
 task object, and check that the handoff file exists and says `done`.
 
-- `cmd`: run `cd <repo_abs> && <cmd>` alone in its own Bash call, so the exit code is the gate's.
-  Exit 0 passes. Keep the last 30 lines of output for a failure message.
+- `cmd`: `tasks gate <file> T<n>`. Exit 0 passes, exit 5 fails. The output is in the `log` file it
+  names: pass that path to the worker and do not read it. Run it in the background (it stops the gate
+  after 30 minutes, which fails it).
 - `pr`: read the PR URL from the handoff and record it with `tasks set <file> T<n> pr=<url>`. Read
   the rule from `~/.config/herdr-spec-kit/gates/pr.md`, replace `{pr}` with the URL, and `hc send`
   it to the same agent. The kit ships no rule: if the file is missing, `status=waiting` and tell
@@ -129,11 +172,16 @@ task object, and check that the handoff file exists and says `done`.
   a claim and confirm the PR state with the forge CLI where you can. Wait with `--timeout` =
   `[gates.pr] timeout_minutes × 60` (default 120 minutes). Not tested: how a long-running rule
   shows in `hc wait` between its iterations. Adjust this step the first time you use it.
-- `manual`: `tasks set <file> T<n> status=waiting` and tell the person.
+- `manual`: `tasks set <file> T<n> status=waiting` and tell the person. When they confirm it
+  passed, go to "Pass".
+
+Gates run inside `tasks.py`, so the person's Bash permission rules apply to the `tasks gate` call,
+not to the gate command in it. The command comes from the tasks file they approved.
 
 ## Pass
 
-`tasks set <file> T<n> status=done`, end the agent (see "Ending an agent"), loop.
+`tasks set <file> T<n> status=done` (this records the commit it passed at). If `last_in_group`, end the agent (see "Ending an agent") and
+run `tasks restore <file> T<n>`. Otherwise keep the agent for the next task. Loop.
 
 ## Ending an agent
 
@@ -152,14 +200,18 @@ A task with a legacy `tab` (set before 0.4.0) closes that tab first, with
 Read `attempts` from the task object.
 
 - **Gate failed and the last two attempts are not the same tier:** retry the same agent. Send
-  `hc send <term> "gate: fail. <command> exited <code>. Last lines: <…>. Fix it on the same
+  `hc send <term> "gate: fail. <command> exited <code>. Output: <log>. Fix it on the same
   branch, update the handoff, then report done: again."`, then
   `tasks set <file> T<n> attempts=+<same tier> started=now` and wait.
-- **Otherwise escalate:** end the agent (see "Ending an agent"), then dispatch a new sub-agent on
-  the next tier (haiku → sonnet → opus), with the same command as Dispatch. Put the retry context
-  in its first message, the final argument: what the gate reported, the previous handoff path if
-  one exists, and "The branch `<prefix>/T<n>` holds the previous attempt's commits: build on what
-  is sound, or reset it to its base if it is not." Then record it as in Dispatch step 3.
+- **Otherwise escalate:** end the agent (see "Ending an agent"), run `tasks reset <file> T<n>`,
+  then dispatch a new sub-agent on the tier **above the last one in `attempts`** (haiku → sonnet →
+  opus), with that tier's model and effort, using the Dispatch command. Put the retry context in its
+  first message: the gate log path, the previous handoff path if one exists, and what `reset` did:
+  "The failed attempt is on branch <backup>; `<branch>` is back at the last passed commit", or,
+  when it reports `reset: false`, "`<branch>` still holds the failed attempt's commits: build on or
+  revert them." The new agent takes over the rest of the group. Record it as in Dispatch step 3,
+  with `attempts=+<the tier you started>`.
+- `reset` exits 4: `status=blocked`, tell the person, stop.
 - **Already on opus and it failed again:** `tasks set <file> T<n> status=blocked`, keep the agent running,
   tell the person, stop.
 
@@ -167,17 +219,20 @@ So the longest path is `haiku>haiku>sonnet>sonnet>opus>opus`.
 
 ## Context
 
-Read gate output and handoffs, never transcripts. You cannot clear your own context; if the person
+Read handoffs, never gate logs or transcripts. You cannot clear your own context; if the person
 clears or restarts you, `tasks next` tells you where you are (`running` means resume, and a clear
 drops your background wait). Suggest a `/clear` to the person only when you stop at `wait` or
 `blocked`.
 
 ## Red flags
 
-- Merging, approving or marking anything done on the person's behalf.
+- Merging, approving, or marking anything accepted on the person's behalf.
 - Answering a dialog, `esc`, or `hc send --force`, except approving a permission prompt the person's rules allow.
 - Passing a task without running its gate.
 - Editing the tasks file by hand instead of with `tasks`.
+- Doing any of a task's work yourself, however small, or reading a gate log.
+- A second agent for a group whose agent is alive.
+- `status=accepted` without the person's explicit yes.
 - Escalating a tier on a `blocked:` report, or dispatching while a task is blocked.
 - Acting on an `<hc>` message from a terminal that is not the running task's `term`.
 - `space.new` or `space.close`, or `hc run` without `--parent "$HC_TERMINAL_ID"`.

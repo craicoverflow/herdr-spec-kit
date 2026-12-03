@@ -8,9 +8,14 @@ The only code that parses or writes task lines. Standard library only, Python 3.
     tasks.py set  <tasks-file> T<n> <key>=<value>...
     tasks.py lint <tasks-file>
     tasks.py repos <tasks-file>
+    tasks.py branch  <tasks-file> T<n> [--base <ref>]
+    tasks.py restore <tasks-file> T<n>
+    tasks.py reset   <tasks-file> T<n>
+    tasks.py gate    <tasks-file> T<n>
 
 JSON goes to stdout, errors to stderr. Exit codes: 0 ok, 1 usage error or unknown task,
-2 grammar or lint errors, 3 tasks file not approved (next only).
+2 grammar or lint errors, 3 tasks file not approved (next only), 4 git refused (branch, restore, reset),
+5 the gate command failed (gate).
 """
 
 import argparse
@@ -19,19 +24,23 @@ import json
 import os
 import re
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
-KEYWORDS = ("needs", "repo", "tier", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started")
-RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started")
-STATUSES = ("pending", "running", "waiting", "done", "blocked")
+KEYWORDS = ("needs", "worker", "repo", "tier", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head")
+RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head")
+STATUSES = ("pending", "running", "waiting", "done", "accepted", "blocked")
+PASSED = ("done", "accepted")
 TIERS = ("haiku", "sonnet", "opus")
 TIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
 CHECKBOX_RE = re.compile(r"^- \[( |x)\] ")
 ID_RE = re.compile(r"^T(\d+)$")
+WORKER_RE = re.compile(r"^W\d+$")
 NEED_RE = re.compile(r"^T(\d+)(?:@(pr-ready|merged))?$")
 LINK_RES = (re.compile(r"^\[\[.+-briefs/T(\d+)\]\]$"), re.compile(r"^\[\[.+-plan#Task (\d+)\]\]$"))
 HANDOFF_RE = re.compile(r"^## Handoff\s*$", re.M)
@@ -184,6 +193,25 @@ class TasksFile:
             p = os.path.join(self.spec_dir, p)
         return os.path.normpath(p)
 
+    def group(self, t):
+        """The tasks that share t's worker, in order. A task without one is its own group."""
+        worker = t.get("worker")
+        if not worker:
+            return [t]
+        return [x for x in self.tasks() if x.get("worker") == worker]
+
+    def branch_name(self, t):
+        return "%s/%s" % (self.prefix, self.group(t)[0].id)
+
+    def worker_tier(self, group):
+        """The highest tier any member plans or has escalated to: one agent runs them all."""
+        seen = []
+        for x in group:
+            seen.append(x.get("tier"))
+            seen.extend((x.get("attempts") or "").split(">"))
+        ranked = [TIERS.index(v) for v in seen if v in TIERS]
+        return TIERS[max(ranked)] if ranked else None
+
     def obj(self, t):
         gate = t.get("gate")
         if gate is None:
@@ -202,6 +230,9 @@ class TasksFile:
             needs = [{"id": i, "kind": k} for i, k in t.needs()]
         except ValueError:
             needs = []
+        group = self.group(t)
+        # The live agent of a group is the one the latest earlier member ran on.
+        earlier = [x for x in group if x.n < t.n and x.get("term")]
         return {
             "id": t.id,
             "n": t.n,
@@ -211,6 +242,14 @@ class TasksFile:
             "repo": t.get("repo"),
             "repo_abs": self.repo_abs(t.get("repo")),
             "tier": t.get("tier"),
+            "worker": t.get("worker"),
+            "group": [x.id for x in group],
+            "last_in_group": group[-1].id == t.id,
+            "worker_tier": self.worker_tier(group),
+            "worker_term": earlier[-1].get("term") if earlier else None,
+            "worker_owner": earlier[-1].get("owner") if earlier else None,
+            "head": t.get("head") or None,
+            "branch": self.branch_name(t),
             "gate": gate_obj,
             "status": t.get("status"),
             "attempts": attempts.split(">") if attempts else [],
@@ -263,16 +302,21 @@ def cmd_next(tf, merged):
         return [t.id for t in tasks if status[t.id] == s]
 
     def met(nid, kind):
-        return nid in merged if kind == "merged" else status[nid] == "done"
+        return nid in merged if kind == "merged" else status[nid] in PASSED
 
     pending = [t for t in tasks if status[t.id] == "pending"]
     merge_pending = []
     ready = None
-    for t in pending:
+    def started(t):
+        return any(status[x.id] in PASSED for x in tf.group(t))
+
+    # A group that has begun goes first, so nothing else switches its branch midway.
+    for t in sorted(pending, key=lambda x: (not (x.get("worker") and started(x)), x.n)):
         unmet = [(i, k) for i, k in t.needs() if not met(i, k)]
-        if not unmet and ready is None:
+        in_turn = all(status[x.id] in PASSED for x in tf.group(t) if x.n < t.n)
+        if not unmet and in_turn and ready is None:
             ready = t
-        elif unmet and all(k == "merged" and status[i] == "done" for i, k in unmet):
+        elif unmet and all(k == "merged" and status[i] in PASSED for i, k in unmet):
             for i, _ in unmet:
                 merge_pending.append({"id": t.id, "needs": i, "pr": tf.by_id[i].get("pr") or None})
 
@@ -294,6 +338,7 @@ def cmd_next(tf, merged):
         "running": running,
         "blocked": blocked,
         "waiting": waiting,
+        "unaccepted": ids("done"),
         "merge_pending": merge_pending,
         "pending": len(pending),
     })
@@ -336,6 +381,8 @@ def cmd_set(tf, tid, pairs):
                 raise Usage("started must be now or YYYY-MM-DDTHH:MM:SSZ")
         changes.append((key, value))
 
+    if ("status", "accepted") in changes and t.get("status") not in PASSED:
+        raise Usage("only a done task can be accepted")
     given = {k for k, _ in changes}
     if ("status", "pending") in changes:
         # A pending task has no live attempt: drop the last one's owner, tab, term and start time.
@@ -358,12 +405,63 @@ def cmd_set(tf, tid, pairs):
                 new_keys.remove(k)
             else:
                 t.put(k, v)
-    t.checked = t.get("status") == "done"
+    t.checked = t.get("status") in PASSED
+    if ("status", "done") in changes:
+        # Record the commit the task passed at: where a later killed attempt is reset to.
+        sha = head_of_branch(tf, t)
+        if sha:
+            t.put("head", sha)
     if t.get("status") == "running":
         os.makedirs(os.path.dirname(tf.handoff_path(t)), exist_ok=True)
     tf.write_line(t)
     emit(tf.obj(t))
     return 0
+
+
+def lint_groups(tf):
+    """Rules for tasks that share a worker: one agent, one repo, one branch, one PR."""
+    errors = []
+    groups = {}
+    for t in tf.tasks():
+        worker = t.get("worker")
+        if worker is None:
+            continue
+        if not WORKER_RE.match(worker):
+            errors.append("%s: bad worker %r (W<n>)" % (t.id, worker))
+        else:
+            groups.setdefault(worker, []).append(t)
+    for worker, members in groups.items():
+        first, last = members[0], members[-1]
+        if [t.n for t in members] != list(range(first.n, first.n + len(members))):
+            errors.append("%s: tasks must have consecutive numbers" % worker)
+        if len({tf.repo_abs(t.get("repo")) for t in members}) > 1:
+            errors.append("%s: tasks must share one repo" % worker)
+        for prev, t in zip(members, members[1:]):
+            if not any(prev.id in part and "@merged" not in part
+                       for part in re.split(r",\s*", t.get("needs") or "")
+                       if part.split("@")[0].strip() == prev.id):
+                errors.append("%s: must need %s, the task before it in %s" % (t.id, prev.id, worker))
+        for t in members:
+            if t is not last and t.get("gate") in ("pr", "manual"):
+                errors.append("%s: only the last task of %s may have a %s gate"
+                              % (t.id, worker, t.get("gate")))
+            try:
+                needs = t.needs()
+            except ValueError:
+                continue
+            for nid, kind in needs:
+                other = tf.by_id.get(nid)
+                if other is None:
+                    continue
+                if other.n >= t.n:
+                    errors.append("%s: needs %s, which does not run before it" % (t.id, nid))
+                if t is first:
+                    continue
+                if kind == "merged":
+                    errors.append("%s: only the first task of %s may need @merged" % (t.id, worker))
+                elif other.n > first.n and other.get("worker") != worker:
+                    errors.append("%s: needs %s, which runs after %s starts" % (t.id, nid, worker))
+    return errors
 
 
 def lint(tf):
@@ -413,8 +511,8 @@ def lint(tf):
                     if word not in KEYWORDS and not ID_RE.match(word):
                         err("segment %r after the gate: a gate command cannot contain ' · '"
                             % t.segments[i])
-        if t.checked != (status == "done"):
-            err("box is %s but status is %s; tick the box if and only if status done"
+        if t.checked != (status in PASSED):
+            err("box is %s but status is %s; tick the box if and only if status done or accepted"
                 % ("ticked" if t.checked else "unticked", status))
         brief = tf.brief_path(t)
         try:
@@ -431,6 +529,8 @@ def lint(tf):
                 for word in ("-spec.md", "-plan.md"):
                     if word in text:
                         err("brief names a %s file; briefs must stand alone" % word)
+
+    errors.extend(lint_groups(tf))
 
     # Cycles in needs.
     graph = {}
@@ -475,6 +575,206 @@ def claude_trusted():
             if isinstance(v, dict) and v.get("hasTrustDialogAccepted") is True}
 
 
+def ask_rules(repo):
+    """Permission rules that stop an agent even in auto mode (read-only)."""
+    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    files = ["/etc/claude-code/managed-settings.json",
+             "/Library/Application Support/ClaudeCode/managed-settings.json",
+             os.path.join(home, "settings.json"),
+             os.path.join(repo, ".claude", "settings.json"),
+             os.path.join(repo, ".claude", "settings.local.json")]
+    rules = []
+    for path in files:
+        try:
+            with open(path, encoding="utf-8") as f:
+                found = json.load(f).get("permissions", {}).get("ask", [])
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(found, list):
+            rules.extend(r for r in found if isinstance(r, str) and r not in rules)
+    return rules
+
+
+class Refused(Exception):
+    """Exit 4: git would not do it safely."""
+
+
+def git(repo, *args, check=True):
+    r = subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True)
+    if check and r.returncode:
+        raise Refused("git %s: %s" % (" ".join(args), r.stderr.strip()))
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def prev_path(tf, t):
+    """Where the branch the person was on is kept, so a restart can still restore it."""
+    return os.path.join(os.path.dirname(tf.handoff_path(t)), ".%s.prev" % tf.group(t)[0].id)
+
+
+def git_repo(tf, t):
+    repo = tf.repo_abs(t.get("repo"))
+    if repo is None or not os.path.isdir(repo):
+        return None
+    return repo if git(repo, "rev-parse", "--git-dir", check=False) is not None else None
+
+
+def own_files_excluded(tf, repo):
+    """Pathspec for everything but this kit's specs and plans, which may live in the repo."""
+    top = os.path.realpath(git(repo, "rev-parse", "--show-toplevel"))
+    spec = ["--", ":/"]
+    for name in ("plans", "specs"):
+        rel = os.path.relpath(os.path.realpath(os.path.join(tf.spec_dir, name)), top)
+        if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
+            spec.append(":(top,exclude)" + rel)
+    return spec
+
+
+def require_repo(tf, t):
+    """The task's git repo, with no uncommitted change to a tracked file. Untracked files stay."""
+    repo = git_repo(tf, t)
+    if repo is None:
+        return None
+    if git(repo, "status", "--porcelain", "--untracked-files=no", *own_files_excluded(tf, repo)):
+        raise Refused("%s has uncommitted changes" % repo)
+    return repo
+
+
+def current_branch(repo):
+    return git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False)
+
+
+def head_of_branch(tf, t):
+    repo = git_repo(tf, t)
+    if repo is None:
+        return None
+    return git(repo, "rev-parse", "--verify", "-q", "refs/heads/" + tf.branch_name(t), check=False)
+
+
+def base_path(tf, t):
+    return os.path.join(os.path.dirname(tf.handoff_path(t)), ".%s.base" % tf.group(t)[0].id)
+
+
+def cmd_branch(tf, tid, base):
+    if tf.errors:
+        return fail_grammar(tf)
+    t = tf.task(tid)
+    branch = tf.branch_name(t)
+    repo = git_repo(tf, t)
+    if repo is None:
+        emit({"branch": None, "created": False})
+        return 0
+    current = current_branch(repo)
+    if current == branch:
+        # Already there: a retry or the next task of a group. Its tree is the worker's business.
+        emit({"branch": branch, "created": False})
+        return 0
+    require_repo(tf, t)
+    exists = git(repo, "rev-parse", "--verify", "-q", "refs/heads/" + branch, check=False)
+    previous = current or git(repo, "rev-parse", "HEAD")
+    if exists:
+        git(repo, "switch", branch)
+    else:
+        git(repo, "switch", "-c", branch, *([base] if base else []))
+    os.makedirs(os.path.dirname(prev_path(tf, t)), exist_ok=True)
+    with open(prev_path(tf, t), "w", encoding="utf-8") as f:
+        f.write(previous + "\n")
+    if not exists:
+        with open(base_path(tf, t), "w", encoding="utf-8") as f:
+            f.write(git(repo, "rev-parse", "HEAD") + "\n")
+    emit({"branch": branch, "created": not exists, "previous": previous})
+    return 0
+
+
+def cmd_restore(tf, tid):
+    if tf.errors:
+        return fail_grammar(tf)
+    t = tf.task(tid)
+    try:
+        with open(prev_path(tf, t), encoding="utf-8") as f:
+            previous = f.read().strip()
+    except OSError:
+        emit({"restored": None})
+        return 0
+    repo = require_repo(tf, t)
+    if repo is not None:
+        is_branch = git(repo, "rev-parse", "--verify", "-q", "refs/heads/" + previous, check=False)
+        git(repo, "switch", *([previous] if is_branch else ["--detach", previous]))
+    os.unlink(prev_path(tf, t))
+    emit({"restored": previous})
+    return 0
+
+
+def cmd_reset(tf, tid):
+    """After a killed attempt: back to the last passed commit, keeping the attempt on a branch."""
+    if tf.errors:
+        return fail_grammar(tf)
+    t = tf.task(tid)
+    repo = git_repo(tf, t)
+    branch = tf.branch_name(t)
+
+    def skipped(reason):
+        emit({"reset": False, "reason": reason})
+        return 0
+
+    if repo is None:
+        return skipped("not a git repo")
+    if current_branch(repo) != branch:
+        return skipped("the repo is not on %s" % branch)
+    passed = [x.get("head") for x in tf.group(t) if x.n < t.n and x.get("head")]
+    target = passed[-1] if passed else None
+    if target is None:
+        try:
+            with open(base_path(tf, t), encoding="utf-8") as f:
+                target = f.read().strip()
+        except OSError:
+            return skipped("no recorded commit to go back to")
+    remote = git(repo, "rev-parse", "--verify", "-q", "refs/remotes/origin/" + branch, check=False)
+    if remote and git(repo, "merge-base", "--is-ancestor", remote, target, check=False) is None:
+        return skipped("already pushed; resetting would need a force push")
+    paths = own_files_excluded(tf, repo)
+    stashed = bool(git(repo, "status", "--porcelain", *paths))
+    if stashed:
+        git(repo, "stash", "push", "--include-untracked", "-m", "%s %s failed" % (branch, tid), *paths)
+    backup = None
+    if git(repo, "rev-parse", "HEAD") != git(repo, "rev-parse", target):
+        k = 1
+        while git(repo, "rev-parse", "--verify", "-q",
+                  "refs/heads/%s-failed-%d" % (branch, k), check=False):
+            k += 1
+        backup = "%s-failed-%d" % (branch, k)
+        git(repo, "branch", backup)
+        git(repo, "reset", "--keep", target)
+    emit({"reset": True, "to": target, "backup": backup, "stashed": stashed})
+    return 0
+
+
+def cmd_gate(tf, tid, timeout):
+    """Run a cmd gate. Output goes to a log, so the coordinator never has to read it."""
+    if tf.errors:
+        return fail_grammar(tf)
+    t = tf.task(tid)
+    gate = t.get("gate") or ""
+    if not gate.startswith("cmd:"):
+        raise Usage("%s has no cmd gate" % tid)
+    log = os.path.join(os.path.dirname(tf.handoff_path(t)), "%s-gate.log" % t.id)
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    cwd = tf.repo_abs(t.get("repo"))
+    if cwd is None or not os.path.isdir(cwd):
+        raise Usage("%s: repo %s is not a folder" % (tid, cwd))
+    with open(log, "wb") as f:
+        # Its own process group, so a timeout also ends what the command started.
+        proc = subprocess.Popen(["bash", "-c", gate[4:]], cwd=cwd, stdin=subprocess.DEVNULL,
+                                stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            code = 124
+    emit({"passed": code == 0, "exit": code, "log": log})
+    return 0 if code == 0 else 5
+
+
 def cmd_repos(tf):
     if tf.errors:
         return fail_grammar(tf)
@@ -486,7 +786,8 @@ def cmd_repos(tf):
             continue
         entry = next((r for r in repos if r["repo_abs"] == path), None)
         if entry is None:
-            entry = {"repo_abs": path, "tasks": [], "trusted": path in trusted}
+            entry = {"repo_abs": path, "tasks": [], "trusted": path in trusted,
+                     "ask_rules": ask_rules(path)}
             repos.append(entry)
         entry["tasks"].append(t.id)
     emit({"repos": repos})
@@ -508,12 +809,26 @@ def main(argv=None):
     s.add_argument("pairs", nargs="+", metavar="key=value")
     s = sub.add_parser("lint", help="check the file and its briefs")
     s.add_argument("file")
-    s = sub.add_parser("repos", help="each repo, its tasks, and whether Claude Code trusts it")
+    s = sub.add_parser("repos", help="each repo: tasks, Claude Code trust and ask rules")
     s.add_argument("file")
+    s = sub.add_parser("branch", help="check out the task's branch, creating it if needed")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.add_argument("--base", default="")
+    s = sub.add_parser("restore", help="go back to the branch the repo was on")
+    s.add_argument("file")
+    s.add_argument("id")
+    s = sub.add_parser("reset", help="undo a killed attempt, keeping it on a backup branch")
+    s.add_argument("file")
+    s.add_argument("id")
+    s = sub.add_parser("gate", help="run a cmd gate, logging its output")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.add_argument("--timeout", type=int, default=1800)
     try:
         a = p.parse_args(argv)
         if not a.cmd:
-            raise Usage("a command is required: next, get, set, lint or repos")
+            raise Usage("a command is required: next, get, set, lint, repos, branch, restore, reset or gate")
         tf = TasksFile(a.file)
         if a.cmd == "next":
             merged = {m.strip() for m in a.merged.split(",") if m.strip()}
@@ -524,10 +839,21 @@ def main(argv=None):
             return cmd_set(tf, a.id, a.pairs)
         if a.cmd == "repos":
             return cmd_repos(tf)
+        if a.cmd == "branch":
+            return cmd_branch(tf, a.id, a.base)
+        if a.cmd == "restore":
+            return cmd_restore(tf, a.id)
+        if a.cmd == "gate":
+            return cmd_gate(tf, a.id, a.timeout)
+        if a.cmd == "reset":
+            return cmd_reset(tf, a.id)
         return lint(tf)
     except Usage as e:
         print("tasks.py: %s" % e, file=sys.stderr)
         return 1
+    except Refused as e:
+        print("tasks.py: %s" % e, file=sys.stderr)
+        return 4
 
 
 if __name__ == "__main__":

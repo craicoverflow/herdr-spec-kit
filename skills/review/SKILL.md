@@ -38,7 +38,8 @@ file or a brief.
    effort (no file: haiku none, sonnet medium, opus medium).
 2. Run the plan checks: every spec acceptance criterion maps to a task; each brief stands alone
    (names no spec or plan file); each gate exercises the behaviour; dependencies are ordered; each
-   task is small enough to start. Findings go under Blockers or Suggestions as usual.
+   task is small enough to start; tasks that ship as one PR share a `worker`; each gate rests on an
+   exit code the repo controls. Findings go under Blockers or Suggestions as usual.
 3. **Round 1 only: the sizing check.** For each task, is its tier, and the effort that tier maps to,
    right for the work? Judge from the brief: is the design settled or open, how many modules, how
    risky, does it need judgment. Prefer the lower tier when close. Flag `opus` on a task whose

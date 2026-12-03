@@ -72,6 +72,21 @@ medium).
 - Ask the user first before giving Opus to more than half of the tasks.
 - A one-task spec takes the tier and gate of its hardest acceptance criterion.
 
+## Workers
+
+**Work that ships as one PR gets one agent.** Slices stay separate tasks (own brief, gate and
+commit), and tasks that share a PR share a `worker W<n>`. This is the default: group consecutive
+tasks in one repo unless there is a reason to split.
+
+- A group: one repo, consecutive task numbers, one branch (`<prefix>/T<first>`), one PR.
+- Only the last task may have a `pr` or `manual` gate. Give the others a `cmd` gate.
+- Each task after the first needs the one before it (`needs T<n-1>`).
+- Only the first task may need `@merged`. Others need only tasks in the group or before it.
+- The group runs on its highest tier. Still give each task its own tier.
+- Start a new group, or leave tasks ungrouped, for a separate PR, another repo, or a group too
+  large for one agent's context (more than about six S or M tasks). Say why in the plan.
+- The person may ungroup or regroup at approval.
+
 ## Gate
 
 Every task has a gate: how the runner decides it is done. Never leave it empty.
@@ -87,6 +102,9 @@ config-only task, and say so in the reason.
 
 Prefer the narrowest command that still fails when the task is not done (one test file, not the
 whole suite), unless the task is the final verification task.
+
+A gate checks an exit code the repo controls (its tests, build or typecheck). Do not gate on a
+tool's warnings or on checks the repo cannot change.
 
 ## Needs
 
@@ -104,7 +122,9 @@ The planner agent does the planning, following `planner.md`. The coordinator doe
 1. **Check the spec.** It must exist at `specs/<prefix>-spec.md` with `status: approved`. If not,
    stop and send the person to `spec`. The prefix is the spec's file name without `-spec.md`.
 2. **Check for an existing plan.** If `plans/<prefix>-plan.md` or `plans/<prefix>-tasks.md` already
-   exists, ask the person before overwriting either.
+   exists, ask the person before overwriting either. **Exception:** if the plan is `approved` and the
+   tasks file is still `draft`, do not plan again. Run `tasks.py lint`, show the tasks lines, ask,
+   and on an explicit yes set `status: approved` on the tasks file. Then go to step 8.
 3. **Write the drafting brief** to `plans/.drafts/<prefix>-brief.md` with your Write tool: the
    absolute spec path, the prefix, the repos the spec touches (absolute paths, from the spec), the
    fixed model and effort (`sonnet medium`), the config's tier table if one exists, and
@@ -133,14 +153,17 @@ The planner agent does the planning, following `planner.md`. The coordinator doe
 
    **After a `/clear`:** a `done:` with no context names a result path. Read the dispatch file,
    check the sender's `from` is its `term`, then read the result and go on from step 6.
-6. **Relay to the person.** Show the task count, the tier and gate per task, the reviewer's
+6. **Relay to the person.** Show the task count, the worker groups (agents and PRs), the tier and
+   gate per task, the reviewer's
    result (blockers fixed and left, sizing suggestions), the lint result, and the repos that are
    not trusted. Name the untrusted repos and ask the person to run `claude` in each once and accept
-   the prompt, before `run`. Ask them to review the tier and gate columns and to approve. To revise,
+   the prompt, before `run`. Ask them to review the grouping, tier and gate
+   columns. Ask whether to approve the plan and the tasks file, or the plan only. To revise,
    `hc send <terminal>` their feedback to the same planner and go back to step 5. Keep the tab open
    until approval.
-7. **Approve.** On an explicit yes, set `status: approved` in the frontmatter of both the plan and
-   the tasks file (the only edits you make to them), close the planner's tab in the order of
+7. **Approve.** On an explicit yes, set `status: approved` in the frontmatter of the files the yes
+   covers: the plan, and the tasks file only if they approved it too (the only edits you make). Then
+   close the planner's tab in the order of
    hc-wait.md step 5 (`herdr-app do tab.close --id <tab> --confirmed true` first), and delete
    `plans/.drafts/`, dispatch file included. "Looks fine" about one part is not approval of the
    whole; ask once more if unsure.
@@ -210,7 +233,7 @@ Follow the `herdr-spec-kit:build` skill. Size: <XS|S|M>.
 ## Scope
 - In: <files and areas>
 - Out: <what not to touch>
-- Branch: `<prefix>/T<n>`, from `<base branch, or the branch of T<m>>`
+- Branch: `<prefix>/T<first task of the group>`, from `<base branch, or an earlier group's branch>`
 
 ## Details
 <Everything the worker needs: behaviour, names, decisions and their reasons, edge cases.>
@@ -227,6 +250,11 @@ Follow the `herdr-spec-kit:build` skill. Size: <XS|S|M>.
 
 ## Repo rules
 - <rules from AGENTS.md / CLAUDE.md that apply and that the worker's CLI will not load itself>
+
+## Limits
+- Push only the branch above, and only if the gate is `pr`.
+- No `/loop`, review loops or bot-comment fixing unless this brief or your coordinator asks.
+- Stop once you have reported.
 
 ## Gate
 <cmd:<command> | pr | manual>
@@ -266,9 +294,9 @@ tasks: "[[<prefix>-tasks]]"
 - <Decision and rationale>
 
 ## Tasks
-| ID | Title | Needs | Repo | Size | Tier: reason | Gate: reason |
-|---|---|---|---|---|---|---|
-| [[<prefix>-briefs/T1\|T1]] | <title> | none | `../app` | S | sonnet: <why> | cmd: <why> |
+| ID | Title | Needs | Worker | Repo | Size | Tier: reason | Gate: reason |
+|---|---|---|---|---|---|---|---|
+| [[<prefix>-briefs/T1\|T1]] | <title> | none | W1 | `../app` | S | sonnet: <why> | cmd: <why> |
 
 ## Coverage
 | Spec acceptance criterion | Task |
@@ -300,15 +328,16 @@ plan: "[[<prefix>-plan]]"
 The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`, `term` and
 `started` segments. `owner` is the coordinator's terminal: it maps each task's agent to its owner.
 
-- [ ] [[<prefix>-briefs/T1]] · T1 · repo ../app · tier sonnet · gate pr · status pending
-- [ ] [[<prefix>-briefs/T2]] · T2 · needs T1 · repo ../web · tier haiku · gate cmd:pnpm test · status pending
+- [ ] [[<prefix>-briefs/T1]] · T1 · worker W1 · repo ../app · tier sonnet · gate cmd:pnpm test api · status pending
+- [ ] [[<prefix>-briefs/T2]] · T2 · needs T1 · worker W1 · repo ../app · tier haiku · gate pr · status pending
+- [ ] [[<prefix>-briefs/T3]] · T3 · needs T2 · repo ../web · tier haiku · gate pr · status pending
 ````
 
 #### Line grammar
 
 - `- [ ] ` then segments joined by ` · `: the link `[[<prefix>-briefs/T<n>]]`, the ID `T<n>`, then
   `<keyword> <value>` segments.
-- `needs T<n>[@pr-ready|@merged], ...`; `repo <path>`; `tier haiku|sonnet|opus`;
+- `needs T<n>[@pr-ready|@merged], ...`; `worker W<n>` (optional); `repo <path>`; `tier haiku|sonnet|opus`;
   `gate cmd:<command>|pr|manual` (a command may not contain ` · `); `status pending`.
 - The runner adds `status`, `attempts`, `owner`, `pr`, `term` and `started` and ticks the box.
   Each agent is a sub-agent of the coordinator (`hc run --parent`), so the trail runs

@@ -13,7 +13,11 @@ your handoff. Work from the brief alone.
 
 - **Stay in scope.** Build what the acceptance criteria ask for. Note anything else worth doing in
   your handoff. Don't build it.
-- **Work on the branch the brief names** (`<prefix>/T<n>`). If it already exists, check it out
+- **You may get more than one task.** A `Next task:` message from your coordinator is your next
+  brief: do it on the same branch, with its own commits, handoff and report.
+- **Stop at the report.** Never start `/loop`, a review loop or bot-comment fixing, or push more
+  commits, unless your brief or coordinator asks.
+- **Work on the branch the brief names.** If it already exists, check it out
   and continue: it holds an earlier attempt. If not, create it from the base the brief names. If
   the brief says `none`, do not branch. Don't touch other branches. If a PR for the branch is
   already open, push to it; do not open a second one.
@@ -68,7 +72,8 @@ as one slice and one commit; run the checks once at the start and once at the en
 2. **Green.** The least code that makes it pass.
 3. **Refactor.** Tidy names and duplication. Re-run the test.
 4. **Verify.** Run the whole suite and the linter. Anything you broke is yours to fix now.
-5. **Commit.** One slice, one commit, a message saying what and why.
+5. **Commit.** One slice, one commit, a message saying what and why, starting with the task ID
+   (`T2: …`).
 
 Where a test genuinely can't come first (config, docs, wiring), say why in the commit message and
 verify another way.
