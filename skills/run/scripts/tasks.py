@@ -637,7 +637,7 @@ def own_files_excluded(tf, repo):
 def kit_files_differ(tf, repo, old, new):
     """Whether moving between two commits would rewrite or delete the kit's own files."""
     paths = [":(top)" + rel for rel in kit_paths(tf, repo)]
-    return bool(paths) and bool(git(repo, "diff", "--name-only", old, new, "--", *paths))
+    return bool(paths) and bool(git(repo, "diff", "--no-relative", "--name-only", old, new, "--", *paths))
 
 
 def switch(tf, repo, *args, to):
@@ -704,8 +704,8 @@ def cmd_branch(tf, tid, base):
     else:
         switch(tf, repo, "-c", branch, *([base] if base else []), to=base)
     os.makedirs(os.path.dirname(prev_path(tf, t)), exist_ok=True)
-    # Keep the first one: a later switch may start from a branch an agent made.
-    if not os.path.exists(prev_path(tf, t)):
+    # Within a run keep the first one: a retry may start from a branch an agent made.
+    if fresh or not os.path.exists(prev_path(tf, t)):
         with open(prev_path(tf, t), "w", encoding="utf-8") as f:
             f.write(previous + "\n")
     if fresh or not exists:
@@ -757,6 +757,8 @@ def pushed(repo, branch, target):
     if len(git(repo, "rev-list", target + "..HEAD", "--not", "--remotes").split()) != len(local):
         return "already pushed; resetting would need a force push"
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    if "GIT_SSH_COMMAND" not in env and not git(repo, "config", "core.sshCommand", check=False):
+        env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"  # never wait at a passphrase prompt
     for remote in git(repo, "remote").split():
         try:
             r = subprocess.run(["git", "-C", repo, "ls-remote", remote, "refs/heads/" + branch],
@@ -790,7 +792,41 @@ def reset_refusal(tf, t, repo, branch, target):
                "160000" in l.split("\t")[0]
                for l in git(repo, "diff", "--raw", target, "HEAD").splitlines()):
         return "a submodule changed"
+    top = git(repo, "rev-parse", "--show-toplevel")
+    dropped = git(repo, "diff", "--no-relative", "--name-only", "--no-renames", "-z",
+                  "--diff-filter=D", target, "HEAD")
+    # Tracked at the target, untracked now, still on disk: the reset would overwrite it.
+    gone = git(repo, "diff", "--no-relative", "--name-only", "--no-renames", "-z",
+               "--diff-filter=D", "--cached", target)
+    for name in set((dropped + "\0" + gone).split("\0")):
+        if name and os.path.lexists(os.path.join(top, name)):
+            return "%s is no longer tracked but is still on disk; the reset would overwrite it" % name
+    if not git(repo, "rev-list", target + "..HEAD"):
+        return None  # No commits to discard, so nothing published can be lost.
     return pushed(repo, branch, target)
+
+
+def snapshot_commit(tf, repo, message):
+    """A commit of the tracked and added files as they are now, without the specs and plans.
+
+    Built in a copy of the index, so the checkout and the real index do not change."""
+    index = os.path.join(repo, git(repo, "rev-parse", "--git-path", "index"))
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = os.path.join(tmp, "index")
+        shutil.copy(index, copy)
+        env = dict(os.environ, GIT_INDEX_FILE=copy)
+
+        def run(*args):
+            r = subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True,
+                               env=env)
+            if r.returncode:
+                raise Refused("git %s: %s" % (" ".join(args), r.stderr.strip()))
+            return r.stdout.strip()
+
+        run("add", "-u", *own_files_excluded(tf, repo))
+        for rel in kit_paths(tf, repo):
+            run("reset", "-q", "HEAD", "--", ":(top)" + rel)
+        return run("commit-tree", run("write-tree"), "-p", "HEAD", "-m", message)
 
 
 def cmd_reset(tf, tid):
@@ -820,11 +856,11 @@ def cmd_reset(tf, tid):
     paths = own_files_excluded(tf, repo)
     changed = set()
     for extra in ([], ["--cached"]):
-        out = git(repo, "diff", "--name-only", "--no-renames", "-z", *extra, "HEAD", *paths)
+        out = git(repo, "diff", "--no-relative", "--name-only", "--no-renames", "-z", *extra,
+                  "HEAD", *paths)
         changed.update(x for x in out.split("\0") if x)
     top = git(repo, "rev-parse", "--show-toplevel")
-    # A commit of the index and tracked files that changes nothing in the checkout.
-    snapshot = git(repo, "stash", "create", "%s: %s uncommitted" % (branch, tid)) if changed else ""
+    snapshot = snapshot_commit(tf, repo, "%s: %s uncommitted" % (branch, tid)) if changed else ""
     keep = snapshot or git(repo, "rev-parse", "HEAD")
     backup = None
     if keep != git(repo, "rev-parse", target):
@@ -841,7 +877,9 @@ def cmd_reset(tf, tid):
         git(repo, "reset", "--keep", target)
     except Refused:
         if snapshot:
-            git(repo, "stash", "apply", "--index", snapshot, check=False)
+            # Put the contents back (they come back staged).
+            git(top, "--literal-pathspecs", "restore", "--source=" + snapshot, "--staged",
+                "--worktree", "--", *sorted(changed), check=False)
         raise
     left = git(top, "ls-files", "--others", "--exclude-standard", *paths).splitlines()
     emit({"reset": True, "to": target, "backup": backup, "uncommitted": bool(snapshot),

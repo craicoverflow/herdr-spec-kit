@@ -804,6 +804,69 @@ class GitAndGateTests(unittest.TestCase):
         self.assertEqual((code, out["reset"], self.read("app")), (0, True, "base"))
         self.assertTrue(os.path.exists(f.path))
 
+    def test_backup_never_holds_the_tasks_file_edits(self):
+        f = self.in_repo()
+        self.git("add", "plans")
+        self.commit("plans")
+        self.run_cli("set", f.path, "T1", "attempts=+haiku")
+        os.remove(os.path.join(os.path.dirname(f.path), "x-handoffs", ".T1.base"))
+        with open(os.path.join(os.path.dirname(f.path), "x-handoffs", ".T1.base"), "w") as h:
+            h.write(self.git("rev-parse", "HEAD"))
+        self.write("app", "dirty")
+        self.write("new")
+        self.git("add", "-N", "new")
+        out = self.reset(f=f)[1]
+        self.assertTrue(out["reset"], out)
+        self.assertEqual(self.git("diff", "--name-only", "HEAD", out["backup"]).split(), ["app", "new"])
+        self.assertIn("attempts haiku", self.read("plans/x-tasks.md"))
+
+    def test_failed_reset_puts_changes_back(self):
+        self.write("app", "base")
+        self.write("gone", "at base")
+        self.git("add", "app", "gone")
+        self.commit("app")
+        self.run_cli("branch", self.f.path, "T1")
+        self.git("rm", "-q", "gone")
+        self.commit("T1: remove")
+        self.write("app", "dirty")
+        # A directory where the target has a file: the reset cannot proceed or is refused.
+        self.write("gone/inside", "mine")
+        code, out = self.reset()
+        self.assertFalse(code == 0 and out["reset"], out)
+        self.assertEqual((self.read("app"), self.read("gone/inside")), ("dirty", "mine"))
+
+    def test_reset_refuses_to_overwrite_a_file_that_stopped_being_tracked(self):
+        self.write("config", "base")
+        self.git("add", "config")
+        self.commit("config")
+        self.run_cli("branch", self.f.path, "T1")
+        self.git("rm", "-q", "--cached", "config")
+        self.commit("T1: untrack")
+        self.write("config", "local")
+        self.assert_refused("no longer tracked")
+        self.assertEqual(self.read("config"), "local")
+
+    def test_reset_works_with_relative_diffs_in_a_subfolder(self):
+        body = line(1, "repo app/sub · tier haiku · gate pr · status pending")
+        f = Fixture(self, body)
+        self.repo = os.path.join(f.root, "app")
+        os.mkdir(self.repo)
+        self.init()
+        self.git("config", "diff.relative", "true")
+        self.write("sub/a", "base")
+        self.git("add", "-A")
+        self.commit("base")
+        self.run_cli("branch", f.path, "T1")
+        self.write("sub/a", "dirty")
+        self.assertTrue(self.reset(f=f)[1]["reset"])
+        self.assertEqual(self.read("sub/a"), "base")
+
+    def test_a_new_run_forgets_an_old_previous_branch(self):
+        self.start()
+        self.git("switch", "-q", "-c", "today")
+        self.run_cli("branch", self.f.path, "T1")
+        self.assertEqual(self.run_cli("restore", self.f.path, "T1")[1]["restored"], "today")
+
     def test_reset_needs_the_commit_of_every_passed_task(self):
         body = (line(1, "worker W1 · repo app · tier haiku · gate cmd:true · status done", checked=True)
                 + line(2, "needs T1 · worker W1 · repo app · tier haiku · gate pr · status pending"))
@@ -819,6 +882,8 @@ class GitAndGateTests(unittest.TestCase):
         self.start()
         self.commit("mine")
         mine = self.git("rev-parse", "HEAD")
+        self.run_cli("branch", self.f.path, "T1")
+        self.run_cli("set", self.f.path, "T1", "attempts=+haiku")
         self.git("switch", "-q", "-c", "rogue")
         self.run_cli("branch", self.f.path, "T1")
         self.assertEqual(self.reset()[1]["to"], mine)

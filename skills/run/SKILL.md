@@ -212,7 +212,7 @@ Read `attempts` from the task object.
   first message: the gate log path, the previous handoff path if one exists, and what `reset` did:
   - `reset: true`: "`<branch>` is back at the last passed commit." Add, if `backup` is not null,
     "The failed attempt is on branch <backup> (its last commit holds the uncommitted changes if
-    there were any)", and, if `untracked` is not empty, "These untracked files were left in place:
+    there were any). Never check out its specs/ or plans/", and, if `untracked` is not empty, "These untracked files were left in place:
     <list>."
   - `reset: false`: "No reset was done (<reason>). Check the branch before you build on it."
 
