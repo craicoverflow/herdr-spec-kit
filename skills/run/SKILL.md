@@ -48,7 +48,9 @@ Each pass starts with `tasks next <file>`. Act on `state`:
 - `blocked`: tell the person which task and why (from the handoff or the last report). Stop.
   When they have dealt with it: if the task still has a `term`, send their answer to that agent
   with `hc send <term> "<answer>"`, then `status=running` and a new wait; if it has none (a trust
-  block), `tasks set <file> T<n> status=pending` and loop.
+  block), `tasks set <file> T<n> status=pending` and loop. If you stopped because `tasks reset`
+  failed, then instead of looping to a plain Dispatch, run `tasks reset` again and carry on the
+  escalation under "Fail": the tier above the last attempt, with what `reset` reported.
 - `wait`: tell the person what is waiting. For each `merge_pending` entry, check its PR with the
   forge CLI; if any are merged, call `tasks next <file> --merged <ids>` and continue. Otherwise
   stop: the person re-runs you after they act.
@@ -69,7 +71,7 @@ Before each dispatch or hand-over, `tasks branch <file> T<n> --base <base>`, wit
 brief's Branch line (read only that line; `--base` is ignored once the branch exists). The branch
 is named for the group's first task, so a retry never invents another. Exit 4 means git refused
 (usually uncommitted changes): `status=blocked`, tell the person, stop. Never stash, reset or
-delete anything yourself.
+delete anything yourself; `tasks reset` (under "Fail") is the only way back.
 
 `tasks restore <file> T<n>` puts the repo back on the branch it was on. Run it after ending the
 agent of a group's last task, or when you abandon a group for good. If it exits 4, tell the person.
@@ -186,7 +188,8 @@ run `tasks restore <file> T<n>`. Otherwise keep the agent for the next task. Loo
 ## Ending an agent
 
 Use this for every agent you end: a pass, an abandoned attempt, a trust block, an escalation. Only
-end agents you created.
+end agents you created. An agent recorded as `term` in this tasks file counts as yours, even if an
+earlier coordinator terminal (`owner`) started it.
 
 1. `hc kill <term>`.
 2. `hc wait <term> --timeout 10`.

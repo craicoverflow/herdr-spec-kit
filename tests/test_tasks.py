@@ -820,20 +820,29 @@ class GitAndGateTests(unittest.TestCase):
         self.assertEqual(self.git("diff", "--name-only", "HEAD", out["backup"]).split(), ["app", "new"])
         self.assertIn("attempts haiku", self.read("plans/x-tasks.md"))
 
-    def test_failed_reset_puts_changes_back(self):
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "needs a non-root user")
+    def test_failed_reset_puts_everything_back(self):
+        self.write("a", "base")
         self.write("app", "base")
-        self.write("gone", "at base")
-        self.git("add", "app", "gone")
-        self.commit("app")
+        self.write("locked/f", "base")
+        self.git("add", "-A")
+        self.commit("base files")
         self.run_cli("branch", self.f.path, "T1")
-        self.git("rm", "-q", "gone")
-        self.commit("T1: remove")
+        self.write("a", "committed")
+        self.write("locked/f", "committed")
+        self.git("add", "-A")
+        self.commit("T1: change")
+        head = self.git("rev-parse", "HEAD")
         self.write("app", "dirty")
-        # A directory where the target has a file: the reset cannot proceed or is refused.
-        self.write("gone/inside", "mine")
-        code, out = self.reset()
-        self.assertFalse(code == 0 and out["reset"], out)
-        self.assertEqual((self.read("app"), self.read("gone/inside")), ("dirty", "mine"))
+        locked = os.path.join(self.repo, "locked")
+        os.chmod(locked, 0o555)  # passes every check, then git cannot replace locked/f
+        self.addCleanup(os.chmod, locked, 0o755)
+        code, _ = self.reset()
+        self.assertEqual(code, 4)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual((self.read("a"), self.read("app"), self.read("locked/f")),
+                         ("committed", "dirty", "committed"))
+        self.assertEqual(self.git("diff", "--name-only", "HEAD").split(), ["app"])
 
     def test_reset_refuses_to_overwrite_a_file_that_stopped_being_tracked(self):
         self.write("config", "base")

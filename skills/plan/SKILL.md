@@ -326,7 +326,7 @@ plan: "[[<prefix>-plan]]"
 # Tasks: <title>
 
 The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`, `term` and
-`started` segments. `owner` is the coordinator's terminal: it maps each task's agent to its owner.
+`started` and `head` segments. `owner` is the coordinator's terminal: it maps each task's agent to its owner.
 
 - [ ] [[<prefix>-briefs/T1]] · T1 · worker W1 · repo ../app · tier sonnet · gate cmd:pnpm test api · status pending
 - [ ] [[<prefix>-briefs/T2]] · T2 · needs T1 · worker W1 · repo ../app · tier haiku · gate pr · status pending
@@ -339,7 +339,7 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
   `<keyword> <value>` segments.
 - `needs T<n>[@pr-ready|@merged], ...`; `worker W<n>` (optional); `repo <path>`; `tier haiku|sonnet|opus`;
   `gate cmd:<command>|pr|manual` (a command may not contain ` · `); `status pending`.
-- The runner adds `status`, `attempts`, `owner`, `pr`, `term` and `started` and ticks the box.
+- The runner adds `status`, `attempts`, `owner`, `pr`, `term`, `started` and `head` and ticks the box.
   Each agent is a sub-agent of the coordinator (`hc run --parent`), so the trail runs
   coordinator, then task agent, then any agent that task starts (see build's ground rules).
 

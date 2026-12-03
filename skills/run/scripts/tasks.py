@@ -876,6 +876,13 @@ def cmd_reset(tf, tid):
                 "--", *sorted(changed))
         git(repo, "reset", "--keep", target)
     except Refused:
+        # git may have rewritten some files before it failed: return those to HEAD first.
+        moved = git(top, "diff", "--no-relative", "--name-only", "--no-renames", "-z",
+                    "--diff-filter=a", target, "HEAD", *paths)
+        for name in moved.split("\0"):
+            if name:
+                git(top, "--literal-pathspecs", "restore", "--source=HEAD", "--worktree", "--",
+                    name, check=False)
         if snapshot:
             # Put the contents back (they come back staged).
             git(top, "--literal-pathspecs", "restore", "--source=" + snapshot, "--staged",
