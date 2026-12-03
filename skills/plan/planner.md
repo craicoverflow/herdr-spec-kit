@@ -22,6 +22,10 @@ writes an empty file.
 3. **Slice vertically.** One complete working path per task, not one layer. Each slice leaves the
    system working. Riskiest first. Size XS to XL and break up anything L or bigger, with more than
    three acceptance criteria, or with "and" in its title.
+   **Small spec:** when it touches one repo and has three or fewer acceptance criteria, write one
+   task (one brief, one tasks line) for the whole spec, with no separate verification task, and
+   give it the tier and gate of its hardest criterion. Do this only if that task is still size M or
+   smaller with no "and" in its title; otherwise slice as above. A `pr` gate does not force a split.
 4. **Write the plan** to `plans/<prefix>-plan.md` from the plan template, with a Coverage table.
    Every spec acceptance criterion maps to at least one task. If the spec has an end-to-end
    criterion that no single slice proves, add a last verification task whose gate is the spec's

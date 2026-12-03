@@ -70,6 +70,7 @@ medium).
   escalates a tier, so a too-low guess costs a retry, not the plan.
 - Never `haiku` for a task that touches more than one module.
 - Ask the user first before giving Opus to more than half of the tasks.
+- A one-task spec takes the tier and gate of its hardest acceptance criterion.
 
 ## Gate
 
@@ -157,6 +158,10 @@ stay with the rest of this skill.
 3. **Slice vertically.** One complete working path per task, not one layer. Each slice leaves the
    system working. Riskiest first. Size XS (1 file) to XL (8+); break up anything L or bigger, with
    more than three acceptance criteria, or with "and" in its title.
+   **Small spec:** when it touches one repo and has three or fewer acceptance criteria, write one
+   task (one brief, one tasks line) for the whole spec, with no separate verification task. Do this
+   only if that task is still size M or smaller with no "and" in its title; otherwise slice as
+   above. A `pr` gate does not force a split.
 4. **Write the plan** from the plan template, with a Coverage table. Every acceptance criterion in
    the spec maps to at least one task. If the spec has an end-to-end criterion that no single slice
    proves, add a last task that verifies it, with the spec's full test and build commands as its
