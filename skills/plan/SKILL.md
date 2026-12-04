@@ -215,9 +215,9 @@ stay with the rest of this skill.
    - **Outside Herdr** (no `$HC_TERMINAL_ID`): run `review` in plan mode in a fresh subagent on the
      model, with no effort (see `<skill dir>/../run/cost-guidance.md`). Pass the plan, tasks and briefs paths, the config's tier
      table and the round number.
-   - **In Herdr**, start the reviewer as a split pane beside yours, as `spec/drafter.md` step 3
-     does (reviewer command from `[review]` in the config, wait and close rules in
-     `../run/hc-wait.md`). The prompt is:
+   - **In Herdr**, start the reviewer as a split pane beside yours, as `planner.md` step 8
+     shows (reviewer command from `[review] argv` in the config with the prompt appended, not
+     `[[review.rounds]]`; wait and close rules in `../run/hc-wait.md`). The prompt is:
 
      ```text
      Follow <absolute path>/skills/review/SKILL.md in plan mode on plans/<prefix>-plan.md. Round: <n>. Read-only. Write the review to plans/.drafts/<prefix>-plan-review-<n>.md, then hc send <your address> "review: <that path>". Message nobody else. Planner: $HC_TERMINAL_ID.

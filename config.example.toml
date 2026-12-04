@@ -27,13 +27,33 @@ model = "sonnet"
 [spec]
 model = "opus"
 
-# The command that starts the spec reviewer in Herdr. The review prompt is appended as the last
+# The command that starts the reviewer in Herdr. The review prompt is appended as the last
 # argument. The argv must start an interactive agent that can run shell commands, because the
 # reviewer calls `hc send` to report back.
 # Default when unset: ["claude", "--model", "opus"]
 [review]
 argv = ["claude", "--model", "opus"]
 # argv = ["agent", "--model", "gpt-5.6-sol-medium"]   # the Cursor agent CLI, if installed
+
+# Optional: a different reviewer for each spec review round. Round N uses the Nth entry, and later
+# rounds reuse the last one. Without entries, every round uses `argv` above. Plan and code reviews
+# ignore them and always use `argv`, so don't put `{prompt}` in `argv`.
+#   argv   `{prompt}`, at most once, marks where the prompt goes; without it, the prompt is last.
+#   label  names the reviewer in the review log. Default: the first argv item.
+# A non-Claude CLI must be able to write a file and run `hc send` without stopping to ask.
+#
+# EXAMPLE ONLY. The model IDs are not verified and the flags were not run here. Check both against
+# your installed CLIs before you uncomment this.
+# BEGIN rounds example
+# [[review.rounds]]   # round 1. Gemini CLI no longer serves individual accounts, hence `agy`.
+# label = "neon"
+# argv = ["agy", "--model", "gemini-4-neon", "--prompt-interactive", "{prompt}"]
+#
+# [[review.rounds]]   # round 2. hc needs Codex to run with --no-daemon. Add your approval and
+#                     # sandbox flags, so that it can run `hc send` without asking.
+# label = "sol"
+# argv = ["codex", "--no-daemon", "--model", "gpt-6.2-sol", "{prompt}"]
+# END rounds example
 
 # How long the run skill waits for a `pr` gate rule to report. The rule itself lives in
 # ~/.config/herdr-spec-kit/gates/pr.md (see docs/extending-gates.md).

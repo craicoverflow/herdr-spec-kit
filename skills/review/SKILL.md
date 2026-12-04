@@ -14,12 +14,12 @@ Pick the mode from your prompt.
 - **In Herdr.** Your prompt ends with `Drafter: <address>.` The spec drafter started you as its own hc child. Follow "In Herdr" below.
 - **Subagent.** No `Drafter:` address. Run it in a fresh subagent where your CLI has one. Pass it the spec path, the paths of any specs it builds on, and this skill. Do not pass the interview or your own notes: the reviewer's value is that it only knows what the spec says.
 - **No subagent?** Tell the user to run the review in a new session: open a fresh session in the same project and run `review` on the spec path.
-- **Model.** In Herdr the reviewer command is `[review] argv` in `~/.config/herdr-spec-kit/config.toml`, for spec and plan reviews alike, and that sets the model. As a subagent, use a cost-aware default: in Claude Code, Sonnet 5.5, and step up to Opus 5.5 only for a spec that is hard or high-stakes. Pass no effort. See `../run/cost-guidance.md`.
+- **Model.** In Herdr the config, `~/.config/herdr-spec-kit/config.toml`, sets the reviewer command, and so the model. Plan and code reviews use `[review] argv`. Spec reviews use the `[[review.rounds]]` entry for the round, or `[review] argv` when there are none. As a subagent, use a cost-aware default: in Claude Code, Sonnet 5.5, and step up to Opus 5.5 only for a spec that is hard or high-stakes. Pass no effort. See `../run/cost-guidance.md`.
 - **Read-only.** Never edit the spec. Never dispatch the review as a task: it must not open a branch or a pull request.
 
 ### In Herdr
 
-1. Read this file by the absolute path your prompt gives. Nothing else is needed to follow it.
+1. Read this file by the absolute path your prompt gives. Nothing else is needed to follow it. You may be any agent CLI: use your own tools to read and write files, and run `hc send` as a shell command.
 2. Run the Steps below on the spec path your prompt names.
 3. Write the review, in the Output format, to the file path your prompt names. Create nothing else.
 4. Send that path to your drafter, once: `hc send <drafter address> "review: <path>"`, with the address from `Drafter:`.
@@ -83,9 +83,17 @@ file or a brief.
    nothing about sizing.
 5. Output as below, headed `review: <plan name>, round <n>`.
 
+## Spec rounds
+
+Spec reviews only, not plan or code mode.
+
+- **Review independently.** Read no earlier review or triage notes, and nothing in `specs/.drafts/`. Your value is that you have not seen them.
+- **`Changed since the last round: <headings>.`** Review the whole spec, and look hardest at those sections for problems a recent fix introduced.
+- **`Targeted check of these sections only: <headings>.`** Run the checks on those sections, reading the rest as context. Report only problems in them, or ones they cause elsewhere in the spec. Head the output `review: <spec name>, targeted check`.
+
 ## Steps
 
-1. Read the spec. Read every spec it builds on (see its frontmatter and any wikilinks).
+1. Read the spec. Read every spec it builds on (see its frontmatter and any wikilinks; `[[name]]` is the file `name.md`).
 2. Run the five checks below, using the spec's own words as evidence.
 3. Subagent mode: print the result in the format below. In Herdr: write it to the file your prompt names, then send `review: <path>` to the drafter.
 4. Stop. The author fixes the blockers and the user approves. You do not edit the spec, not even to fix a typo.

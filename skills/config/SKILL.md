@@ -17,7 +17,7 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `tiers.opus.model` | Model for the complex tier | `opus` |
 | `planner.model` | Model the `plan` skill starts its planner agent on (`--model` only) | `sonnet` |
 | `spec.model` | Model the `spec` skill starts its drafter on (`--model` only) | `opus` |
-| `review.argv` | Command that starts the spec reviewer (the prompt is appended last) | `["claude","--model","opus"]` (or `["agent","--model","gpt-5.6-sol-medium"]` for the Cursor agent CLI) |
+| `review.argv` | Command that starts the reviewer (the prompt is appended last) | `["claude","--model","opus"]` (or `["agent","--model","gpt-5.6-sol-medium"]` for the Cursor agent CLI) |
 | `agent_timeout_minutes` | How long one attempt may run before it fails and escalates; also the wait timeout | `60` |
 | `gates.pr.timeout_minutes` | How long the `run` skill waits for a `pr` gate rule to report | `120` |
 
@@ -26,6 +26,11 @@ request to set an effort key is refused with that explanation. Always use the cu
 tier, never an older one. See `../run/cost-guidance.md` for rates, and re-verify the pricing there
 before relying on it.
 
+`[[review.rounds]]` (a reviewer per spec review round, each with `argv` and an optional `label`) is
+not set by this skill: the person edits the file directly (see `config.example.toml`). Show any
+rounds that exist, say that they, not `review.argv`, are what spec reviews use, and keep them when
+you write the file.
+
 ## With no arguments: interactive session
 
 1. Read the file. If it does not exist, say so and start from the defaults above.
@@ -33,7 +38,8 @@ before relying on it.
 3. Ask, with `AskUserQuestion` (or a numbered list outside Claude Code), one question per group:
    - **Models:** for each of the haiku, sonnet and opus tiers, the planner and the spec drafter, the model to use. Offer the default first, marked
      "(Recommended)", and free text for any other model ID, for example one for the Cursor CLI.
-   - **Reviewer command:** keep the current value, or type a new argv (a TOML array of strings).
+   - **Reviewer command:** keep the current value, or type a new argv (a TOML array of strings, with no
+     `{prompt}`). If there are `[[review.rounds]]`, say spec reviews use those instead.
    - **Timeouts:** keep the current values, or type new minutes.
 4. Show the full set of changes as a before and after list and ask for confirmation.
 5. Write the file (step 6 below).
@@ -48,7 +54,9 @@ before relying on it.
 2. Validate the value:
    - minutes: a positive whole number;
    - a model: any non-empty string;
-   - `review.argv`: a TOML array of strings, and the first item must start an interactive agent.
+   - `review.argv`: a non-empty TOML array of strings, and the first item must start an interactive agent.
+     `{prompt}` is refused here: plan and code reviews append the prompt and would pass it through as text.
+   - `review.rounds`: refused; tell the person to edit the file.
    - any key ending in `effort`: refused (effort is per task, set by `plan`).
 3. Show the old and new value, write the file (step 6), and confirm.
 
@@ -81,6 +89,8 @@ model = "opus"
 [review]
 argv = ["claude", "--model", "opus"]
 
+# Existing [[review.rounds]] blocks go here, copied unchanged.
+
 [gates.pr]
 timeout_minutes = 120
 ```
@@ -96,6 +106,7 @@ rewritten each time, so keep any notes the person wants in the repo docs, not in
 - Writing the file with a shell redirect or `cat`.
 - Setting a key the `run` or `spec` skill does not read.
 - Setting any effort key.
+- Writing the file without the `[[review.rounds]]` blocks it had.
 - Printing a value that looks like a token or key. None should be in this file. If one is there, say so and
   leave it alone.
 - Committing the file, or copying it into the repo.

@@ -69,8 +69,9 @@ the wait, dialog and close rules.
 
    **After a `/clear`:** a `done:` with no context names a result path. Read the dispatch file,
    check the sender's `from` is its `term`, then read the result and go on from step 9.
-9. **Relay to the user.** Show the result: the spec path, what the review found and fixed, and any
-   suggestions left. Ask them to approve the file. To revise, `hc send <terminal>` the user's
+9. **Relay to the user.** Show the result: the spec path, which reviewer ran each round, what the
+   review found and fixed, any disputed blockers with the drafter's reason, and any suggestions
+   left. Ask them to approve the file. To revise, `hc send <terminal>` the user's
    feedback to the same drafter and go back to step 8. Keep the tab open until approval.
 10. **Approve.** Set `status: approved` in the spec's frontmatter (the only edit you make to it),
     close the drafter's tab in the order of hc-wait.md step 5 (`herdr-app do tab.close --id <tab>
