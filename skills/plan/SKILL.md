@@ -53,20 +53,35 @@ their neighbours with `[[wikilinks]]`.
 
 ## Tier
 
-Choose a tier for every task and write a one-line reason in the plan. Effort is not a per-task
-choice: it is fixed per tier in the runner's config (default: Haiku none, Sonnet medium, Opus
-medium).
+Choose a tier and an effort for every task and write a one-line reason for the tier in the plan.
+Be cost-aware: effort is the main cost lever, so prefer lower. Rates, the cache rule and the failure
+ladder are in `<skill dir>/../run/cost-guidance.md` (pricing there is cached: re-verify before
+quoting numbers). Never pick an older model for cost.
 
 | Tier | Alias | Use for |
 |---|---|---|
-| Trivial | `haiku` | docs, renames, config, copy, mechanical edits with an obvious check |
-| Standard (default) | `sonnet` | most tasks |
-| Complex | `opus` | work whose approach is still open: unclear requirements, a design the spec does not settle, tricky refactors, concurrency |
+| Trivial | `haiku` | mechanical or high-volume work: docs, renames, config, copy, edits with an obvious check |
+| Standard (default) | `sonnet` | everyday work: most tasks |
+| Complex | `opus` | only hard or high-stakes work whose approach is still open: unclear requirements, a design the spec does not settle, tricky refactors, concurrency |
+
+Fable is never planned: the runner uses it only after a lower tier has clearly hit its limit.
+
+**Effort.** The model names are Haiku 5.5, Sonnet 5.5 and Opus 5.5. Config holds
+models only, so effort lives entirely on the task: write `effort <level>` on the tasks line of
+every non-haiku task (the runner passes no `--effort` for a task without one, and lint warns).
+Haiku never takes an effort.
+
+- `opus` tasks default to `low`. Use `medium` only when you are very sure it is warranted, with a
+  one-line justification in the brief.
+- Reserve `high`, `xhigh` and `max` for tasks that earned them (hard debugging, multi-file
+  refactors, long agentic runs), each with a one-line justification in the brief.
+- On `sonnet`, `low` suits simple edits and lookups; `medium` is the usual choice.
 
 - A task that implements a design the spec already settles is `sonnet`, however large it is or
   whether it is a migration. `opus` is for work where the approach is still open; name what is
   open in the tier reason.
-- When the call is close, stay on the lower tier. A failed gate retries the same agent once, then
+- When the call is close, stay on the lower tier and the lower effort. A failed gate retries the
+  same agent once, then raises effort one level on the same model (one cache, no model switch), then
   escalates a tier, so a too-low guess costs a retry, not the plan.
 - Never `haiku` for a task that touches more than one module.
 - Ask the user first before giving Opus to more than half of the tasks.
@@ -127,14 +142,14 @@ The planner agent does the planning, following `planner.md`. The coordinator doe
    and on an explicit yes set `status: approved` on the tasks file. Then go to step 8.
 3. **Write the drafting brief** to `plans/.drafts/<prefix>-brief.md` with your Write tool: the
    absolute spec path, the prefix, the repos the spec touches (absolute paths, from the spec), the
-   fixed model and effort (`sonnet medium`), the config's tier table if one exists, and
+   planner model (`[planner] model` from the config, default `sonnet`), the config's tier table if one exists, and
    `Coordinator: <your $HC_TERMINAL_ID>` (omit it outside Herdr). Nothing else.
 4. **Dispatch the planner** in a new tab of your own space, with one call. Never create a space.
    Your space ID is the `herdr.space` label of `hc get $HC_TERMINAL_ID --json`:
 
    ```sh
    herdr-app do tab.new --space <your space id> --name plan-<short-name> --folder <spec folder> \
-     --focus false --argv '["claude","--model","sonnet","--effort","medium"]' \
+     --focus false --argv '["claude","--model","<planner model>"]' \
      --task "Read <absolute path>/skills/plan/planner.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID."
    ```
 
@@ -196,9 +211,9 @@ stay with the rest of this skill.
 8. **Review the plan**, at most two rounds. Each round uses a fresh reviewer that returns findings
    and never edits. **Round two runs only if round one had blockers.** A failed round counts toward
    the cap. The prompt names the round number: round 1 includes the sizing check (is each task's
-   tier, and the effort the config gives that tier, right for the task), later rounds skip it.
+   tier and effort right for the task), later rounds skip it.
    - **Outside Herdr** (no `$HC_TERMINAL_ID`): run `review` in plan mode in a fresh subagent on the
-     strongest model at `high` effort. Pass the plan, tasks and briefs paths, the config's tier
+     model, with no effort (see `<skill dir>/../run/cost-guidance.md`). Pass the plan, tasks and briefs paths, the config's tier
      table and the round number.
    - **In Herdr**, start the reviewer as a split pane beside yours, as `spec/drafter.md` step 3
      does (reviewer command from `[review]` in the config, wait and close rules in
@@ -229,6 +244,7 @@ never says "see the spec": whatever the worker needs from them is copied into `#
 <One paragraph: what this task delivers and why.>
 
 Follow the `herdr-spec-kit:build` skill. Size: <XS|S|M>.
+Effort: <level>. <One-line justification, required for `medium` on opus and for high, xhigh or max.>
 
 ## Scope
 - In: <files and areas>
@@ -328,7 +344,7 @@ plan: "[[<prefix>-plan]]"
 The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`, `term` and
 `started` and `head` segments. `owner` is the coordinator's terminal: it maps each task's agent to its owner.
 
-- [ ] [[<prefix>-briefs/T1]] · T1 · worker W1 · repo ../app · tier sonnet · gate cmd:pnpm test api · status pending
+- [ ] [[<prefix>-briefs/T1]] · T1 · worker W1 · repo ../app · tier sonnet · effort low · gate cmd:pnpm test api · status pending
 - [ ] [[<prefix>-briefs/T2]] · T2 · needs T1 · worker W1 · repo ../app · tier haiku · gate pr · status pending
 - [ ] [[<prefix>-briefs/T3]] · T3 · needs T2 · repo ../web · tier haiku · gate pr · status pending
 ````
@@ -338,6 +354,7 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
 - `- [ ] ` then segments joined by ` · `: the link `[[<prefix>-briefs/T<n>]]`, the ID `T<n>`, then
   `<keyword> <value>` segments.
 - `needs T<n>[@pr-ready|@merged], ...`; `worker W<n>` (optional); `repo <path>`; `tier haiku|sonnet|opus`;
+  `effort low|medium|high|xhigh|max` (every non-haiku task; never on haiku);
   `gate cmd:<command>|pr|manual` (a command may not contain ` · `); `status pending`.
 - The runner adds `status`, `attempts`, `owner`, `pr`, `term`, `started` and `head` and ticks the box.
   Each agent is a sub-agent of the coordinator (`hc run --parent`), so the trail runs
@@ -354,7 +371,7 @@ The runner reads and writes these lines only through `tasks.py`; `tasks.py lint`
 - The coordinator writing the plan body, or reading the planner's review or transcript.
 - Starting an agent other than the planner (which starts the plan reviewer). Planning never dispatches a task.
 - Creating a Herdr space (`space.new`), or answering a planner's dialog.
-- Dispatching a planner on any model or effort other than sonnet medium, unless the person names one.
+- Dispatching a planner on any model other than `[planner] model` (default sonnet), or passing it `--effort`, unless the person names one.
 
 ## Verification
 

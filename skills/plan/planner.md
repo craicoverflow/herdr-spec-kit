@@ -36,17 +36,19 @@ writes an empty file.
    brief stands alone: copy what the worker needs from the spec, and never name the spec or the
    plan file in it.
 6. **Write the tasks file** to `plans/<prefix>-tasks.md` from the tasks template, one line per
-   task, with `status: draft` in its frontmatter and in the plan's.
+   task, with `status: draft` in its frontmatter and in the plan's. Choose tier and effort by the
+   cost rules in `SKILL.md` ("Tier") and `../run/cost-guidance.md`: prefer lower effort, and put a
+   one-line justification in the brief for `opus medium` and for high, xhigh or max.
 7. **Lint.** Run `python3 <skill dir>/../run/scripts/tasks.py lint plans/<prefix>-tasks.md` and fix
    every error. Then run `python3 <skill dir>/../run/scripts/tasks.py repos plans/<prefix>-tasks.md`
    and note each repo with `trusted: false`. Do not change the trust state: the person does that.
 8. **Review the plan**, at most two rounds. Each round uses a fresh reviewer that returns findings
    and never edits. **Round two runs only if round one had blockers.** A failed round counts toward
    the cap. The prompt names the round number: round 1 includes the sizing check (is each task's
-   tier, and the effort the config gives that tier, right for the task), later rounds skip it.
+   tier and effort right for the task), later rounds skip it.
    Start the reviewer as a split pane beside your own, as `spec/drafter.md` step 3 does (reviewer
    command from `[review]` in `~/.config/herdr-spec-kit/config.toml`, or `["claude", "--model",
-   "opus", "--effort", "high"]` when there is no config; wait and close rules in
+   "opus"]` when there is no config; wait and close rules in
    `../run/hc-wait.md`). Find your own pane with `herdr-app ls`. The prompt is:
 
    ```text

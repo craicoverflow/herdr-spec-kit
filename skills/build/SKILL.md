@@ -54,7 +54,8 @@ your handoff. Work from the brief alone.
 
 ## 1. Read before you write
 
-1. Read the brief, then every earlier handoff it lists.
+1. Read the brief, then every earlier handoff it lists. Your start message names the `Spec:`,
+   `Plan:` and `Tasks:` files (or `none`): read them when you need the intent behind the brief.
 2. Find how the project runs its tests, linters and build (README, AGENTS.md, CLAUDE.md). Run them
    once now to know the baseline.
 3. Read the code you will change and the closest existing example of the pattern you need.
@@ -95,7 +96,42 @@ If a slice goes wrong, stop. Find the root cause and revert to the last good com
      you, never on your own.
 
 A `gate: fail …` message from your coordinator means the gate did not pass. Fix it on the same
-branch as new commits, update the handoff, and report `done:` again.
+branch as new commits, update the handoff, and report `done:` again. The coordinator retries you
+once with a sharper brief before it raises effort or the tier, so use the failure output to find
+the actual cause instead of guessing again.
+
+Cost: you run at the tier and effort the coordinator chose, so stay at that cost. Never switch your
+own model or effort. At low effort, batch related reads and edits into fewer tool calls and skip
+preamble. Rates and rules: `../run/cost-guidance.md`.
+
+## 5. Requesting a review (only when the brief's `## Agents` section or your coordinator asks)
+
+You pick the review's effort yourself: `low` or `medium`, nothing else (never in config). Choose from
+what you know of your task: `low` for a small, mechanical or well-covered change, `medium` for
+logic-heavy, cross-module or risky work. Say why in one line. Start the reviewer as your own
+sub-agent (Ground rules) with the `[review] argv` from `~/.config/herdr-spec-kit/config.toml`, plus
+the level by the reviewer-model rule (`../review/SKILL.md`, "Reviewer model and effort"): the model
+ID is the configured base ID with its effort suffix set to your level, so `gpt-5.6-sol-medium` with
+`low` becomes `gpt-5.6-sol-low`. Never add `--effort` to an `agent` argv. The request is
+the last argument, in this shape:
+
+```text
+Follow <absolute path>/skills/review/SKILL.md in code mode on <repo or branch/PR>. Read-only.
+effort: <low|medium>
+effort reason: <one line, from this task's complexity>
+spec: <path to specs/<name>-spec.md, or unknown>
+plan: <path to plans/<name>-plan.md, or unknown>
+tasks: <path to plans/<name>-tasks.md, or unknown>
+brief: <absolute path of your brief>
+Read the spec, plan and tasks files first so you know what is meant to be implemented, then review
+against them. Write the review to <path>, then hc send <your address> "review: <path>". Message
+nobody else. Coordinator: $HC_TERMINAL_ID.
+```
+
+Fill `spec:`, `plan:` and `tasks:` from the `Spec:`, `Plan:` and `Tasks:` lines of the message that
+started you: the coordinator always sends them (a brief itself never names them). Copy `none` as
+`none` (a task with no spec). Write `unknown` only if that message lacks the lines; the reviewer
+then looks in the repo and its parent folder.
 
 Handoff format, at most 15 lines, for the next agent, not for a human reader:
 

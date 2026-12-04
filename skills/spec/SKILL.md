@@ -37,34 +37,18 @@ the wait, dialog and close rules.
 5. **Write the drafting brief** to `specs/.drafts/<name>-brief.md` with your Write tool: the
    confirmed restate, the name and Jira ID, the stated assumptions, decisions already made (with
    reasons), any repo paths or files to read, and `Coordinator: <your $HC_TERMINAL_ID>` (omit it
-   outside Herdr). Step 6 adds the model and effort. Nothing else.
-6. **Choose the drafter's model and effort.** If the user already named both ("use opus xhigh for
-   this spec"), use exactly that, with no pushback, and skip the question. Otherwise pick the row
-   from the description of the spec, not from a default:
-
-   | Spec | Model | Effort |
-   |---|---|---|
-   | Small, well understood: one behaviour, docs, config | `sonnet` | `medium` |
-   | Normal feature, a few modules | `sonnet` | `high` |
-   | Cross-cutting, unclear or risky: migrations, concurrency, new architecture, several repos | `opus` | `medium` |
-
-   When the call is close, stay on the lower row. Your pick is never `haiku` (the spec is the source of
-   truth) and never `xhigh` or `max`. Then ask the user one multiple-choice question before
-   dispatch (`AskUserQuestion` in Claude Code; a numbered list elsewhere):
-   - option 1: your pick, labelled with its model and effort and "(Recommended)", with the row's
-     reason;
-   - the other two rows, each with a one-line note on cost and fit;
-   - free text ("Other") for any model and effort, including `haiku`, `xhigh` or `max`.
-
-   Use the answer exactly: the limits above bind only your recommendation. Add
-   `Model: <model> <effort>` to the brief.
+   outside Herdr). Step 6 adds the model. Nothing else.
+6. **Choose the drafter's model.** Use `[spec] model` from `~/.config/herdr-spec-kit/config.toml`
+   (default `opus`), or exactly the model the user named ("use sonnet for this spec"), with no
+   pushback. Pass `--model` only: effort is not part of config, so start the drafter with no
+   `--effort`. Add `Model: <model>` to the brief.
 7. **Dispatch the drafter** in a new tab of your own space (needs Herdr Core and `herdr-app`, as
    in `run`), with one call. Never create a space. Your space ID is the `herdr.space` label of
    `hc get $HC_TERMINAL_ID --json`:
 
    ```sh
    herdr-app do tab.new --space <your space id> --name spec-<short-name> --folder <spec folder> \
-     --focus false --argv '["claude","--model","<model>","--effort","<effort>"]' \
+     --focus false --argv '["claude","--model","<model>"]' \
      --task "Read <absolute path>/skills/spec/drafter.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID."
    ```
 

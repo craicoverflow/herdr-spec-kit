@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Read and update a herdr-spec-kit tasks file (plans/<prefix>-tasks.md).
 
+A task line may carry an optional `effort <level>` segment (planner-written). `attempts` records
+each attempt as `<tier>` or `<tier>:<effort>`, so cost can be reviewed afterwards.
+
 The only code that parses or writes task lines. Standard library only, Python 3.9+.
 
     tasks.py next <tasks-file> [--merged T4,T7]
@@ -31,11 +34,12 @@ import tempfile
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
-KEYWORDS = ("needs", "worker", "repo", "tier", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head")
+KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head")
 RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head")
 STATUSES = ("pending", "running", "waiting", "done", "accepted", "blocked")
 PASSED = ("done", "accepted")
 TIERS = ("haiku", "sonnet", "opus")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 TIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
 CHECKBOX_RE = re.compile(r"^- \[( |x)\] ")
@@ -185,6 +189,11 @@ class TasksFile:
     def handoff_path(self, t):
         return os.path.join(self.dir, "%s-handoffs" % self.prefix, "%s.md" % t.id)
 
+    def doc_path(self, folder, suffix):
+        """Absolute path of <spec folder>/<folder>/<prefix><suffix>, or None if it is not there."""
+        p = os.path.join(self.spec_dir, folder, self.prefix + suffix)
+        return p if os.path.isfile(p) else None
+
     def repo_abs(self, repo):
         if repo is None:
             return None
@@ -208,9 +217,17 @@ class TasksFile:
         seen = []
         for x in group:
             seen.append(x.get("tier"))
-            seen.extend((x.get("attempts") or "").split(">"))
+            seen.extend(a.split(":")[0] for a in (x.get("attempts") or "").split(">"))
         ranked = [TIERS.index(v) for v in seen if v in TIERS]
         return TIERS[max(ranked)] if ranked else None
+
+    def worker_effort(self, group):
+        """The highest effort any member plans or has been raised to: one agent runs them all."""
+        seen = [x.get("effort") for x in group]
+        for x in group:
+            seen.extend(a.partition(":")[2] for a in (x.get("attempts") or "").split(">"))
+        ranked = [EFFORTS.index(v) for v in seen if v in EFFORTS]
+        return EFFORTS[max(ranked)] if ranked else None
 
     def obj(self, t):
         gate = t.get("gate")
@@ -242,10 +259,12 @@ class TasksFile:
             "repo": t.get("repo"),
             "repo_abs": self.repo_abs(t.get("repo")),
             "tier": t.get("tier"),
+            "effort": t.get("effort"),
             "worker": t.get("worker"),
             "group": [x.id for x in group],
             "last_in_group": group[-1].id == t.id,
             "worker_tier": self.worker_tier(group),
+            "worker_effort": self.worker_effort(group),
             "worker_term": earlier[-1].get("term") if earlier else None,
             "worker_owner": earlier[-1].get("owner") if earlier else None,
             "head": t.get("head") or None,
@@ -259,6 +278,9 @@ class TasksFile:
             "term": t.get("term") or None,
             "started": started or None,
             "elapsed_seconds": int((now_utc() - st).total_seconds()) if st else None,
+            "spec": self.doc_path("specs", "-spec.md"),
+            "plan": self.doc_path("plans", "-plan.md"),
+            "tasks": self.path,
             "brief": self.brief_path(t),
             "handoff": handoff,
             "handoff_exists": os.path.isfile(handoff),
@@ -353,9 +375,15 @@ def cmd_get(tf, tid):
 
 
 def check_tiers(value):
-    for tier in value.split(">"):
+    """Each attempt is a tier, or tier:effort when the effort used is recorded (opus:low)."""
+    for attempt in value.split(">"):
+        tier, _, effort = attempt.partition(":")
         if tier not in TIERS:
             raise Usage("bad tier %r in attempts (one of %s)" % (tier, ", ".join(TIERS)))
+        if ":" in attempt and effort not in EFFORTS:
+            raise Usage("bad effort %r in attempts (one of %s)" % (effort, ", ".join(EFFORTS)))
+        if tier == "haiku" and effort:
+            raise Usage("haiku has no effort setting (attempt %r)" % attempt)
 
 
 def cmd_set(tf, tid, pairs):
@@ -466,6 +494,7 @@ def lint_groups(tf):
 
 def lint(tf):
     errors = list(tf.errors)
+    warnings = []
     for t in tf.lines:
         if t.id is None:
             continue
@@ -489,6 +518,14 @@ def lint(tf):
         tier = t.get("tier")
         if tier is not None and tier not in TIERS:
             err("bad tier %r" % tier)
+        effort = t.get("effort")
+        if effort is not None:
+            if effort not in EFFORTS:
+                err("bad effort %r (one of %s)" % (effort, ", ".join(EFFORTS)))
+            elif tier == "haiku":
+                err("haiku has no effort setting")
+        elif tier in TIERS and tier != "haiku":
+            warnings.append("%s: no effort segment; the task will run with no --effort flag" % name)
         status = t.get("status")
         if status is not None and status not in STATUSES:
             err("bad status %r" % status)
@@ -559,7 +596,7 @@ def lint(tf):
         if t.id not in state:
             visit(t.id, [t.id])
 
-    emit({"ok": not errors, "errors": errors})
+    emit({"ok": not errors, "errors": errors, "warnings": warnings})
     return 2 if errors else 0
 
 
