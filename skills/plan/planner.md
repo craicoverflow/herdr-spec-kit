@@ -46,15 +46,26 @@ writes an empty file.
    and never edits. **Round two runs only if round one had blockers.** A failed round counts toward
    the cap. The prompt names the round number: round 1 includes the sizing check (is each task's
    tier and effort right for the task), later rounds skip it.
-   Start the reviewer as a split pane beside your own, as `spec/drafter.md` step 3 does (reviewer
-   command from `[review]` in `~/.config/herdr-spec-kit/config.toml`, or `["claude", "--model",
-   "opus"]` when there is no config; wait and close rules in
+   Start the reviewer as a split pane beside your own with `herdr-app do pane.split`, in your
+   own tab (reviewer command is `[review] argv` in
+   `~/.config/herdr-spec-kit/config.toml` with the prompt appended, or `["claude", "--model",
+   "opus"]` when there is no config; plan review does not use `[[review.rounds]]` or the
+   reviewer script; wait and close rules in
    `../run/hc-wait.md`). Find your own pane with `herdr-app ls`. The prompt is:
 
    ```text
    Follow <absolute path>/skills/review/SKILL.md in plan mode on plans/<prefix>-plan.md. Round: <n>. Read-only. Write the review to plans/.drafts/<prefix>-plan-review-<n>.md, then hc send <your address> "review: <that path>". Message nobody else. Planner: $HC_TERMINAL_ID.
    ```
 
+   Start it with the prompt as the last item of the argv, a JSON array in single quotes. Escape the
+   prompt's double quotes, and write your real terminal ID, which single quotes would not expand:
+
+   ```sh
+   herdr-app do pane.split --direction right --pane <your pane> \
+     --argv '[<configured argv items...>, "<the prompt>"]'
+   ```
+
+   The reply is `{"pane": "...", "terminal": "t7h"}`. Don't pass `--focus`.
    Wait with `--timeout` of 1200 seconds. The reviewer's `review: <path>` ends the round; it counts
    only if its `from` is the reviewer's terminal. A timeout, a dialog, an exit or a second silent
    `done` fails the round. Read the review file, then close the reviewer's pane in the order of

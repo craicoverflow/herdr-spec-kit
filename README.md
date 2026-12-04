@@ -29,7 +29,7 @@ After you change the skills, reinstall the plugin or bump its version first.
 | Step | Skill | What it does |
 |---|---|---|
 | 1 | `interview` | Asks one question at a time until the intent is clear, then hands off to `spec`. |
-| 1 | `spec` | Dispatches a drafter agent (model from `[spec]` in your config) that writes and reviews the spec; the coordinator relays the result and gets your approval. |
+| 1 | `spec` | Dispatches a drafter agent (model from `[spec]` in your config) that writes and reviews the spec (at most two rounds, optionally a different reviewer model each); the coordinator relays the result and gets your approval. |
 | 1 | `review` | Fresh-context spec review, or plan review in plan mode (round 1 also checks each task's tier is right sized). Blockers and suggestions; never edits. |
 | 2 | `plan` | Writes a thin plan (task index and spec coverage), the tasks file (repo, tier, gate, needs per task) and one stand-alone brief per task that carries the detail. Lints the tasks file with `tasks.py lint`, has a fresh reviewer check the plan (round 1 also checks the tier of each task is right sized) and sets `status: approved` only on your explicit yes. Dispatches one Sonnet medium planner agent in its own Herdr tab, which writes the files and starts the reviewer; the coordinator relays the result and gets your approval. Dispatches no task. |
 | 3 | `run` | The coordinator. Runs each task as an ephemeral sub-agent of itself (recorded as the task's owner) and checks its gate. On a failed gate it retries the same agent once, raises effort one level, then escalates a tier. Reads and writes the tasks file only through `skills/run/scripts/tasks.py`, and checks each repo is trusted by Claude Code before the first dispatch. |
@@ -55,23 +55,72 @@ for a PR (see [docs/extending-gates.md](docs/extending-gates.md)).
 parses and writes (tests: `python3 -m unittest discover -s tests -v`). `run` is built on the
 findings in [docs/spike-results.md](docs/spike-results.md). Agents are assumed to run in auto mode.
 Not tested live: the long wait timeout (the time left before the attempt cap), the same-agent
-retry, the `pr` gate including a long-running rule, and `/clear` recovery. Design notes:
+retry, the `pr` gate including a long-running rule, `/clear` recovery, and a spec review with
+`review.rounds` or a non-Claude reviewer. Design notes:
 [docs/ideas/herdr-task-runner.md](docs/ideas/herdr-task-runner.md).
 
 ## Config
 
 Run the `config` skill, or copy `config.example.toml` to `~/.config/herdr-spec-kit/config.toml`. It
-holds machine-specific settings: each tier's model (plus the planner and spec drafter models), the reviewer command, and the timeouts.
+holds machine-specific settings: each tier's model (plus the planner and spec drafter models), the reviewer commands, and the timeouts.
 The `pr` gate rule is a separate local file, `~/.config/herdr-spec-kit/gates/pr.md`, described in
 [docs/extending-gates.md](docs/extending-gates.md). Never commit your copies.
 
 The config skill can change one key directly: `/herdr-spec-kit:config timeout_minutes = 120` sets
 `gates.pr.timeout_minutes`, and `/herdr-spec-kit:config agent_timeout_minutes = 90` sets the attempt timeout.
 
-The `[review]` table sets `argv`, the command that starts the spec reviewer in Herdr. The review
-prompt is appended as the last argument. The command must start an interactive agent that can run
-shell commands, so it can call `hc send`. The default is
-`["claude", "--model", "opus"]`; set `["agent", "--model", "gpt-5.6-sol-medium"]` to use the Cursor agent CLI. Outside Herdr this setting is ignored.
+### Reviewer
+
+The `[review]` table sets `argv`, the command that starts the reviewer in Herdr. The review prompt
+is appended as the last argument. The default is
+`["claude", "--model", "opus"]`; set `["agent", "--model", "gpt-5.6-sol-medium"]` to use the Cursor
+agent CLI. Outside Herdr these settings are ignored.
+
+Spec review can use a different reviewer each round, for example a second model family with
+different blind spots. Add `[[review.rounds]]` entries (edit the file directly; the `config` skill
+keeps them but does not set them):
+
+```toml
+[review]
+argv = ["claude", "--model", "opus"]   # used when there are no rounds
+
+[[review.rounds]]   # round 1
+label = "thorough"
+argv = ["<cli>", "--model", "<model id>", "--prompt-interactive", "{prompt}"]
+
+[[review.rounds]]   # round 2
+argv = ["<other cli>", "--model", "<model id>"]
+```
+
+- Round N uses the Nth entry. Rounds past the list reuse the last one.
+- `{prompt}`, at most once, is replaced with the prompt. Without it the prompt is the last argument.
+- `label` names the reviewer in the review log. It defaults to the first `argv` item.
+- Plan and code reviews ignore `rounds` and use `[review] argv` with the prompt appended, so
+  `{prompt}` is refused there. To use it for every spec round, add a single `[[review.rounds]]` entry.
+- A bad entry stops the review with a message naming it. Reading the file takes Python 3.11+ or
+  `tomli`; without either, only a config with no `rounds` works.
+
+**Any reviewer CLI** must start an interactive agent with the prompt as its first message, read and
+write files (including the review instructions in the plugin folder, outside the spec folder), and run
+`hc send`, all without stopping for approval. Its sandbox must not block `hc`.
+Run it once by hand in the spec folder first, to get past first-run sign-in and folder trust
+prompts. Codex needs `--no-daemon`, or its commands run outside `hc`. A reviewer that cannot do
+this fails its round, after up to 20 minutes. A CLI that does not report its status to `hc` takes
+the full 20 minutes to fail, because its dialogs are not detected.
+
+### How spec review rounds work
+
+- At most two rounds. Round two runs only if round one had blockers or failed, so a clean first
+  round means the second reviewer never runs. Numbering restarts when you send the spec back for changes.
+- The drafter marks each finding accept or reject, with a reason, before it edits. Rejected blockers
+  are shown to you as disputed.
+- Round two does not see round one's findings. It gets the spec and the headings changed since.
+- If a round-two blocker is fixed, the round-two reviewer checks just the changed sections once.
+
+Each round's reviewer (label and program), its status and its accept and reject counts are appended
+to `~/.local/state/herdr-spec-kit/reviews/log.jsonl` (under `$XDG_STATE_HOME` if set), with the
+review and triage files kept beside it. Nothing deletes them, and they can quote your specs. Set a
+`label` per round: with the default, two Claude models both log as `claude`.
 
 ## License
 
