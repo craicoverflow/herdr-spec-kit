@@ -358,7 +358,53 @@ class Lint(unittest.TestCase):
 
     def test_clean(self):
         code, out, _ = self.lint(self.CLEAN)
-        self.assertEqual((code, out), (0, {"ok": True, "errors": []}))
+        self.assertEqual((code, out["ok"], out["errors"]), (0, True, []))
+
+    def test_task_object_carries_doc_paths(self):
+        fx = Fixture(self, self.CLEAN, status="draft", briefs=(1,))
+        _, task, _ = run("get", fx.path, "T1")
+        self.assertEqual(task["tasks"], fx.path)
+        self.assertIsNone(task["spec"])
+        self.assertIsNone(task["plan"])
+        specs = os.path.join(os.path.dirname(os.path.dirname(fx.path)), "specs")
+        os.makedirs(specs)
+        spec = os.path.join(specs, "x-spec.md")
+        with open(spec, "w") as f:
+            f.write("s\n")
+        _, task, _ = run("get", fx.path, "T1")
+        self.assertEqual(task["spec"], spec)
+
+    def test_missing_effort_warns_but_passes_except_haiku(self):
+        code, out, _ = self.lint(self.CLEAN)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out["warnings"]), 2)
+        self.assertTrue(all(w.startswith(("T2: ", "T3: ")) for w in out["warnings"]))
+
+    def test_effort_segment_valid_and_exposed(self):
+        body = line(1, "repo . · tier opus · effort low · gate pr · status pending")
+        code, out, fx = self.lint(body, briefs=(1,))
+        self.assertEqual((code, out), (0, {"ok": True, "errors": [], "warnings": []}))
+        _, task, _ = run("get", fx.path, "T1")
+        self.assertEqual(task["effort"], "low")
+
+    def test_bad_effort_and_haiku_effort_fail(self):
+        body = (line(1, "repo . · tier opus · effort huge · gate pr · status pending")
+                + line(2, "repo . · tier haiku · effort low · gate pr · status pending"))
+        code, out, _ = self.lint(body, briefs=(1, 2))
+        self.assertEqual(code, 2)
+        self.assertEqual(len(out["errors"]), 2)
+
+    def test_attempts_may_record_effort(self):
+        body = line(1, "repo . · tier opus · gate pr · status running · attempts opus:low>opus:medium")
+        code, out, fx = self.lint(body, briefs=(1,))
+        self.assertEqual(code, 0, out)
+        _, task, _ = run("get", fx.path, "T1")
+        self.assertEqual(task["attempts"], ["opus:low", "opus:medium"])
+        code, _, err = run("set", fx.path, "T1", "attempts=+opus:high")
+        self.assertEqual(code, 0, err)
+        self.assertIn("attempts opus:low>opus:medium>opus:high", fx.text())
+        code, _, _ = run("set", fx.path, "T1", "attempts=+opus:turbo")
+        self.assertEqual(code, 1)
 
     def test_brief_naming_spec_fails(self):
         fx = Fixture(self, self.CLEAN, briefs=(1, 2, 3))

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Read and update a herdr-spec-kit tasks file (plans/<prefix>-tasks.md).
 
+A task line may carry an optional `effort <level>` segment (planner-written). `attempts` records
+each attempt as `<tier>` or `<tier>:<effort>`, so cost can be reviewed afterwards.
+
 The only code that parses or writes task lines. Standard library only, Python 3.9+.
 
     tasks.py next <tasks-file> [--merged T4,T7]
@@ -24,10 +27,11 @@ import tempfile
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
-KEYWORDS = ("needs", "repo", "tier", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started")
+KEYWORDS = ("needs", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started")
 RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started")
 STATUSES = ("pending", "running", "waiting", "done", "blocked")
 TIERS = ("haiku", "sonnet", "opus")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 TIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
 CHECKBOX_RE = re.compile(r"^- \[( |x)\] ")
@@ -176,6 +180,11 @@ class TasksFile:
     def handoff_path(self, t):
         return os.path.join(self.dir, "%s-handoffs" % self.prefix, "%s.md" % t.id)
 
+    def doc_path(self, folder, suffix):
+        """Absolute path of <spec folder>/<folder>/<prefix><suffix>, or None if it is not there."""
+        p = os.path.join(self.spec_dir, folder, self.prefix + suffix)
+        return p if os.path.isfile(p) else None
+
     def repo_abs(self, repo):
         if repo is None:
             return None
@@ -211,6 +220,7 @@ class TasksFile:
             "repo": t.get("repo"),
             "repo_abs": self.repo_abs(t.get("repo")),
             "tier": t.get("tier"),
+            "effort": t.get("effort"),
             "gate": gate_obj,
             "status": t.get("status"),
             "attempts": attempts.split(">") if attempts else [],
@@ -220,6 +230,9 @@ class TasksFile:
             "term": t.get("term") or None,
             "started": started or None,
             "elapsed_seconds": int((now_utc() - st).total_seconds()) if st else None,
+            "spec": self.doc_path("specs", "-spec.md"),
+            "plan": self.doc_path("plans", "-plan.md"),
+            "tasks": self.path,
             "brief": self.brief_path(t),
             "handoff": handoff,
             "handoff_exists": os.path.isfile(handoff),
@@ -308,9 +321,13 @@ def cmd_get(tf, tid):
 
 
 def check_tiers(value):
-    for tier in value.split(">"):
+    """Each attempt is a tier, or tier:effort when the effort used is recorded (opus:low)."""
+    for attempt in value.split(">"):
+        tier, _, effort = attempt.partition(":")
         if tier not in TIERS:
             raise Usage("bad tier %r in attempts (one of %s)" % (tier, ", ".join(TIERS)))
+        if ":" in attempt and effort not in EFFORTS:
+            raise Usage("bad effort %r in attempts (one of %s)" % (effort, ", ".join(EFFORTS)))
 
 
 def cmd_set(tf, tid, pairs):
@@ -368,6 +385,7 @@ def cmd_set(tf, tid, pairs):
 
 def lint(tf):
     errors = list(tf.errors)
+    warnings = []
     for t in tf.lines:
         if t.id is None:
             continue
@@ -391,6 +409,14 @@ def lint(tf):
         tier = t.get("tier")
         if tier is not None and tier not in TIERS:
             err("bad tier %r" % tier)
+        effort = t.get("effort")
+        if effort is not None:
+            if effort not in EFFORTS:
+                err("bad effort %r (one of %s)" % (effort, ", ".join(EFFORTS)))
+            elif tier == "haiku":
+                err("haiku has no effort setting")
+        elif tier in TIERS and tier != "haiku":
+            warnings.append("%s: no effort segment; the task will run with no --effort flag" % name)
         status = t.get("status")
         if status is not None and status not in STATUSES:
             err("bad status %r" % status)
@@ -459,7 +485,7 @@ def lint(tf):
         if t.id not in state:
             visit(t.id, [t.id])
 
-    emit({"ok": not errors, "errors": errors})
+    emit({"ok": not errors, "errors": errors, "warnings": warnings})
     return 2 if errors else 0
 
 

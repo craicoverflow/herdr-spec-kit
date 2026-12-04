@@ -42,12 +42,12 @@ Write the spec, the result file and any other file with your Write tool, never a
 3. **Review the spec**, at most two rounds per revision. Each round uses a fresh reviewer. It
    returns blockers and suggestions and never edits the spec. A failed round counts toward the cap.
    **Round two runs only if round one had blockers.** A round-one `approve` ends the review.
-   - **Outside Herdr** (no `$HC_TERMINAL_ID`): run `review` in a fresh subagent on the strongest
-     model at `high` effort. Ignore the config.
+   - **Outside Herdr** (no `$HC_TERMINAL_ID`): run `review` in a fresh subagent on `opus`, with
+     no `--effort`. Ignore the config.
    - **In Herdr**, each round:
      1. **Pick the reviewer command.** Read `argv` from the `[review]` table of
         `~/.config/herdr-spec-kit/config.toml`. No file or no table: use
-        `["claude", "--model", "opus", "--effort", "high"]`.
+        `["agent", "--model", "gpt-5.6-sol-medium"]`.
      2. **Find your own pane:** the pane whose terminal is `$HC_TERMINAL_ID` in `herdr-app ls`.
      3. **Start the reviewer as a split pane** beside yours, in your own tab. The prompt is the last
         argv item and names the review instructions by their absolute path:

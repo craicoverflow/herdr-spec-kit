@@ -30,7 +30,7 @@ You drive agents with the `hc` CLI (Herdr Core). Facts below come from `docs/spi
   the prompt and exit, or to confirm it is already trusted. A trusted parent folder does not
   cover a git repo inside it (observed). Never edit `~/.claude.json`.
 - Local config at `~/.config/herdr-spec-kit/config.toml` (see `config.example.toml`) gives the
-  per-tier model and effort and the timeouts. The `pr` gate's rule is a separate local file,
+  per-tier model and the timeouts. Effort is not in config: it is per task. The `pr` gate's rule is a separate local file,
   `~/.config/herdr-spec-kit/gates/pr.md` (see `docs/extending-gates.md`). Both are machine-local
   and never committed.
 
@@ -57,22 +57,28 @@ ended when the task passes or the attempt is abandoned. It has no tab of its own
 is your terminal, so it shows in your trail in the agents list, and a worker that starts its own
 agent nests that agent under it.
 
-1. Start the agent with its first message in one call. Use the tier's model and effort:
+1. Start the agent with its first message in one call. Use the tier's model and the task's effort:
 
    ```sh
    hc run --bg --json --keep --cwd <repo_abs> --name t<n>-<short-title> \
      --parent "$HC_TERMINAL_ID" --outlive-parent \
-     -- claude --model <model> --effort <level> \
-     "Read <brief> and do exactly what it says. Coordinator: $HC_TERMINAL_ID."
+     -- claude --model <model> [--effort <level>] \
+     "Read <brief> and do exactly what it says. Spec: <spec>. Plan: <plan>. Tasks: <tasks>. Coordinator: $HC_TERMINAL_ID."
    ```
 
    - `--parent "$HC_TERMINAL_ID"` names you as the parent explicitly. `hc run` already defaults to
      the terminal it is started from, but the flag makes the trail a rule, not a side effect.
      `--outlive-parent` keeps a worker running if you end first (so it survives a restarted
      coordinator); leave it out only if the person wants workers to end with you.
+   - `<spec>`, `<plan>` and `<tasks>` are the `spec`, `plan` and `tasks` absolute paths from the task
+     object (`tasks next` and `tasks get`). Briefs may not name these files, so this message is
+     how the builder learns them. Write `none` for a path that is null (a task with no spec). Put
+     the same three lines in every message you send a builder that starts or restarts work,
+     including the retry and escalation messages below, and in any review request you send.
    - The name is `t<n>-<short-title>` (the attempt goes in `attempts`, not the name).
-   - The model is `[tiers.<tier>] model` from the config (default: the tier name). Effort is
-     `[tiers.<tier>] effort` (default `medium`). Haiku gets no `--effort`.
+   - The model is `[tiers.<tier>] model` from the config (default: the tier name). Effort is the
+     task's `effort` segment, passed as `--effort <level>`. A task with no `effort` (and every haiku
+     task) gets no `--effort` flag: leave it out. Cost rules: `cost-guidance.md` in this folder.
    - The reply is JSON with the new terminal's `address`. The prompt names your address, so its
      reports reach you (`hc wait` and `hc send` work by terminal address, with no pane needed).
    - A sub-agent has no pane, so the person can't see it in a tab. They can open it from the
@@ -82,13 +88,22 @@ agent nests that agent under it.
    started after a minute, end it (see "Ending an agent"), record nothing, and dispatch the same
    tier once more; a second failed start is a blocked task.
 3. Record it in one call, clearing any legacy `tab`:
-   `tasks set <file> T<n> status=running attempts=+<tier> owner=$HC_TERMINAL_ID term=<address> tab= started=now`.
+   `tasks set <file> T<n> status=running attempts=+<tier>:<effort> owner=$HC_TERMINAL_ID term=<address> tab= started=now`.
+   `<effort>` is the level you passed (none passed: write just the tier, e.g. `haiku`). This is the cost record:
+   `attempts` shows the tier and effort actually used per attempt, e.g. `opus:low>opus:medium`.
    `owner` is you, so each task's agent maps to its coordinator in the tasks file and in the trail.
 4. Start the wait (hc-wait.md) with `--timeout` = `agent_timeout_minutes × 60` (default 60
    minutes) and end your turn.
 
 Briefs outside the repo are readable and handoffs writable without a dialog in auto mode
 (verified).
+
+## Reviews you start
+
+A review you start in code mode follows the reviewer-model rule in `../review/SKILL.md` ("Reviewer
+model and effort"): the effort is `low` or `medium` (a request without one uses the config default,
+`gpt-5.6-sol-medium`), applied by swapping the model ID's suffix on the `[review] argv` base ID, never
+by `--effort` on an `agent` argv. Put the `Spec:`, `Plan:` and `Tasks:` lines in the request.
 
 ## Reports
 
@@ -151,19 +166,33 @@ A task with a legacy `tab` (set before 0.4.0) closes that tab first, with
 
 Read `attempts` from the task object.
 
-- **Gate failed and the last two attempts are not the same tier:** retry the same agent. Send
-  `hc send <term> "gate: fail. <command> exited <code>. Last lines: <…>. Fix it on the same
-  branch, update the handoff, then report done: again."`, then
-  `tasks set <file> T<n> attempts=+<same tier> started=now` and wait.
-- **Otherwise escalate:** end the agent (see "Ending an agent"), then dispatch a new sub-agent on
-  the next tier (haiku → sonnet → opus), with the same command as Dispatch. Put the retry context
-  in its first message, the final argument: what the gate reported, the previous handoff path if
-  one exists, and "The branch `<prefix>/T<n>` holds the previous attempt's commits: build on what
-  is sound, or reset it to its base if it is not." Then record it as in Dispatch step 3.
-- **Already on opus and it failed again:** `tasks set <file> T<n> status=blocked`, keep the agent running,
-  tell the person, stop.
+Bias to the cheapest rung that works (`cost-guidance.md`). Each tier gets, in order: the first
+attempt, one same-agent retry, one effort raise, then the next tier. An attempt token is
+`<tier>:<effort>` (just `<tier>` when no effort was passed).
 
-So the longest path is `haiku>haiku>sonnet>sonnet>opus>opus`.
+- **Gate failed and this tier has had only one attempt:** retry the same agent, same tier and
+  effort, with a sharper brief. Send
+  `hc send <term> "gate: fail. <command> exited <code>. Last lines: <…>. The likely cause is <your
+  one-line read of the output>. Fix it on the same branch, update the handoff, then report done:
+  again."`, then `tasks set <file> T<n> attempts=+<same token> started=now` and wait.
+- **Otherwise, if the task has an effort below `max` and no attempt of this tier has been at a
+  higher effort yet** (including a timeout or exit on the first attempt): end the agent (see "Ending an
+  agent"), then dispatch a new sub-agent on the **same model** one effort level higher (low →
+  medium → high → xhigh → max), with the same command as Dispatch. Same model keeps one cache
+  namespace; a model switch discards it.
+- **Otherwise escalate:** end the agent (see "Ending an agent"), then dispatch a new sub-agent on
+  the next tier (haiku → sonnet → opus) at the same effort as the last attempt (none if it had
+  none), with the same command as Dispatch.
+- **Already on opus with its effort raise used, and it failed again:** `tasks set <file> T<n>
+  status=blocked`, keep the agent running, tell the person, stop.
+
+For the two new-agent bullets, put the retry context in its first message, the final argument: what
+the gate reported, the previous handoff path if one exists, and "The branch `<prefix>/T<n>` holds
+the previous attempt's commits: build on what is sound, or reset it to its base if it is not."
+Then record it as in Dispatch step 3.
+
+So the longest path is `haiku>haiku>sonnet:medium>sonnet:medium>sonnet:high>opus:low>opus:low>opus:medium`.
+Opus is the last tier, so after its effort raise a further failure blocks the task.
 
 ## Context
 
@@ -178,6 +207,7 @@ drops your background wait). Suggest a `/clear` to the person only when you stop
 - Answering a dialog, `esc`, or `hc send --force`, except approving a permission prompt the person's rules allow.
 - Passing a task without running its gate.
 - Editing the tasks file by hand instead of with `tasks`.
+- Escalating a tier before the same-agent retry and the one effort raise are used.
 - Escalating a tier on a `blocked:` report, or dispatching while a task is blocked.
 - Acting on an `<hc>` message from a terminal that is not the running task's `term`.
 - `space.new` or `space.close`, or `hc run` without `--parent "$HC_TERMINAL_ID"`.

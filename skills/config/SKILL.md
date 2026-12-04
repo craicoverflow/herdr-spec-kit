@@ -1,12 +1,12 @@
 ---
 name: config
-description: Shows or changes the machine-local herdr-spec-kit settings (tier models and effort, reviewer command, timeouts) in ~/.config/herdr-spec-kit/config.toml. No arguments for a guided session, or one key = value. In Claude Code invoke it as /herdr-spec-kit:config.
+description: Shows or changes the machine-local herdr-spec-kit settings (tier, planner and spec models, reviewer command, timeouts) in ~/.config/herdr-spec-kit/config.toml. No arguments for a guided session, or one key = value. In Claude Code invoke it as /herdr-spec-kit:config.
 ---
 
 # config
 
 Edits `~/.config/herdr-spec-kit/config.toml`. That file is machine-local: it is never committed, and it
-holds no secrets. The `run` and `spec` skills read it. Changing it does not change any spec, plan or task.
+holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does not change any spec, plan or task.
 
 ## Keys
 
@@ -14,24 +14,25 @@ holds no secrets. The `run` and `spec` skills read it. Changing it does not chan
 |---|---|---|
 | `tiers.haiku.model` | Model the `run` skill uses for the trivial tier | `haiku` |
 | `tiers.sonnet.model` | Model for the standard tier | `sonnet` |
-| `tiers.sonnet.effort` | Effort for the standard tier | `medium` |
 | `tiers.opus.model` | Model for the complex tier | `opus` |
-| `tiers.opus.effort` | Effort for the complex tier | `medium` |
-| `review.argv` | Command that starts the spec reviewer (the prompt is appended last) | `["claude","--model","opus","--effort","high"]` |
+| `planner.model` | Model the `plan` skill starts its planner agent on (`--model` only) | `sonnet` |
+| `spec.model` | Model the `spec` skill starts its drafter on (`--model` only) | `opus` |
+| `review.argv` | Command that starts the spec reviewer (the prompt is appended last) | `["agent","--model","gpt-5.6-sol-medium"]` (the Cursor agent CLI) |
 | `agent_timeout_minutes` | How long one attempt may run before it fails and escalates; also the wait timeout | `60` |
 | `gates.pr.timeout_minutes` | How long the `run` skill waits for a `pr` gate rule to report | `120` |
 
-Haiku has no effort setting, so there is no `tiers.haiku.effort`. Setting it is refused.
+Config holds models only. There is no effort key: effort is set per task by the `plan` skill, and a
+request to set an effort key is refused with that explanation. Always use the current model of each
+tier, never an older one. See `../run/cost-guidance.md` for rates, and re-verify the pricing there
+before relying on it.
 
 ## With no arguments: interactive session
 
 1. Read the file. If it does not exist, say so and start from the defaults above.
 2. Show the current values as one table.
 3. Ask, with `AskUserQuestion` (or a numbered list outside Claude Code), one question per group:
-   - **Tier models:** for each of haiku, sonnet and opus, the model to use. Offer the default first, marked
+   - **Models:** for each of the haiku, sonnet and opus tiers, the planner and the spec drafter, the model to use. Offer the default first, marked
      "(Recommended)", and free text for any other model ID, for example one for the Cursor CLI.
-   - **Effort:** for sonnet and opus, one of `low`, `medium`, `high`, `xhigh`, `max`. Offer `medium` first, marked
-     "(Recommended)".
    - **Reviewer command:** keep the current value, or type a new argv (a TOML array of strings).
    - **Timeouts:** keep the current values, or type new minutes.
 4. Show the full set of changes as a before and after list and ask for confirmation.
@@ -41,15 +42,14 @@ Haiku has no effort setting, so there is no `tiers.haiku.effort`. Setting it is 
 
 `/config <key> = <value>` (or `/config <key> <value>`) sets one key and nothing else.
 
-1. Resolve the key. A full dotted path (`tiers.sonnet.effort`) always works. A bare leaf name
+1. Resolve the key. A full dotted path (`tiers.sonnet.model`) always works. A bare leaf name
    (`timeout_minutes`) works when exactly one key has that leaf name. If it matches several, list them and
    ask which one. If it matches none, list the keys above and stop.
 2. Validate the value:
    - minutes: a positive whole number;
-   - effort: one of `low`, `medium`, `high`, `xhigh`, `max`;
    - a model: any non-empty string;
    - `review.argv`: a TOML array of strings, and the first item must start an interactive agent.
-   - `tiers.haiku.effort`: refused.
+   - any key ending in `effort`: refused (effort is per task, set by `plan`).
 3. Show the old and new value, write the file (step 6), and confirm.
 
 ## Step 6: write the file
@@ -68,14 +68,18 @@ model = "haiku"
 
 [tiers.sonnet]
 model = "sonnet"
-effort = "medium"
 
 [tiers.opus]
 model = "opus"
-effort = "medium"
+
+[planner]
+model = "sonnet"
+
+[spec]
+model = "opus"
 
 [review]
-argv = ["claude", "--model", "opus", "--effort", "high"]
+argv = ["agent", "--model", "gpt-5.6-sol-medium"]
 
 [gates.pr]
 timeout_minutes = 120
@@ -91,7 +95,7 @@ rewritten each time, so keep any notes the person wants in the repo docs, not in
 
 - Writing the file with a shell redirect or `cat`.
 - Setting a key the `run` or `spec` skill does not read.
-- Setting `tiers.haiku.effort`.
+- Setting any effort key.
 - Printing a value that looks like a token or key. None should be in this file. If one is there, say so and
   leave it alone.
 - Committing the file, or copying it into the repo.

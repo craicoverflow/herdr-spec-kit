@@ -6,27 +6,33 @@
 # Default when unset: 60
 agent_timeout_minutes = 60
 
-# Model and effort for each tier that the run skill dispatches.
-# The model is passed to `claude --model`; the effort to `claude --effort`.
-# haiku has no effort setting, so the run skill never passes --effort for it.
+# Model for each tier that the run skill dispatches, passed to `claude --model`.
+# Config holds models only. Effort is set per task by the plan skill (the `effort` segment of
+# each tasks line) and passed as `claude --effort`; a task with no effort gets no --effort flag.
+# See skills/run/cost-guidance.md.
 [tiers.haiku]
 model = "haiku"
 
 [tiers.sonnet]
 model = "sonnet"
-effort = "medium"
 
 [tiers.opus]
 model = "opus"
-effort = "medium"
+
+# Model for the planner agent that the plan skill starts. Passed as `--model` only.
+[planner]
+model = "sonnet"
+
+# Model for the spec drafter that the spec skill starts. Passed as `--model` only.
+[spec]
+model = "opus"
 
 # The command that starts the spec reviewer in Herdr. The review prompt is appended as the last
 # argument. The argv must start an interactive agent that can run shell commands, because the
 # reviewer calls `hc send` to report back.
-# Default when unset: ["claude", "--model", "opus", "--effort", "high"]
+# Default when unset: ["agent", "--model", "gpt-5.6-sol-medium"]
 [review]
-argv = ["claude", "--model", "opus", "--effort", "high"]
-# argv = ["agent", "--model", "<model id>"]   # e.g. the Cursor CLI on a work machine
+argv = ["agent", "--model", "gpt-5.6-sol-medium"]
 
 # How long the run skill waits for a `pr` gate rule to report. The rule itself lives in
 # ~/.config/herdr-spec-kit/gates/pr.md (see docs/extending-gates.md).
