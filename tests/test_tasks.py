@@ -598,6 +598,17 @@ class WorkerTests(unittest.TestCase):
         _, out = self.run_cli("get", f.path, "T2")
         self.assertEqual(out["worker_tier"], "opus")
 
+    def test_worker_effort_is_the_group_max(self):
+        f = self.grouped()
+        self.run_cli("set", f.path, "T1", "attempts=+sonnet:high")
+        _, out = self.run_cli("get", f.path, "T2")
+        self.assertEqual(out["worker_effort"], "high")
+
+    def test_haiku_attempt_with_effort_is_rejected(self):
+        f = self.grouped()
+        code, _ = self.run_cli("set", f.path, "T1", "attempts=+haiku:low")
+        self.assertNotEqual(code, 0)
+
     def test_next_task_follows_the_escalated_agent(self):
         f = self.grouped()
         self.run_cli("set", f.path, "T1", "term=t7", "owner=t1")

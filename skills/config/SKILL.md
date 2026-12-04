@@ -17,7 +17,7 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `tiers.opus.model` | Model for the complex tier | `opus` |
 | `planner.model` | Model the `plan` skill starts its planner agent on (`--model` only) | `sonnet` |
 | `spec.model` | Model the `spec` skill starts its drafter on (`--model` only) | `opus` |
-| `review.argv` | Command that starts the spec reviewer (the prompt is appended last) | `["agent","--model","gpt-5.6-sol-medium"]` (the Cursor agent CLI) |
+| `review.argv` | Command that starts the spec reviewer (the prompt is appended last) | `["claude","--model","opus"]` (or `["agent","--model","gpt-5.6-sol-medium"]` for the Cursor agent CLI) |
 | `agent_timeout_minutes` | How long one attempt may run before it fails and escalates; also the wait timeout | `60` |
 | `gates.pr.timeout_minutes` | How long the `run` skill waits for a `pr` gate rule to report | `120` |
 
@@ -79,7 +79,7 @@ model = "sonnet"
 model = "opus"
 
 [review]
-argv = ["agent", "--model", "gpt-5.6-sol-medium"]
+argv = ["claude", "--model", "opus"]
 
 [gates.pr]
 timeout_minutes = 120

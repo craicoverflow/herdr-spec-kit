@@ -71,7 +71,7 @@ The config skill can change one key directly: `/herdr-spec-kit:config timeout_mi
 The `[review]` table sets `argv`, the command that starts the spec reviewer in Herdr. The review
 prompt is appended as the last argument. The command must start an interactive agent that can run
 shell commands, so it can call `hc send`. The default is
-`["agent", "--model", "gpt-5.6-sol-medium"]` (the Cursor agent CLI). Outside Herdr this setting is ignored.
+`["claude", "--model", "opus"]`; set `["agent", "--model", "gpt-5.6-sol-medium"]` to use the Cursor agent CLI. Outside Herdr this setting is ignored.
 
 ## License
 

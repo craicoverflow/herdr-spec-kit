@@ -48,10 +48,10 @@ Effort for a review is only `low` or `medium`, carried in the request's `effort:
 (the builder, or the run skill for a review it starts) applies it when it starts you; nothing in
 config holds it.
 
-- **`agent` argv (the Cursor CLI, the default):** strip a trailing `-none`, `-low` or `-medium` from
+- **`agent` argv (the Cursor CLI):** strip a trailing `-none`, `-low` or `-medium` from
   the configured model ID to get the base (`gpt-5.6-sol`), then append `-<level>`:
   `gpt-5.6-sol-low` or `gpt-5.6-sol-medium`. Swap the suffix only; never add `--effort`.
-- **A request with no `effort:` line** uses the config default as it is (`gpt-5.6-sol-medium`).
+- **A request with no `effort:` line** uses the configured argv as it is.
 - **`claude` argv:** add `--effort <level>`, as for any claude agent.
 - Any other level (`high`, `none`, anything else) is invalid for a review: the caller must not send it,
   and if you see one, report it as a blocker and review at the configured default.

@@ -30,9 +30,10 @@ model = "opus"
 # The command that starts the spec reviewer in Herdr. The review prompt is appended as the last
 # argument. The argv must start an interactive agent that can run shell commands, because the
 # reviewer calls `hc send` to report back.
-# Default when unset: ["agent", "--model", "gpt-5.6-sol-medium"]
+# Default when unset: ["claude", "--model", "opus"]
 [review]
-argv = ["agent", "--model", "gpt-5.6-sol-medium"]
+argv = ["claude", "--model", "opus"]
+# argv = ["agent", "--model", "gpt-5.6-sol-medium"]   # the Cursor agent CLI, if installed
 
 # How long the run skill waits for a `pr` gate rule to report. The rule itself lives in
 # ~/.config/herdr-spec-kit/gates/pr.md (see docs/extending-gates.md).

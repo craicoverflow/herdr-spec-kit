@@ -47,7 +47,7 @@ Write the spec, the result file and any other file with your Write tool, never a
    - **In Herdr**, each round:
      1. **Pick the reviewer command.** Read `argv` from the `[review]` table of
         `~/.config/herdr-spec-kit/config.toml`. No file or no table: use
-        `["agent", "--model", "gpt-5.6-sol-medium"]`.
+        `["claude", "--model", "opus"]`.
      2. **Find your own pane:** the pane whose terminal is `$HC_TERMINAL_ID` in `herdr-app ls`.
      3. **Start the reviewer as a split pane** beside yours, in your own tab. The prompt is the last
         argv item and names the review instructions by their absolute path:

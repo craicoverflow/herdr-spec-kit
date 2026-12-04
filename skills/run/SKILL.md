@@ -97,7 +97,7 @@ ended when the task passes or the attempt is abandoned. It has no tab of its own
 is your terminal, so it shows in your trail in the agents list, and a worker that starts its own
 agent nests that agent under it.
 
-1. Start the agent with its first message in one call. Use the model of `worker_tier` and the task's effort:
+1. Start the agent with its first message in one call. Use the model of `worker_tier` and the effort `worker_effort`:
 
    ```sh
    hc run --bg --json --keep --cwd <repo_abs> --name t<n>-<short-title> \
@@ -119,9 +119,10 @@ agent nests that agent under it.
      the same three lines in every message you send a builder that starts or restarts work,
      including the retry and escalation messages below, and in any review request you send.
    - The name is `t<n>-<short-title>` (the attempt goes in `attempts`, not the name).
-   - The model is `[tiers.<tier>] model` from the config (default: the tier name). Effort is the
-     task's `effort` segment, passed as `--effort <level>`. A task with no `effort` (and every haiku
-     task) gets no `--effort` flag: leave it out. Cost rules: `cost-guidance.md` in this folder.
+   - The model is `[tiers.<tier>] model` from the config (default: the tier name). Effort is
+     `worker_effort` (the highest effort in the task's group, so a lone task's own `effort`),
+     passed as `--effort <level>`. On haiku, or when `worker_effort` is null, pass no `--effort`
+     flag. When escalating, use the effort the ladder below names instead. Cost rules: `cost-guidance.md` in this folder.
    - The reply is JSON with the new terminal's `address`. The prompt names your address, so its
      reports reach you (`hc wait` and `hc send` work by terminal address, with no pane needed).
    - A sub-agent has no pane, so the person can't see it in a tab. They can open it from the
@@ -145,9 +146,9 @@ Briefs outside the repo are readable and handoffs writable without a dialog in a
 ## Reviews you start
 
 A review you start in code mode follows the reviewer-model rule in `../review/SKILL.md` ("Reviewer
-model and effort"): the effort is `low` or `medium` (a request without one uses the config default,
-`gpt-5.6-sol-medium`), applied by swapping the model ID's suffix on the `[review] argv` base ID, never
-by `--effort` on an `agent` argv. Put the `Spec:`, `Plan:` and `Tasks:` lines in the request.
+model and effort"): the effort is `low` or `medium` (a request without one uses the configured argv as it
+is). On an `agent` argv it is applied by swapping the model ID's suffix, never by `--effort`; on a
+`claude` argv, by `--effort <level>`. Put the `Spec:`, `Plan:` and `Tasks:` lines in the request.
 
 ## Reports
 
@@ -226,15 +227,16 @@ attempt, one same-agent retry, one effort raise, then the next tier. An attempt 
 
 - **Gate failed and this tier has had only one attempt:** retry the same agent, same tier and
   effort, with a sharper brief. Send
-  `hc send <term> "gate: fail. <command> exited <code>. Output: <log>. The likely cause is <your
-  one-line read of the output>. Fix it on the same branch, update the handoff, then report done:
-  again."`, then `tasks set <file> T<n> attempts=+<same token> started=now` and wait.
+  `hc send <term> "gate: fail. <command> exited <code>. Output: <log>. Read the whole log and
+  find the actual cause before you change anything. Fix it on the same branch, update the handoff,
+  then report done: again."` (You pass the log path; you never read it yourself.), then `tasks set <file> T<n> attempts=+<same token> started=now` and wait.
 - **Otherwise, if the task has an effort below `max` and no attempt of this tier has been at a
   higher effort yet** (including a timeout or exit on the first attempt): start a new agent (below)
   on the **same model** one effort level higher (low → medium → high → xhigh → max). Same model
   keeps one cache namespace; a model switch discards it.
 - **Otherwise escalate:** start a new agent (below) on the tier **above the last one in `attempts`**
-  (haiku → sonnet → opus) at the same effort as the last attempt (none if it had none).
+  (haiku → sonnet → opus) at the same effort as the last attempt. Leaving haiku (which has no
+  effort), use the task's `worker_effort`, or `low` if that is null.
 - **Already on opus with its effort raise used, and it failed again:** `tasks set <file> T<n>
   status=blocked`, keep the agent running, tell the person, stop.
 
@@ -253,7 +255,7 @@ If `reset` exits 4: it undid what it could. Run
 `tasks set <file> T<n> status=blocked term= owner= started=` (that agent is gone), tell the person
 git's message, any `<branch>-failed-<k>` branch, and the tier you were about to start. Stop.
 
-So the longest path is `haiku>haiku>sonnet:medium>sonnet:medium>sonnet:high>opus:low>opus:low>opus:medium`.
+So the longest path, for a task with no effort set, is `haiku>haiku>sonnet:low>sonnet:low>sonnet:medium>opus:medium>opus:medium>opus:high`.
 Opus is the last tier, so after its effort raise a further failure blocks the task.
 
 ## Context

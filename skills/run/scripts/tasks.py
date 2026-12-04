@@ -221,6 +221,14 @@ class TasksFile:
         ranked = [TIERS.index(v) for v in seen if v in TIERS]
         return TIERS[max(ranked)] if ranked else None
 
+    def worker_effort(self, group):
+        """The highest effort any member plans or has been raised to: one agent runs them all."""
+        seen = [x.get("effort") for x in group]
+        for x in group:
+            seen.extend(a.partition(":")[2] for a in (x.get("attempts") or "").split(">"))
+        ranked = [EFFORTS.index(v) for v in seen if v in EFFORTS]
+        return EFFORTS[max(ranked)] if ranked else None
+
     def obj(self, t):
         gate = t.get("gate")
         if gate is None:
@@ -256,6 +264,7 @@ class TasksFile:
             "group": [x.id for x in group],
             "last_in_group": group[-1].id == t.id,
             "worker_tier": self.worker_tier(group),
+            "worker_effort": self.worker_effort(group),
             "worker_term": earlier[-1].get("term") if earlier else None,
             "worker_owner": earlier[-1].get("owner") if earlier else None,
             "head": t.get("head") or None,
@@ -373,6 +382,8 @@ def check_tiers(value):
             raise Usage("bad tier %r in attempts (one of %s)" % (tier, ", ".join(TIERS)))
         if ":" in attempt and effort not in EFFORTS:
             raise Usage("bad effort %r in attempts (one of %s)" % (effort, ", ".join(EFFORTS)))
+        if tier == "haiku" and effort:
+            raise Usage("haiku has no effort setting (attempt %r)" % attempt)
 
 
 def cmd_set(tf, tid, pairs):

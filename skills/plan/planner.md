@@ -47,8 +47,8 @@ writes an empty file.
    the cap. The prompt names the round number: round 1 includes the sizing check (is each task's
    tier and effort right for the task), later rounds skip it.
    Start the reviewer as a split pane beside your own, as `spec/drafter.md` step 3 does (reviewer
-   command from `[review]` in `~/.config/herdr-spec-kit/config.toml`, or `["agent", "--model",
-   "gpt-5.6-sol-medium"]` when there is no config; wait and close rules in
+   command from `[review]` in `~/.config/herdr-spec-kit/config.toml`, or `["claude", "--model",
+   "opus"]` when there is no config; wait and close rules in
    `../run/hc-wait.md`). Find your own pane with `herdr-app ls`. The prompt is:
 
    ```text
