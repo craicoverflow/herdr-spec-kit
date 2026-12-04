@@ -26,6 +26,8 @@ writes an empty file.
    task (one brief, one tasks line) for the whole spec, with no separate verification task, and
    give it the tier and gate of its hardest criterion. Do this only if that task is still size M or
    smaller with no "and" in its title; otherwise slice as above. A `pr` gate does not force a split.
+   After writing the tasks file, `tasks.py repos` (step 7) lists each repo's `ask_rules`: keep briefs away from commands matching a repo's `ask_rules`.
+   **Workers:** group tasks that ship as one PR, by `SKILL.md`'s "Workers" rules.
 4. **Write the plan** to `plans/<prefix>-plan.md` from the plan template, with a Coverage table.
    Every spec acceptance criterion maps to at least one task. If the spec has an end-to-end
    criterion that no single slice proves, add a last verification task whose gate is the spec's
@@ -61,7 +63,7 @@ writes an empty file.
    reason holds, or keep it and say why in the tier reason. If blockers remain after round two,
    list them as open questions in the result file. You are the only agent that starts a reviewer.
 9. **Write `plans/.drafts/<prefix>-result.md`**, at most 20 lines: the plan, tasks and brief paths;
-   the task count and the tier and gate per task (one line each); the lint result; the untrusted
+   the task count, the worker groups, and the tier and gate per task (one line each); the lint result; the untrusted
    repos; the review rounds, blockers fixed and left, and sizing suggestions; the open questions.
    Then report once with `hc send <coordinator> "done: <result path>"`, or `"blocked: <why>"` if you
    could not write the plan. Then stop.

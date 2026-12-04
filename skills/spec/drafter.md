@@ -71,7 +71,8 @@ Write the spec, the result file and any other file with your Write tool, never a
    Fix every blocker. If blockers remain after round two, stop reviewing: they go in the result
    as open questions. Never create a space or a tab for the reviewer.
 4. **Write `specs/.drafts/<name>-result.md`**, at most 15 lines: the spec path, the blockers fixed,
-   the blockers left, the suggestions left, and open questions for the user. Then report once with
+   the blockers left, the suggestions left, the assumptions you made (stack, platform, code you
+   rely on) that your brief did not state, and open questions for the user. Then report once with
    `hc send <coordinator> "done: <result path>"`, or `"blocked: <why>"` if you could not write the
    spec. Then stop. On later feedback from the coordinator, revise the spec, review again (two more
    rounds at most), rewrite the result and send `done:` again. Without a coordinator address, just
