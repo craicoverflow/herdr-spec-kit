@@ -253,27 +253,6 @@ If `reset` exits 4: it undid what it could. Run
 `tasks set <file> T<n> status=blocked term= owner= started=` (that agent is gone), tell the person
 git's message, any `<branch>-failed-<k>` branch, and the tier you were about to start. Stop.
 
-- **Gate failed and this tier has had only one attempt:** retry the same agent, same tier and
-  effort, with a sharper brief. Send
-  `hc send <term> "gate: fail. <command> exited <code>. Last lines: <…>. The likely cause is <your
-  one-line read of the output>. Fix it on the same branch, update the handoff, then report done:
-  again."`, then `tasks set <file> T<n> attempts=+<same token> started=now` and wait.
-- **Otherwise, if the task has an effort below `max` and no attempt of this tier has been at a
-  higher effort yet** (including a timeout or exit on the first attempt): end the agent (see "Ending an
-  agent"), then dispatch a new sub-agent on the **same model** one effort level higher (low →
-  medium → high → xhigh → max), with the same command as Dispatch. Same model keeps one cache
-  namespace; a model switch discards it.
-- **Otherwise escalate:** end the agent (see "Ending an agent"), then dispatch a new sub-agent on
-  the next tier (haiku → sonnet → opus) at the same effort as the last attempt (none if it had
-  none), with the same command as Dispatch.
-- **Already on opus with its effort raise used, and it failed again:** `tasks set <file> T<n>
-  status=blocked`, keep the agent running, tell the person, stop.
-
-For the two new-agent bullets, put the retry context in its first message, the final argument: what
-the gate reported, the previous handoff path if one exists, and "The branch `<prefix>/T<n>` holds
-the previous attempt's commits: build on what is sound, or reset it to its base if it is not."
-Then record it as in Dispatch step 3.
-
 So the longest path is `haiku>haiku>sonnet:medium>sonnet:medium>sonnet:high>opus:low>opus:low>opus:medium`.
 Opus is the last tier, so after its effort raise a further failure blocks the task.
 
