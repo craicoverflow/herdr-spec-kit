@@ -190,8 +190,12 @@ The planner agent does the planning, following `planner.md`. The coordinator doe
 These are the steps the planner follows. They are kept here so the tier, gate and template rules
 stay with the rest of this skill.
 
-1. **Read, read-only.** Read the spec in full and the AGENTS.md or CLAUDE.md of each repo it
-   touches. Write no code. If an open question blocks the slicing, ask the user.
+1. **Read, then ground the plan in the code, read-only.** Read the spec in full and the AGENTS.md
+   or CLAUDE.md of each repo it touches. Then read the code each acceptance criterion touches and
+   the closest existing example of the pattern, find how the repo builds and runs its tests (and
+   that a failing test exits non-zero), and, when a gate depends on a build or a test suite, run it
+   once on the base branch in a folder outside the repo as the baseline. Change nothing in a code
+   repo. Write no code. If an open question blocks the slicing, ask the user.
 2. **Map dependencies.** Foundations first: schema before API, contract before consumers.
 3. **Slice vertically.** One complete working path per task, not one layer. Each slice leaves the
    system working. Riskiest first. Size XS (1 file) to XL (8+); break up anything L or bigger, with
@@ -207,7 +211,9 @@ stay with the rest of this skill.
 5. **Write one brief per task** to `plans/<prefix>-briefs/T<n>.md` from the brief template.
 6. **Write the tasks file** from the tasks template, one line per task.
 7. **Lint.** Run `python3 <skill dir>/../run/scripts/tasks.py lint plans/<prefix>-tasks.md` and fix
-   every error. (`<skill dir>` is the folder that holds this SKILL.md.)
+   every error. (`<skill dir>` is the folder that holds this SKILL.md.) Then check each `cmd:`
+   gate against the repo: every tool, flag, path and test name exists or is created by the task,
+   and the gate would fail if the task were not done.
 8. **Review the plan**, at most two rounds. Each round uses a fresh reviewer that returns findings
    and never edits. **Round two runs only if round one had blockers.** A failed round counts toward
    the cap. The prompt names the round number: round 1 includes the sizing check (is each task's
@@ -367,6 +373,7 @@ The runner reads and writes these lines only through `tasks.py`; `tasks.py lint`
 - `manual` without a reason.
 - A `grep` gate on a code task.
 - A brief that names the spec or plan file.
+- A path, pattern or gate command in a brief that the planner did not check in the repo.
 - Setting `status: approved` without an explicit yes.
 - The coordinator writing the plan body, or reading the planner's review or transcript.
 - Starting an agent other than the planner (which starts the plan reviewer). Planning never dispatches a task.
@@ -378,4 +385,6 @@ The runner reads and writes these lines only through `tasks.py`; `tasks.py lint`
 - [ ] `tasks.py lint` passes
 - [ ] The Coverage table has no empty row and every spec acceptance criterion is in it
 - [ ] Spec, plan, tasks and briefs share one prefix and link with `[[wikilinks]]`
+- [ ] Every brief's Scope paths and every `cmd:` gate were checked against the repo, and the plan
+      records the baseline or why there is none
 - [ ] The plan was reviewed (sizing check on round 1 only), nothing was committed to a code repo, and the planner's tab is closed after approval
