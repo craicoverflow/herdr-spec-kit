@@ -43,7 +43,8 @@ commit. Coordinators only coordinate, so you can run them from Haiku; on Haiku, 
 `accepted` once you sign it off.
 
 Tiers are `haiku`, `sonnet`, `opus`. Each tier's model is set in your local config (use the
-`config` skill), as are the planner's and the spec drafter's. Effort is not in config: the `plan` skill sets
+`config` skill), as are the planner's and the spec drafter's models and efforts (`[planner] effort`, default `high`;
+`[spec] effort`, default `medium`). Task effort is not in config: the `plan` skill sets
 an `effort` per task, and a task with none runs with no `--effort` flag. Planning favors low effort to save cost (see [skills/run/cost-guidance.md](skills/run/cost-guidance.md); its pricing
 is cached and must be re-verified). Gates are `cmd:<command>`, `pr` or `manual`. The `pr` gate's rule is not
 shipped: you write it in `~/.config/herdr-spec-kit/gates/pr.md`, which is your own definition of done
@@ -62,7 +63,7 @@ retry, the `pr` gate including a long-running rule, `/clear` recovery, and a spe
 ## Config
 
 Run the `config` skill, or copy `config.example.toml` to `~/.config/herdr-spec-kit/config.toml`. It
-holds machine-specific settings: each tier's model (plus the planner and spec drafter models), the reviewer commands, and the timeouts.
+holds machine-specific settings: each tier's model (plus the planner and spec drafter models and efforts), the reviewer commands, and the timeouts.
 The `pr` gate rule is a separate local file, `~/.config/herdr-spec-kit/gates/pr.md`, described in
 [docs/extending-gates.md](docs/extending-gates.md). Never commit your copies.
 

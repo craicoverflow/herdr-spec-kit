@@ -15,14 +15,16 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `tiers.haiku.model` | Model the `run` skill uses for the trivial tier | `haiku` |
 | `tiers.sonnet.model` | Model for the standard tier | `sonnet` |
 | `tiers.opus.model` | Model for the complex tier | `opus` |
-| `planner.model` | Model the `plan` skill starts its planner agent on (`--model` only) | `sonnet` |
-| `spec.model` | Model the `spec` skill starts its drafter on (`--model` only) | `opus` |
+| `planner.model` | Model the `plan` skill starts its planner agent on (`--model`) | `sonnet` |
+| `planner.effort` | Effort the planner starts with (`--effort`; `[planner] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `high` |
+| `spec.model` | Model the `spec` skill starts its drafter on (`--model`) | `opus` |
+| `spec.effort` | Effort the drafter starts with (`--effort`; `[spec] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `medium` |
 | `review.argv` | Command that starts the reviewer (the prompt is appended last) | `["claude","--model","sonnet","--effort","medium"]`, Sonnet 5.5 at medium; use Opus for a hard or high-stakes spec (or `["agent","--model","gpt-5.6-sol-medium"]` for the Cursor agent CLI) |
 | `agent_timeout_minutes` | How long one attempt may run before it fails and escalates; also the wait timeout | `60` |
 | `gates.pr.timeout_minutes` | How long the `run` skill waits for a `pr` gate rule to report | `120` |
 
-Config holds models only. There is no effort key: effort is set per task by the `plan` skill, and a
-request to set an effort key is refused with that explanation. Always use the current model of each
+Role effort (`[planner] effort`, `[spec] effort`) is in config. Worker effort is not: the `plan` skill
+sets it on each task. Always use the current model of each
 tier, never an older one. See `../run/cost-guidance.md` for rates, and re-verify the pricing there
 before relying on it.
 
@@ -36,7 +38,7 @@ you write the file.
 1. Read the file. If it does not exist, say so and start from the defaults above.
 2. Show the current values as one table.
 3. Ask, with `AskUserQuestion` (or a numbered list outside Claude Code), one question per group:
-   - **Models:** for each of the haiku, sonnet and opus tiers, the planner and the spec drafter, the model to use. Offer the default first, marked
+   - **Models:** for each of the haiku, sonnet and opus tiers, the planner and the spec drafter, the model to use, and the planner's and drafter's effort. Offer the default first, marked
      "(Recommended)", and free text for any other model ID, for example one for the Cursor CLI.
    - **Reviewer command:** keep the current value, or type a new argv (a TOML array of strings, with no
      `{prompt}`). If there are `[[review.rounds]]`, say spec reviews use those instead.
@@ -57,7 +59,8 @@ you write the file.
    - `review.argv`: a non-empty TOML array of strings, and the first item must start an interactive agent.
      `{prompt}` is refused here: plan and code reviews append the prompt and would pass it through as text.
    - `review.rounds`: refused; tell the person to edit the file.
-   - any key ending in `effort`: refused (effort is per task, set by `plan`).
+   - `planner.effort` and `spec.effort`: one of `low`, `medium`, `high`, `xhigh`, `max`. Per-task effort is
+     not config: refuse any other key ending in `effort` and say `plan` sets it on each task.
 3. Show the old and new value, write the file (step 6), and confirm.
 
 ## Step 6: write the file
@@ -82,9 +85,11 @@ model = "opus"
 
 [planner]
 model = "sonnet"
+effort = "high"
 
 [spec]
 model = "opus"
+effort = "medium"
 
 [review]
 argv = ["claude", "--model", "sonnet", "--effort", "medium"]
@@ -105,7 +110,7 @@ rewritten each time, so keep any notes the person wants in the repo docs, not in
 
 - Writing the file with a shell redirect or `cat`.
 - Setting a key the `run` or `spec` skill does not read.
-- Setting any effort key.
+- Setting an effort key other than `[planner] effort` or `[spec] effort`.
 - Writing the file without the `[[review.rounds]]` blocks it had.
 - Printing a value that looks like a token or key. None should be in this file. If one is there, say so and
   leave it alone.

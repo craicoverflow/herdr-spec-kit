@@ -7,8 +7,8 @@
 agent_timeout_minutes = 60
 
 # Model for each tier that the run skill dispatches, passed to `claude --model`.
-# Config holds models only. Effort is set per task by the plan skill (the `effort` segment of
-# each tasks line) and passed as `claude --effort`; a task with no effort gets no --effort flag.
+# Task effort is not in config. The plan skill sets it per task (the `effort` segment of
+# each tasks line) and it is passed as `claude --effort`; a task with no effort gets no --effort flag.
 # See skills/run/cost-guidance.md.
 [tiers.haiku]
 model = "haiku"
@@ -19,13 +19,17 @@ model = "sonnet"
 [tiers.opus]
 model = "opus"
 
-# Model for the planner agent that the plan skill starts. Passed as `--model` only.
+# Model and effort for the planner agent that the plan skill starts. Passed as `--model` and `--effort`.
+# effort is one of low, medium, high, xhigh, max. Default when unset: "high"
 [planner]
 model = "sonnet"
+effort = "high"
 
-# Model for the spec drafter that the spec skill starts. Passed as `--model` only.
+# Model and effort for the spec drafter that the spec skill starts. Passed as `--model` and `--effort`.
+# Default effort when unset: "medium"
 [spec]
 model = "opus"
+effort = "medium"
 
 # The command that starts the reviewer in Herdr. The review prompt is appended as the last
 # argument. The argv must start an interactive agent that can run shell commands, because the
