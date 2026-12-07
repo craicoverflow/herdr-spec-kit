@@ -138,3 +138,115 @@ returned `{"space": "...", "tab": "...", "terminal": "t6w"}`. The terminal start
 task as its first message, `hc wait <terminal>` returned `reason: "status"`, `status: "done"` at
 turn 1, and `herdr-app do space.close --id <space> --confirmed true` returned `{"ok": true}`. The
 space was gone from `herdr-app ls` `spaces`; the app keeps a line in its `recent` list for it.
+
+## Review-report probes (2026-12)
+
+Date: 2026-12-07. Claude Code: 2.1.337. Workers: Haiku 5.5 (`claude-haiku-5-5`) in a scratch git repo, started with
+`hc run --bg --json --keep --cwd <scratch> --parent "$HC_TERMINAL_ID" -- /home/enda/.local/bin/claude --model haiku --session-id <uuid>`.
+Transcripts: `~/.claude/projects/<cwd-slug>/<uuid>.jsonl`. Every agent was killed, waited and `hc rm`-ed.
+
+Findings that affect later tasks, before the per-probe results:
+
+- `hc send` run from inside an hc terminal (where `$HC_TERMINAL_ID` is set) wraps the text as `<hc from="t3">...</hc>`.
+  Claude then sees a normal prompt, not a slash command: `/effort high` sent that way was answered by the model
+  ("I can't change the reasoning effort setting from inside a conversation") and did nothing. It works only when sent
+  without the wrapper: `env -u HC_TERMINAL_ID hc send <t> "/effort high"`.
+- `hc send --if idle` is refused once a turn has finished: the status is `done`, not `idle`
+  (`{"error":{"kind":"status_mismatch","message":"t10 is done, not idle"}}`). A worker that has just finished a turn
+  stays `done` until its next turn. Use plain `hc send` (it still refuses a `blocked` terminal) or check `status` yourself.
+- `/effort <level>` run in the TUI is saved as the default for new sessions (`~/.claude/settings.json`,
+  `modelSettings.<model>.effortLevel`). After V1 the Haiku entry read `high`; it was restored to `medium` by hand.
+
+### V1: `/effort` through `hc send` changes the next request's effort and keeps the cache
+
+Command: `hc send --wait t10 "Reply with just the word one."`, then `env -u HC_TERMINAL_ID hc send t10 "/effort high"`,
+then `hc send --wait t10 "Reply with just the word three."`, then `env -u HC_TERMINAL_ID hc send t10 "/clear"`,
+then `hc send --wait t10 "Reply with just the word four."`.
+
+Evidence (transcript `a2ce5def-...jsonl`, assistant entries; `effort` field, cache tokens):
+
+```text
+08:06:31 req QjK1wF effort medium  cache_read 18843  cache_creation 21367  'one'
+08:07:08 req 7XBijo effort medium  cache_read 40255  cache_creation 224    'two'
+         user entry: "<command-name>/effort</command-name> ... Set effort level to high (saved as your default for new sessions)"
+08:07:27 req kcAxbj effort high    cache_read 40482  cache_creation 227    'three'
+```
+
+After `/clear` the next request ("four", new transcript, see V3) read `effort: high`, `cache_read_input_tokens` 21745.
+Through the wrapped `hc send` (with `$HC_TERMINAL_ID` set) the effort did not change (the model replied instead).
+The effort switch itself kept the cache (read 40482 > 0 on the first request after it).
+
+Result: pass, with the caveat above: the command must be sent without `$HC_TERMINAL_ID` (`env -u HC_TERMINAL_ID`). The effort persists across `/clear`.
+
+### V2: `/clear` and `/effort` with `--disable-slash-commands`
+
+Command: worker started with `claude --model haiku --disable-slash-commands --session-id <uuid>`, then
+`env -u HC_TERMINAL_ID hc send t11 "/effort low"` and `... "/clear"`.
+
+Evidence (`hc read t11`):
+
+```text
+∷ Unknown command: /effort
+∷ Args from unknown skill: low
+...
+∷ Unknown command: /clear
+```
+
+All later requests stayed at `effort high` in the one transcript (`03260218-...jsonl`): nothing changed and nothing was cleared.
+
+Result: fail. With `--disable-slash-commands` neither `/clear` nor `/effort` works, so a worker that needs to be reused must not use that flag.
+
+### V3: where requests go after `/clear`
+
+Command: `claude --session-id a2ce5def-e914-42e4-8e3f-ef3b5be34b25`, then `/clear`, then a prompt.
+
+Evidence: the next request was written to a new file, `122a9232-d86b-4c28-8f42-f7ed6b749ad9.jsonl`, in the same project folder;
+the original `a2ce5def-...jsonl` received nothing after the `/clear`. The new file's first records carry the new `sessionId` and a link back:
+
+```text
+{"type":"derived-from","v":1,"sessionId":"122a9232-...","sessions":[{"type":"claude_code_session","id":"a2ce5def-e914-42e4-8e3f-ef3b5be34b25","via":"clear"}]}
+```
+
+To find the current transcript: list `<project folder>/*.jsonl` for a file whose `derived-from` record names the previous session id with `"via":"clear"`
+(follow the chain after each `/clear`), or take the newest file in the folder when only one worker runs there.
+
+Result: pass (answer: a new file, found through its `derived-from` record).
+
+### V4: advisor usage in the transcript
+
+Command: worker started with `claude --model haiku --settings '{"advisorModel":"opus"}' --session-id <uuid>`, prompted:
+"Before answering, call your advisor tool for advice ... relay the advice verbatim and say whether you actually called an advisor".
+
+Evidence: the screen showed `Advising using Opus 5.5` and `Advisor has reviewed the conversation`. The transcript has an
+`attachment` of type `advisor_tool` (`"available":true,"model":"claude-opus-5-5"`), an assistant content block
+`server_tool_use` named `advisor`, then an `advisor_tool_result` block. Usage is not a separate transcript entry: it sits in the
+assistant entry's `message.usage.iterations` array, one element per call, the advisor's with `"type":"advisor_message","model":"claude-opus-5-5"`:
+
+```text
+iterations: [ {type: message, input_tokens: 2, output_tokens: 116, ...},
+              {type: advisor_message, model: claude-opus-5-5, input_tokens: 43258, output_tokens: 867, cache_read 0, ...},
+              {type: message, input_tokens: 2, output_tokens: 672, ...} ]
+```
+
+The top-level `usage.input_tokens`/`output_tokens` (4 / 788) cover only the worker's own `message` iterations, so a cost
+counter that reads only the top level misses the advisor's 43258 input and 867 output tokens. Every assistant entry also has an
+`advisorModel` field. It read `claude-opus-5-5` in the workers started without `--settings` too, so on this install the advisor is on by default.
+`claude --help` does not list `--advisor`, so that flag was not probed.
+
+Result: pass (the advisor runs; its usage is in `usage.iterations`, entries with `type: advisor_message`).
+
+### V5: `CLAUDE_CODE_PROMPT_CACHE_TTL`
+
+Command: `hc run ... -- env CLAUDE_CODE_PROMPT_CACHE_TTL=1h claude --model haiku ...` and, as the control, `=5m`. Claude Code 2.1.337.
+
+Evidence (first request, `usage.cache_creation`):
+
+```text
+TTL=1h: cache_creation_input_tokens 18474  {'ephemeral_1h_input_tokens': 18474, 'ephemeral_5m_input_tokens': 0}
+TTL=5m: cache_creation_input_tokens 40344  {'ephemeral_1h_input_tokens': 0, 'ephemeral_5m_input_tokens': 40344}
+```
+
+Workers started with no variable (V1) also wrote `ephemeral_1h_input_tokens` (21367), so on this login the 1-hour TTL is already the default
+and the variable's visible effect here is only that `5m` switches writes to the 5-minute bucket.
+
+Result: pass (`=1h` shows `ephemeral_1h`), with the caveat that the default on this install is already 1h, so the setting is not shown to be needed.
