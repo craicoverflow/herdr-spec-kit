@@ -94,7 +94,7 @@ tasks in one repo unless there is a reason to split.
 - Only the last task may have a `pr` or `manual` gate. Give the others a `cmd` gate.
 - Each task after the first needs the one before it (`needs T<n-1>`).
 - Only the first task may need `@merged`. Others need only tasks in the group or before it.
-- The group runs on its highest tier. Still give each task its own tier.
+- The group runs on its highest tier (`lint` warns when tiers are mixed). Each task runs at its own effort: the coordinator sends `/effort <level>` at each hand-over. Still give each task its own tier and effort.
 - Start a new group, or leave tasks ungrouped, for a separate PR, another repo, or a group too
   large for one agent's context (more than about six S or M tasks). Say why in the plan.
 - The person may ungroup or regroup at approval.

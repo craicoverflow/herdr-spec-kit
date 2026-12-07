@@ -494,6 +494,22 @@ def lint_groups(tf):
     return errors
 
 
+def lint_group_tiers(tf):
+    """Warn when tasks that share a worker have different tiers: the group runs on its highest."""
+    groups = {}
+    for t in tf.tasks():
+        w = t.get("worker")
+        if w and WORKER_RE.match(w):
+            groups.setdefault(w, []).append(t)
+    out = []
+    for worker, members in groups.items():
+        tiers = [t.get("tier") for t in members]
+        if len({x for x in tiers if x}) > 1:
+            out.append("%s: tasks mix tiers (%s); the group runs on its highest tier"
+                       % (worker, ", ".join("%s %s" % (t.id, t.get("tier")) for t in members)))
+    return out
+
+
 def lint(tf):
     errors = list(tf.errors)
     warnings = []
@@ -570,6 +586,7 @@ def lint(tf):
                         err("brief names a %s file; briefs must stand alone" % word)
 
     errors.extend(lint_groups(tf))
+    warnings.extend(lint_group_tiers(tf))
 
     # Cycles in needs.
     graph = {}

@@ -85,7 +85,11 @@ exits 4, tell the person and carry on only if the next task is in another repo.
 
 **Hand-over:** if `worker_term` is set, `hc get` shows it alive and `worker_owner` is your own
 terminal, do not start an agent. (Alive but owned by another coordinator terminal: end it and
-start a new one.) Send
+start a new one.) If the task's `effort` differs from the effort the agent is running at (its last `attempts`
+token in the group), first send `env -u HC_TERMINAL_ID hc send <worker_term> "/effort <level>"` (probe V1: it changes the next request,
+keeps the cache and survives `/clear`; plain `hc send` inside hc wraps the text, so the slash command would not run, and
+`--if idle` is refused after a `done`) and `hc read` to see it took. Record the attempt as `attempts=+<tier>:<level>`. The model
+stays fixed for the group; each task runs at its own effort. Then send
 `hc send <worker_term> "Follow <kit>/skills/build/SKILL.md. Next task: read <brief> and do exactly what it says. Same branch.
 Coordinator: $HC_TERMINAL_ID."`, confirm with `hc read` that it
 has started on the new brief (as in step 2), then record it as in step 3 with `term=<worker_term>`, `started=now` and `session=<uuid>`
@@ -99,7 +103,7 @@ is your terminal, so it shows in your trail in the agents list, and a worker tha
 agent nests that agent under it.
 
 0. Make a session ID: `python3 -c 'import uuid;print(uuid.uuid4())'`. It names the worker's transcript, so `tasks cost` can find it later.
-1. Start the agent with its first message in one call. Use the model of `worker_tier` and the effort `worker_effort`:
+1. Start the agent with its first message in one call. Use the model of `worker_tier` and the task's own `effort` (a hand-over later changes it with `/effort`):
 
    ```sh
    hc run --bg --json --keep --cwd <repo_abs> --name t<n>-<short-title> \
@@ -128,8 +132,8 @@ agent nests that agent under it.
      appended to the `claude` argv after `--model` and `--effort`, before the prompt.
    - The name is `t<n>-<short-title>` (the attempt goes in `attempts`, not the name).
    - The model is `[tiers.<tier>] model` from the config (default: the tier name). Effort is
-     `worker_effort` (the highest effort in the task's group, so a lone task's own `effort`),
-     passed as `--effort <level>`. When `worker_effort` is null, pass no `--effort`
+     the task's own `effort`,
+     passed as `--effort <level>`. When it is null, pass no `--effort`
      flag. When escalating, use the effort the ladder below names instead. Cost rules: `cost-guidance.md` in this folder.
    - The reply is JSON with the new terminal's `address`. The prompt names your address, so its
      reports reach you (`hc wait` and `hc send` work by terminal address, with no pane needed).
@@ -255,7 +259,7 @@ attempt, one same-agent retry, one effort raise, then the next tier. An attempt 
   on the **same model** one effort level higher (low → medium → high → xhigh → max). A higher effort on the same model
   buys more quality per dollar than a bigger model.
 - **Otherwise escalate:** start a new agent (below) on the tier **above the last one in `attempts`**
-  (haiku → sonnet → opus) at the same effort as the last attempt (the task's `worker_effort`, or
+  (haiku → sonnet → opus) at the same effort as the last attempt (the task's own `effort`, or
   `medium` if that is null).
 - **Already on opus with its effort raise used, and it failed again:** `tasks set <file> T<n>
   status=blocked`, keep the agent running, tell the person, stop.

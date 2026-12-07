@@ -389,6 +389,19 @@ class Lint(unittest.TestCase):
         _, task, _ = run("get", fx.path, "T1")
         self.assertEqual(task["effort"], "medium")
 
+    def test_group_with_mixed_tiers_warns(self):
+        body = (line(1, "worker W1 · repo . · tier haiku · effort medium · gate cmd:true · status pending")
+                + line(2, "needs T1 · worker W1 · repo . · tier sonnet · effort medium · gate pr · status pending"))
+        code, out, _ = self.lint(body, briefs=(1, 2))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["warnings"], ["W1: tasks mix tiers (T1 haiku, T2 sonnet); the group runs on its highest tier"])
+
+    def test_group_with_one_tier_does_not_warn(self):
+        body = (line(1, "worker W1 · repo . · tier sonnet · effort low · gate cmd:true · status pending")
+                + line(2, "needs T1 · worker W1 · repo . · tier sonnet · effort high · gate pr · status pending"))
+        code, out, _ = self.lint(body, briefs=(1, 2))
+        self.assertEqual((code, out["warnings"]), (0, []))
+
     def test_haiku_low_warns(self):
         body = line(1, "repo . · tier haiku · effort low · gate pr · status pending")
         code, out, _ = self.lint(body, briefs=(1,))
