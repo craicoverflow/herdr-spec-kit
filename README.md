@@ -73,7 +73,8 @@ The config skill can change one key directly: `/herdr-spec-kit:config timeout_mi
 
 The `[review]` table sets `argv`, the command that starts the reviewer in Herdr. The review prompt
 is appended as the last argument. The default is
-`["claude", "--model", "opus"]`; set `["agent", "--model", "gpt-5.6-sol-medium"]` to use the Cursor
+`["claude", "--model", "sonnet", "--effort", "medium"]` (Sonnet 5.5 at medium); use Opus for a hard or
+high-stakes spec; set `["agent", "--model", "gpt-5.6-sol-medium"]` to use the Cursor
 agent CLI. Outside Herdr these settings are ignored.
 
 Spec review can use a different reviewer each round, for example a second model family with
@@ -82,7 +83,7 @@ keeps them but does not set them):
 
 ```toml
 [review]
-argv = ["claude", "--model", "opus"]   # used when there are no rounds
+argv = ["claude", "--model", "sonnet", "--effort", "medium"]   # used when there are no rounds; Sonnet 5.5 at medium is the default, use Opus for a hard or high-stakes spec
 
 [[review.rounds]]   # round 1
 label = "thorough"

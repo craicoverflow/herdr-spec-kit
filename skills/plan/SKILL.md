@@ -209,8 +209,8 @@ stay with the rest of this skill.
    and never edits. **Round two runs only if round one had blockers.** A failed round counts toward
    the cap. The prompt names the round number: round 1 includes the sizing check (is each task's
    tier and effort right for the task), later rounds skip it.
-   - **Outside Herdr** (no `$HC_TERMINAL_ID`): run `review` in plan mode in a fresh subagent on the
-     model, with no effort (see `<skill dir>/../run/cost-guidance.md`). Pass the plan, tasks and briefs paths, the config's tier
+   - **Outside Herdr** (no `$HC_TERMINAL_ID`): run `review` in plan mode in a fresh subagent on Sonnet 5.5
+     at medium, Opus only for a hard or high-stakes spec (see `<skill dir>/../run/cost-guidance.md`). Pass the plan, tasks and briefs paths, the config's tier
      table and the round number.
    - **In Herdr**, start the reviewer as a split pane beside yours, as `planner.md` step 8
      shows (reviewer command from `[review] argv` in the config with the prompt appended, not

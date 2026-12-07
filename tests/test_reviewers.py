@@ -47,6 +47,11 @@ class Resolve(unittest.TestCase):
         for config in ({}, {"review": {}}, {"review": {"rounds": []}}):
             self.assertEqual(reviewers.resolve(config, 1)["argv"], reviewers.DEFAULT_ARGV)
 
+    def test_default_argv_is_sonnet_medium(self):
+        want = ["claude", "--model", "sonnet", "--effort", "medium"]
+        self.assertEqual(reviewers.DEFAULT_ARGV, want)
+        self.assertEqual(reviewers.resolve({"review": {}}, 1)["argv"], want)
+
     def test_round_selection(self):
         self.assertEqual(reviewers.resolve(ROUNDS, 1)["argv"][0], "one")
         self.assertEqual(reviewers.resolve(ROUNDS, 2)["argv"][0], "two")

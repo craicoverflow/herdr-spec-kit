@@ -14,7 +14,7 @@ Pick the mode from your prompt.
 - **In Herdr.** Your prompt ends with `Drafter: <address>.` The spec drafter started you as its own hc child. Follow "In Herdr" below.
 - **Subagent.** No `Drafter:` address. Run it in a fresh subagent where your CLI has one. Pass it the spec path, the paths of any specs it builds on, and this skill. Do not pass the interview or your own notes: the reviewer's value is that it only knows what the spec says.
 - **No subagent?** Tell the user to run the review in a new session: open a fresh session in the same project and run `review` on the spec path.
-- **Model.** In Herdr the config, `~/.config/herdr-spec-kit/config.toml`, sets the reviewer command, and so the model. Plan and code reviews use `[review] argv`. Spec reviews use the `[[review.rounds]]` entry for the round, or `[review] argv` when there are none. As a subagent, use a cost-aware default: in Claude Code, Sonnet 5.5, and step up to Opus 5.5 only for a spec that is hard or high-stakes. Pass no effort. See `../run/cost-guidance.md`.
+- **Model.** In Herdr the config, `~/.config/herdr-spec-kit/config.toml`, sets the reviewer command, and so the model. Plan and code reviews use `[review] argv`. Spec reviews use the `[[review.rounds]]` entry for the round, or `[review] argv` when there are none. As a subagent, use a cost-aware default: in Claude Code, Sonnet 5.5 at medium, and step up to Opus 5.5 only for a spec that is hard or high-stakes. The Herdr default `[review] argv` is `["claude", "--model", "sonnet", "--effort", "medium"]`. See `../run/cost-guidance.md`.
 - **Read-only.** Never edit the spec. Never dispatch the review as a task: it must not open a branch or a pull request.
 
 ### In Herdr
@@ -75,7 +75,7 @@ file or a brief.
    none means no `--effort` flag) right for the work? Judge from the brief: is the design settled or open, how many modules, how
    risky, does it need judgment. Prefer the lower tier and lower effort when close. Flag `opus` on a task whose
    design the brief settles (a migration included), and `haiku` on a task that touches more than
-   one module. Flag `opus` at `medium` or higher, and any `high`, `xhigh` or `max`, whose brief lacks a one-line
+   one module. Flag `opus` above `medium`, and any `high`, `xhigh` or `max`, whose brief lacks a one-line
    justification. Also flag a task that needs more effort than it gets. Each is a suggestion
    (one line, with the task ID and the evidence) unless the tier breaks a plan rule, which is a
    blocker. Name the change (a tier, or an effort level on the same tier).

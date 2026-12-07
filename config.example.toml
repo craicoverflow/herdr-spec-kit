@@ -30,9 +30,10 @@ model = "opus"
 # The command that starts the reviewer in Herdr. The review prompt is appended as the last
 # argument. The argv must start an interactive agent that can run shell commands, because the
 # reviewer calls `hc send` to report back.
-# Default when unset: ["claude", "--model", "opus"]
+# Default when unset: ["claude", "--model", "sonnet", "--effort", "medium"]
+# Use Opus (set argv here, or a [[review.rounds]] entry) for a hard or high-stakes spec.
 [review]
-argv = ["claude", "--model", "opus"]
+argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 # argv = ["agent", "--model", "gpt-5.6-sol-medium"]   # the Cursor agent CLI, if installed
 
 # Optional: a different reviewer for each spec review round. Round N uses the Nth entry, and later

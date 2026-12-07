@@ -48,8 +48,7 @@ writes an empty file.
    tier and effort right for the task), later rounds skip it.
    Start the reviewer as a split pane beside your own with `herdr-app do pane.split`, in your
    own tab (reviewer command is `[review] argv` in
-   `~/.config/herdr-spec-kit/config.toml` with the prompt appended, or `["claude", "--model",
-   "opus"]` when there is no config; plan review does not use `[[review.rounds]]` or the
+   `~/.config/herdr-spec-kit/config.toml` with the prompt appended, or `["claude", "--model", "sonnet", "--effort", "medium"]` (Sonnet 5.5 at medium; use Opus for a hard or high-stakes spec) when there is no config; plan review does not use `[[review.rounds]]` or the
    reviewer script; wait and close rules in
    `../run/hc-wait.md`). Find your own pane with `herdr-app ls`. The prompt is:
 
