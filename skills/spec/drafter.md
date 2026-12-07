@@ -23,6 +23,10 @@ Write the spec, the result file and any other file with your Write tool, never a
    - Give commands as full commands with flags.
    - Include `## Boundaries` (Always, Ask first, Never) and `## Out of scope`.
    - Record each non-obvious choice as a numbered decision with its reason.
+   - Profiles: run `python3 <absolute path>/skills/review/scripts/profiles.py show --spec
+     specs/<name>-spec.md --section Spec` (after step 2 sets the tags) and add each matching
+     profile's `## Spec` sections before Acceptance criteria. If two profiles disagree, list it
+     under Open questions.
 2. **Set the frontmatter**:
 
    ```yaml
@@ -31,6 +35,7 @@ Write the spec, the result file and any other file with your Write tool, never a
    jira: HS2-18        # empty if none
    title: Clean home guides
    status: draft
+   tags: [tag-one]     # the confirmed tags from your brief; [] if none
    created: 2026-11-29 # today
    plan: "[[HS2-18-clean-home-guides-plan]]"
    tasks: "[[HS2-18-clean-home-guides-tasks]]"

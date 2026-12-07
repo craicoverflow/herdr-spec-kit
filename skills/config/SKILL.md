@@ -22,6 +22,7 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `spec.model` | Model the `spec` skill starts its drafter on (`--model`) | `opus` |
 | `spec.effort` | Effort the drafter starts with (`--effort`; `[spec] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `medium` |
 | `review.argv` | Command that starts the reviewer (the prompt is appended last) | `["claude","--model","sonnet","--effort","medium"]`, Sonnet 5.5 at medium; use Opus for a hard or high-stakes spec (or `["agent","--model","gpt-5.6-sol-medium"]` for the Cursor agent CLI) |
+| `profiles.dirs` | Folders searched (recursively) for domain profile files. Unset means `~/.config/herdr-spec-kit/profiles/` and `profiles/` in the current working folder; setting it replaces both; relative entries resolve against the current working folder | unset |
 | `workers.extra_args` | Extra `claude` arguments appended to every worker the `run` skill starts (after `--model`/`--effort`, before the prompt) | `[]` |
 | `agent_timeout_minutes` | How long one attempt may run before it fails (then triage); also the wait timeout | `60` |
 | `gates.pr.timeout_minutes` | How long the `run` skill waits for a `pr` gate rule to report | `120` |

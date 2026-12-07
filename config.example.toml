@@ -49,6 +49,13 @@ effort = "medium"
 # reviewer calls `hc send` to report back.
 # Default when unset: ["claude", "--model", "sonnet", "--effort", "medium"]
 # Use Opus (set argv here, or a [[review.rounds]] entry) for a hard or high-stakes spec.
+# Domain profiles: user-written .md files (frontmatter `type: profile` and `tags`) found
+# recursively in these folders and matched to a spec by tag. Unset means
+# ~/.config/herdr-spec-kit/profiles/ and profiles/ in the current working folder. Setting it
+# replaces both; relative entries resolve against the current working folder.
+# [profiles]
+# dirs = ["~/notes/profiles", "profiles"]
+
 [review]
 argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 # argv = ["agent", "--model", "gpt-5.6-sol-medium"]   # the Cursor agent CLI, if installed

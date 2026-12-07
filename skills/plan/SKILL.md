@@ -215,7 +215,11 @@ stay with the rest of this skill.
    the spec maps to at least one task. If the spec has an end-to-end criterion that no single slice
    proves, add a last task that verifies it, with the spec's full test and build commands as its
    gate.
-5. **Write one brief per task** to `plans/<prefix>-briefs/T<n>.md` from the brief template.
+5. **Apply profiles, then write one brief per task** to `plans/<prefix>-briefs/T<n>.md` from the
+   brief template. Run `python3 <skill dir>/../review/scripts/profiles.py show --spec <spec>
+   --section Plan` and follow it (a sizing hint becomes `override: profile <file name>: <hint>` in
+   the Sizing section). Run it with `--section Build` and copy each applicable rule into the
+   brief's Boundaries or Repo rules. Two profiles that disagree go under Open questions.
 6. **Write the tasks file** from the tasks template, one line per task.
 7. **Lint.** Run `python3 <skill dir>/../run/scripts/tasks.py lint plans/<prefix>-tasks.md` and fix
    every error. (`<skill dir>` is the folder that holds this SKILL.md.)

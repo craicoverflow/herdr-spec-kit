@@ -70,7 +70,9 @@ file or a brief.
 2. Run the plan checks: every spec acceptance criterion maps to a task; each brief stands alone
    (names no spec or plan file); each gate exercises the behaviour; dependencies are ordered; each
    task is small enough to start; tasks that ship as one PR share a `worker`; each gate rests on an
-   exit code the repo controls. Findings go under Blockers or Suggestions as usual.
+   exit code the repo controls. Also run `profiles.py show --spec <spec> --section Plan` and
+   `--section Build` (same script): check that the plan follows the matching profiles' `## Plan`
+   rules and that their `## Build` rules reached the briefs. Findings go under Blockers or Suggestions as usual.
 3. **Round 1 only: the sizing check.** Do not re-judge the tier. For each task, read the card in the
    brief's `## Sizing` section and check its facts against the brief: is D really 0 (is the design
    settled, or does the brief leave a choice open)? Is the gate really strong (V: does a `cmd:` gate
@@ -94,7 +96,9 @@ Spec reviews only, not plan or code mode.
 ## Steps
 
 1. Read the spec. Read every spec it builds on (see its frontmatter and any wikilinks; `[[name]]` is the file `name.md`).
-2. Run the five checks below, using the spec's own words as evidence.
+2. Run the five checks below, plus the `## Review` checks of the matching profiles, using the
+   spec's own words as evidence. Get them with `python3 <absolute path>/skills/review/scripts/profiles.py
+   show --spec <spec> --section Review`. Cite each profile finding as `<profile file name>:<check>`.
 3. Subagent mode: print the result in the format below. In Herdr: write it to the file your prompt names, then send `review: <path>` to the drafter.
 4. Stop. The author fixes the blockers and the user approves. You do not edit the spec, not even to fix a typo.
 

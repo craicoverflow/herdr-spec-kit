@@ -32,7 +32,12 @@ writes an empty file.
    Every spec acceptance criterion maps to at least one task. If the spec has an end-to-end
    criterion that no single slice proves, add a last verification task whose gate is the spec's
    full test and build commands.
-5. **Write one brief per task** to `plans/<prefix>-briefs/T<n>.md` from the brief template. Each
+5. **Apply profiles.** Run `python3 <skill dir>/../review/scripts/profiles.py show --spec <spec>
+   --section Plan` and follow what it prints. A profile's sizing hint for a task kind goes in the
+   brief's Sizing section as `override: profile <file name>: <hint>`. Run it again with
+   `--section Build` and copy each applicable rule into the brief's Boundaries or Repo rules. If two
+   profiles disagree, list it under open questions in the result file.
+   Then **write one brief per task** to `plans/<prefix>-briefs/T<n>.md` from the brief template. Each
    brief stands alone: copy what the worker needs from the spec, and never name the spec or the
    plan file in it.
 6. **Write the tasks file** to `plans/<prefix>-tasks.md` from the tasks template, one line per

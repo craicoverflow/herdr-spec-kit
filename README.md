@@ -91,6 +91,18 @@ the `run` skill starts. A lean preset: `extra_args = ["--exclude-dynamic-system-
 Do not add `--disable-slash-commands`: probe V2 showed it breaks `/clear` and `/effort`
 ([docs/spike-results.md](docs/spike-results.md)).
 
+### Domain profiles
+
+A profile is a markdown file you write, with frontmatter `type: profile` and `tags: [..]`, and four
+`##` sections: `Spec` (sections the drafter adds), `Review` (checks the reviewer runs), `Plan`
+(rules for the planner) and `Build` (rules copied into briefs). A spec lists its own `tags`, and
+`skills/review/scripts/profiles.py` matches them to profiles. The kit ships no profiles; an example
+is under `examples/profiles/`.
+
+`[profiles] dirs` (a list) sets where profiles are searched. Unset, it means
+`~/.config/herdr-spec-kit/profiles/` and `profiles/` in the current working folder. Setting it
+replaces both; relative entries resolve against the current working folder.
+
 ### Reviewer
 
 The `[review]` table sets `argv`, the command that starts the reviewer in Herdr. The review prompt
