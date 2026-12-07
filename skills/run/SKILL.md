@@ -1,6 +1,6 @@
 ---
 name: run
-description: The coordinator. Use when plans/<name>-tasks.md is approved and the person wants it run. Runs each task serially as a sub-agent of the coordinator on its model tier, checks the gate, retries or escalates on failure, and records status. Needs hc, herdr-app and python3.
+description: The coordinator. Use when plans/<name>-tasks.md is approved and the person wants it run. Runs each task serially as a sub-agent of the coordinator on its model tier, checks the gate, triages and escalates on failure, and records status. Needs hc and python3.
 ---
 
 # run
@@ -16,8 +16,7 @@ You drive agents with the `hc` CLI (Herdr Core). Facts below come from `docs/spi
 
 ## Preconditions
 
-- `test -n "${HC_TERMINAL_SOCKET:-}"` and `command -v herdr-app`. If either fails, say you are not in
-  Herdr and stop.
+- `test -n "${HC_TERMINAL_SOCKET:-}"`. If it fails, say you are not in Herdr and stop.
 - `python3` is on PATH.
 - You are in a Herdr space: `hc get $HC_TERMINAL_ID --json` has a `herdr.space` label. That is the
   space you run in. Never create a space.
@@ -34,7 +33,7 @@ You drive agents with the `hc` CLI (Herdr Core). Facts below come from `docs/spi
   the prompt and exit, or to confirm it is already trusted. A trusted parent folder does not
   cover a git repo inside it (observed). Never edit `~/.claude.json`.
 - Local config at `~/.config/herdr-spec-kit/config.toml` (see `config.example.toml`) gives the
-  per-tier model and the timeouts. Effort is not in config: it is per task. The `pr` gate's rule is a separate local file,
+  per-tier model and the timeouts. Task effort is not in config: it is per task. The `pr` gate's rule is a separate local file,
   `~/.config/herdr-spec-kit/gates/pr.md` (see `docs/extending-gates.md`). Both are machine-local
   and never committed.
 
@@ -50,11 +49,18 @@ Each pass starts with `tasks next <file>`. Act on `state`:
   with `hc send <term> "<answer>"`, then `status=running` and a new wait; if it has none (a trust
   block), `tasks set <file> T<n> status=pending` and loop. If you stopped because `tasks reset`
   failed, then instead of looping to a plain Dispatch, run `tasks reset` again and carry on the
-  escalation under "Fail": the tier above the last attempt, with what `reset` reported.
+  ladder under "Fail" (step 4c): the tier above the last attempt, with what `reset` reported.
 - `wait`: tell the person what is waiting. For each `merge_pending` entry, check its PR with the
-  forge CLI; if any are merged, call `tasks next <file> --merged <ids>` and continue. Otherwise
-  stop: the person re-runs you after they act.
-- `complete`: report the result (tasks done, `attempts` per task, PR URLs). If `unaccepted` is not
+  forge CLI; if any are merged, call `tasks next <file> --merged <ids>` and continue. Also check
+  the PR of each `verify_pending` entry the same way; for each one now merged, run
+  `tasks verify <file> T<n>` (in the background; it caps itself at 30 minutes) before continuing.
+  An entry with `pr: null`: ask the person whether the change is merged, and on a yes run
+  `tasks verify`. Exit 5 means the post-merge check failed: `tasks set <file> T<n> status=blocked`
+  and tell the person the log path `plans/<prefix>-handoffs/T<n>-verify.log`. Never read that log.
+  Nothing is reverted, synced or rolled back. When the person says it is fixed, run `tasks verify`
+  again; on a pass, `tasks set <file> T<n> status=done`. If nothing was merged, stop: the person
+  re-runs you after they act.
+- `complete`: no `verify_pending` is left, so every post-merge check has passed. Report the result (tasks done, `attempts` per task, PR URLs). If `unaccepted` is not
   empty, ask the person whether they accept those tasks. On an explicit yes for a task,
   `tasks set <file> T<n> status=accepted`. Then stop.
 
@@ -85,10 +91,25 @@ exits 4, tell the person and carry on only if the next task is in another repo.
 
 **Hand-over:** if `worker_term` is set, `hc get` shows it alive and `worker_owner` is your own
 terminal, do not start an agent. (Alive but owned by another coordinator terminal: end it and
-start a new one.) Send
-`hc send <worker_term> "Next task: read <brief> and do exactly what it says. Same branch.
+start a new one.) If the task's `effort` differs from the effort the agent is running at (its last `attempts`
+token in the group), first send `env -u HC_TERMINAL_ID hc send <worker_term> "/effort <level>"` (probe V1: it changes the next request,
+keeps the cache and survives `/clear`; plain `hc send` inside hc wraps the text, so the slash command would not run, and
+`--if idle` is refused after a `done`) and `hc read` to see it took. Record the attempt as `attempts=+<tier>:<level>`. The model
+stays fixed for the group; each task runs at its own effort.
+
+**`/clear` at hand-over.** Unless the next task's line has the flag `carry` (tightly coupled work whose combined
+context stays under about 60k tokens), first send `hc send --if idle <worker_term> "/clear"` (plain `hc send`
+if the status is `done`, as `--if idle` is refused then), so the next task starts with an empty context. A `/clear` starts a new
+transcript with a `derived-from` record (probe V3); `tasks cost` and `tasks board` follow it. Then, in every case,
+send the `/effort <level>` above when the effort differs (probe V1: the effort survives `/clear`, so it is not
+needed again after it), then the "Next task" message. Never start a reusable worker with `--disable-slash-commands`:
+probe V2 showed that neither `/clear` nor `/effort` works with it.
+
+Then send
+`hc send <worker_term> "Follow <kit>/skills/build/SKILL.md. Next task: read <brief> and do exactly what it says. Same branch.
 Coordinator: $HC_TERMINAL_ID."`, confirm with `hc read` that it
-has started on the new brief (as in step 2), then record it as in step 3 with `term=<worker_term>`,
+has started on the new brief (as in step 2), then record it as in step 3 with `term=<worker_term>`, `started=$START` (taken just before the `/clear` or the Next task message) and `session=<uuid>`
+copied from the earlier task of the group (`tasks get <file> <earlier T>` shows its `session`; no new agent starts, so no new UUID),
 and wait. A `done` status from before it started is not a finish. If that agent is gone, start a
 new one as below.
 
@@ -97,15 +118,26 @@ ended when the task passes or the attempt is abandoned. It has no tab of its own
 is your terminal, so it shows in your trail in the agents list, and a worker that starts its own
 agent nests that agent under it.
 
-1. Start the agent with its first message in one call. Use the model of `worker_tier` and the effort `worker_effort`:
+0. Make a session ID: `python3 -c 'import uuid;print(uuid.uuid4())'`. It names the worker's transcript, so `tasks cost` can find it later.
+   Also take the start time now: `START=$(date -u +%Y-%m-%dT%H:%M:%SZ)`. You record it as `started` in step 3. Do not use
+   `started=now` there: the worker is already making requests by the time you have confirmed it started (T29 live run:
+   5 of 10 requests fell before `started` and were missing from the ledger line), and `tasks cost` counts only requests at or after `started`.
+1. Start the agent with its first message in one call. Use the model of `worker_tier` and the task's own `effort` (a hand-over later changes it with `/effort`):
 
    ```sh
    hc run --bg --json --keep --cwd <repo_abs> --name t<n>-<short-title> \
      --parent "$HC_TERMINAL_ID" --outlive-parent \
-     -- claude --model <model> [--effort <level>] \
-     "Read <brief> and do exactly what it says. Branch: <branch>. Spec: <spec>. Plan: <plan>. Tasks: <tasks>. Coordinator: $HC_TERMINAL_ID. <ask rules line>"
+     -- claude --model <model> [--effort <level>] --settings '<settings json>' [<extra_args>...] --session-id <uuid> \
+     "Follow <kit>/skills/build/SKILL.md. Read <brief> and do exactly what it says. Branch: <branch>. Spec: <spec>. Plan: <plan>. Tasks: <tasks>. Coordinator: $HC_TERMINAL_ID. <ask rules line>"
    ```
 
+   - **One `--settings` JSON.** Build a single JSON string and pass `--settings '<json>'` once on the command line
+     (never twice). It always holds
+     `"statusLine": {"type": "command", "command": "python3 <kit>/skills/run/scripts/statusline.py"}`. When the task has an
+     `advisor <model>` segment, it also holds `"advisorModel": "<model>"` (probe V4: the advisor runs with this setting and
+     its usage is in the transcript; there is no `--advisor` flag). If an advisor cannot be set on the installed Claude Code,
+     pass no advisor and say in the dispatch text to the person that advisors are unavailable on this version. Example:
+     `--settings '{"statusLine":{"type":"command","command":"python3 /kit/skills/run/scripts/statusline.py"},"advisorModel":"opus"}'`.
    - `--parent "$HC_TERMINAL_ID"` names you as the parent explicitly. `hc run` already defaults to
      the terminal it is started from, but the flag makes the trail a rule, not a side effect.
      `--outlive-parent` keeps a worker running if you end first (so it survives a restarted
@@ -118,11 +150,19 @@ agent nests that agent under it.
      how the builder learns them. Write `none` for a path that is null (a task with no spec). Put
      the same three lines in every message you send a builder that starts or restarts work,
      including the retry and escalation messages below, and in any review request you send.
+   - `<kit>` is the absolute path of the folder that holds `skills/` (your own skill dir,
+     `<skill dir>/../..`). Every message that starts or restarts work (dispatch, hand-over, retry,
+     escalation) starts with `Follow <kit>/skills/build/SKILL.md.` so the worker loads the build
+     skill, then the text shown.
+   - `<extra_args>` is `[workers] extra_args` from the config (a list of strings, default empty),
+     appended to the `claude` argv after `--model` and `--effort`, before the prompt.
    - The name is `t<n>-<short-title>` (the attempt goes in `attempts`, not the name).
    - The model is `[tiers.<tier>] model` from the config (default: the tier name). Effort is
-     `worker_effort` (the highest effort in the task's group, so a lone task's own `effort`),
-     passed as `--effort <level>`. On haiku, or when `worker_effort` is null, pass no `--effort`
-     flag. When escalating, use the effort the ladder below names instead. Cost rules: `cost-guidance.md` in this folder.
+     the task's own `effort`,
+     passed as `--effort <level>`. When it is null, pass no `--effort`
+     flag. When escalating (step 4c), use the same effort as the last attempt. Cost rules: `cost-guidance.md` in this folder.
+   - `claude` must be on the PATH of the `hc` core, which may not be your shell's PATH. If `hc run` fails with
+     `spawn_failed` ("cannot start claude"), use the absolute path from `command -v claude` (seen in the T29 live run).
    - The reply is JSON with the new terminal's `address`. The prompt names your address, so its
      reports reach you (`hc wait` and `hc send` work by terminal address, with no pane needed).
    - A sub-agent has no pane, so the person can't see it in a tab. They can open it from the
@@ -133,9 +173,11 @@ agent nests that agent under it.
    tier once more; a second failed start is a blocked task.
 3. Record it in one call, clearing any legacy `tab`. `<tier>` is the tier you actually started
    (`worker_tier`, or the higher one when escalating):
-   `tasks set <file> T<n> status=running attempts=+<tier>:<effort> owner=$HC_TERMINAL_ID term=<address> tab= started=now`.
-   `<effort>` is the level you passed (none passed: write just the tier, e.g. `haiku`). This is the cost record:
-   `attempts` shows the tier and effort actually used per attempt, e.g. `opus:low>opus:medium`.
+   `tasks set <file> T<n> status=running attempts=+<tier>:<effort> owner=$HC_TERMINAL_ID term=<address> tab= started=$START session=<uuid>`.
+   `<effort>` is the level you passed (none passed: write just the tier, e.g. `haiku`). `attempts`
+   shows the tier and effort actually used per attempt, e.g. `opus:low>opus:medium`. The cost
+   record is the ledger, written by `tasks cost` (see "Cost"). Every new attempt sets `started` to the time you took
+   just before you started or messaged the agent (`$START`): a dispatch, a same-agent retry, an effort raise and a hand-over.
    `owner` is you, so each task's agent maps to its coordinator in the tasks file and in the trail.
 4. Start the wait (hc-wait.md) with `--timeout` = `agent_timeout_minutes × 60` (default 60
    minutes) and end your turn.
@@ -173,7 +215,7 @@ Only what differs from hc-wait.md:
   message, and keep waiting. If the rule does not cover it, treat it as any other dialog.
 - Any other dialog: `tasks set <file> T<n> status=blocked`, keep the agent running, tell the person.
 - Timeout, `exited` with no handoff, or a second silent `done`: the attempt fails **with no
-  same-agent retry**. Go to "Fail" and escalate.
+  same-agent retry**. Go to "Fail" (step 3: triage).
 
 ## Gate
 
@@ -183,22 +225,44 @@ task object, and check that the handoff file exists and says `done`.
 - `cmd`: `tasks gate <file> T<n>`. Exit 0 passes, exit 5 fails. The output is in the `log` file it
   names: pass that path to the worker and do not read it. Run it in the background (it stops the gate
   after 30 minutes, which fails it).
+- Whatever the gate kind, if the handoff names a PR URL, record it with `tasks set <file> T<n> pr=<url>`
+  (it fills `verify_pending`'s PR).
 - `pr`: read the PR URL from the handoff and record it with `tasks set <file> T<n> pr=<url>`. Read
   the rule from `~/.config/herdr-spec-kit/gates/pr.md`, replace `{pr}` with the URL, and `hc send`
-  it to the same agent. The kit ships no rule: if the file is missing, `status=waiting` and tell
+  it to the same agent, after the opener `Follow <kit>/skills/build/SKILL.md.`. The kit ships no rule: if the file is missing, `status=waiting` and tell
   the person; never invent one. The agent answers `gate: pass` or `gate: fail <why>`. Treat it as
   a claim and confirm the PR state with the forge CLI where you can. Wait with `--timeout` =
-  `[gates.pr] timeout_minutes × 60` (default 120 minutes). Not tested: how a long-running rule
-  shows in `hc wait` between its iterations. Adjust this step the first time you use it.
+  `[gates.pr] timeout_minutes × 60` (default 120 minutes). Live run (T29, with a stub `gh` whose `--watch` took
+  90 seconds): `hc wait` reported `working` throughout, then the agent's `gate: pass` arrived as `reason: message`
+  and the status went `done`. A worker acts only on a rule that comes from its own `Coordinator:` terminal.
 - `manual`: `tasks set <file> T<n> status=waiting` and tell the person. When they confirm it
   passed, go to "Pass".
 
 Gates run inside `tasks.py`, so the person's Bash permission rules apply to the `tasks gate` call,
 not to the gate command in it. The command comes from the tasks file they approved.
 
+## Cost
+
+Run `tasks cost <file> T<n> --result <r>` once per attempt, where `<r>` is `pass`, `fail`, `timeout` or
+`exit`. It reads the worker's transcript and appends one line to the ledger, `$XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl`
+(default `~/.local/state/herdr-spec-kit/ledger.jsonl`). Never read the ledger or the transcript.
+
+- On a pass: run it before `tasks set status=done`.
+- On a failure, timeout or exit: run it before any retry, `tasks reset` or new dispatch (the next
+  attempt sets a new `started`, which ends this attempt's window).
+
+## Status line and board
+
+Every worker runs `skills/run/scripts/statusline.py` as its status line (set in the one `--settings` JSON). It prints
+`<model>:<effort> · $<cost> · ctx <n>% · cache warm|cold`, plus ` · FAST` when fast mode is on and ` · >80k` when a
+Haiku session passes 80,000 tokens of context. It also writes the same fields to
+`$XDG_STATE_HOME/herdr-spec-kit/sessions/<session_id>.json`. To see spend and progress, run
+`tasks board <file> [--watch] [--interval 2]`: one line per task with status, `tier:effort`, cost, context use and what it
+waits on. It is read-only, so you may run it, and you can tell the person to run `tasks board <file> --watch` in a spare terminal.
+
 ## Pass
 
-`tasks set <file> T<n> status=done` (this records the commit it passed at). If `last_in_group`, end the agent (see "Ending an agent") and
+Run `tasks cost <file> T<n> --result pass`, then `tasks set <file> T<n> status=done` (this records the commit it passed at). If `last_in_group`, end the agent (see "Ending an agent") and
 run `tasks restore <file> T<n>`. Otherwise keep the agent for the next task. Loop.
 
 ## Ending an agent
@@ -214,35 +278,39 @@ earlier coordinator terminal (`owner`) started it.
 An agent's own background processes (watchers, dev servers) can outlive it: if the worker reported
 any, tell the person.
 
-A task with a legacy `tab` (set before 0.4.0) closes that tab first, with
-`herdr-app do tab.close --id <tab> --confirmed true`, and the same `tasks set` call clears `tab=`.
+A task with a legacy `tab` (set before 0.4.0) closes that tab first, but only when
+`command -v herdr-app` succeeds: `herdr-app do tab.close --id <tab> --confirmed true`. Otherwise tell
+the person the tab ID so they can close it themselves. Either way the same `tasks set` call clears `tab=`.
 
-## Fail: retry, then escalate
+## Fail: the ladder
 
-Read `attempts` from the task object.
+First run `tasks cost <file> T<n> --result fail|timeout|exit` for the attempt that just ended (see
+"Cost"), except where the order below says triage comes first. Read `attempts` from the task
+object. An attempt token is `<tier>:<effort>` (just `<tier>` when no effort was passed). A task gets
+at most 3 worker attempts.
 
-Bias to the cheapest rung that works (`cost-guidance.md`). Each tier gets, in order: the first
-attempt, one same-agent retry, one effort raise, then the next tier. An attempt token is
-`<tier>:<effort>` (just `<tier>` when no effort was passed).
+| Step | Trigger | Action |
+|---|---|---|
+| 1 | dispatch | the task's `tier:effort` (and its advisor, if the task has one) |
+| 2 | first gate failure | same agent: send the debugging protocol (below) and the gate log path, raise effort one level in place with `env -u HC_TERMINAL_ID hc send <term> "/effort <next>"` (at `max`, keep it), record `attempts=+<tier>:<effort>` |
+| 3 | second gate failure, or a timeout or exit at any step | triage (below) |
+| 4a | triage says `brief` or `environment` | `status=blocked`, tell the person the triage reason |
+| 4b | `flaky` | run the gate once more, no new attempt; a pass is a pass, a fail goes to 4c |
+| 4c | `capability` | end the agent, `tasks reset`, new agent one tier up at the same effort (from `haiku`, `sonnet` with an Opus advisor; from `opus`, `status=blocked`) |
+| 5 | any further failure | `status=blocked` with the triage notes |
 
-- **Gate failed and this tier has had only one attempt:** retry the same agent, same tier and
-  effort, with a sharper brief. Send
-  `hc send <term> "gate: fail. <command> exited <code>. Output: <log>. Read the whole log and
-  find the actual cause before you change anything. Fix it on the same branch, update the handoff,
-  then report done: again."` (You pass the log path; you never read it yourself.), then `tasks set <file> T<n> attempts=+<same token> started=now` and wait.
-- **Otherwise, if the task has an effort below `max` and no attempt of this tier has been at a
-  higher effort yet** (including a timeout or exit on the first attempt): start a new agent (below)
-  on the **same model** one effort level higher (low → medium → high → xhigh → max). Same model
-  keeps one cache namespace; a model switch discards it.
-- **Otherwise escalate:** start a new agent (below) on the tier **above the last one in `attempts`**
-  (haiku → sonnet → opus) at the same effort as the last attempt. Leaving haiku (which has no
-  effort), use the task's `worker_effort`, or `low` if that is null.
-- **Already on opus with its effort raise used, and it failed again:** `tasks set <file> T<n>
-  status=blocked`, keep the agent running, tell the person, stop.
+- **Step 2 message:** `hc send <term> "Follow <kit>/skills/build/SKILL.md. gate: fail. <command> exited <code>. Output: <log>. Debugging protocol: reproduce, localise, rank at most three hypotheses, test the cheapest, fix, re-run the full gate; after two failed hypotheses report blocked: with the evidence. Fix it on the same branch, update the handoff, then report done: again."` You pass the log path; you never read it. Take `START=$(date -u +%Y-%m-%dT%H:%M:%SZ)` before you send the `/effort` and the message, then `tasks set <file> T<n> attempts=+<tier>:<effort> started=$START triage=` and wait. The `/effort` is sent with `env -u HC_TERMINAL_ID` because plain `hc send` wraps the text so the slash command would not run, and `--if idle` is refused after a `done` (probe V1).
+- **Timeout or exit at step 1** skips step 2 (the agent is gone or stuck) and goes to triage. A `capability` class then gives attempt 2 at 4c, and any failure of that attempt blocks (step 5).
+- **4c to `sonnet` with an Opus advisor:** start the worker with the one `--settings` JSON above, with `"advisorModel":"opus"` added to it (probe V4), in its argv before the prompt. Never add a second `--settings`.
+- **Triage:** start a read-only `hc` child with `hc run --bg --json --keep --parent "$HC_TERMINAL_ID" ...` on `[triage] model` (default `sonnet`) and `[triage] effort` (default `low`) from config, following `<skill dir>/triage.md`. Give it the task id, the brief, handoff and gate log paths, the repo, and (after a timeout or exit with no gate log) the worker's terminal address. Wait for its `triage: <path>` report. You read only that file, `plans/<prefix>-handoffs/T<n>-triage.md`, never the gate log or code. Order on a failure that goes to triage: triage, `tasks set <file> T<n> triage=<class>`, `tasks cost <file> T<n> --result <r>` (the ledger line carries the class), then the step 4 action. End the triage agent when done (see "Ending an agent").
+- If triage does not report within 10 minutes, or the file's first line is not a valid `class: brief|environment|flaky|capability`, set `status=blocked` and tell the person.
+- A flaky re-run (4b) that passes leaves the failed attempt's ledger line as `fail`; that is intended.
+- Every new attempt clears `triage=` in the same `tasks set` that sets `started=$START`.
+- Bias to the cheapest rung that works (`cost-guidance.md`).
 
-To start a new agent: end the agent (see "Ending an agent"), run `tasks reset <file> T<n>`, then
-dispatch with the Dispatch command. Put the retry context in its first message: the gate log path,
-the previous handoff path if one exists, and what `reset` did:
+To start a new agent (4c): end the agent (see "Ending an agent"), run `tasks reset <file> T<n>`, then
+dispatch with the Dispatch command. Put the retry context in its first message (after the `Follow <kit>/skills/build/SKILL.md.` opener): the gate log path,
+the previous handoff path if one exists, the triage file path, and what `reset` did:
 - `reset: true`: "`<branch>` is back at the last passed commit." Add, if `backup` is not null,
   "The failed attempt is on branch <backup> (its last commit holds the uncommitted changes if
   there were any). Never check out its specs/ or plans/", and, if `untracked` is not empty, "These untracked files were left in place:
@@ -255,12 +323,12 @@ If `reset` exits 4: it undid what it could. Run
 `tasks set <file> T<n> status=blocked term= owner= started=` (that agent is gone), tell the person
 git's message, any `<branch>-failed-<k>` branch, and the tier you were about to start. Stop.
 
-So the longest path, for a task with no effort set, is `haiku>haiku>sonnet:low>sonnet:low>sonnet:medium>opus:medium>opus:medium>opus:high`.
-Opus is the last tier, so after its effort raise a further failure blocks the task.
+The longest path is 3 worker attempts, for example `sonnet:medium>sonnet:high>opus:high` (step 2
+raises effort in place, then 4c moves up a tier at that effort). A further failure blocks.
 
 ## Context
 
-Read handoffs, never gate logs or transcripts. You cannot clear your own context; if the person
+Read handoffs, never gate logs, transcripts or the ledger. You cannot clear your own context; if the person
 clears or restarts you, `tasks next` tells you where you are (`running` means resume, and a clear
 drops your background wait). Suggest a `/clear` to the person only when you stop at `wait` or
 `blocked`.
@@ -271,8 +339,10 @@ drops your background wait). Suggest a `/clear` to the person only when you stop
 - Answering a dialog, `esc`, or `hc send --force`, except approving a permission prompt the person's rules allow.
 - Passing a task without running its gate.
 - Editing the tasks file by hand instead of with `tasks`.
-- Escalating a tier before the same-agent retry and the one effort raise are used.
-- Doing any of a task's work yourself, however small, or reading a gate log.
+- Escalating a tier without triage saying `capability`, or a fourth worker attempt.
+- Reading the gate log or code to classify a failure yourself.
+- Doing any of a task's work yourself, however small, or reading a gate log, a transcript or the ledger.
+- Starting or retrying an attempt without recording `started` (the time taken before you started or messaged the agent), or ending one without `tasks cost`.
 - A second agent for a group whose agent is alive.
 - `status=accepted` without the person's explicit yes.
 - Escalating a tier on a `blocked:` report, or dispatching while a task is blocked.

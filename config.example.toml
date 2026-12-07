@@ -1,14 +1,14 @@
 # Copy this file to ~/.config/herdr-spec-kit/config.toml, or run the config skill to write it.
 # Never commit your copy.
 
-# How long one task attempt may run before the run skill fails it and escalates a tier.
+# How long one task attempt may run before the run skill fails it and triages it.
 # Also the wait timeout: the run skill waits on an agent for the time left before this cap.
 # Default when unset: 60
 agent_timeout_minutes = 60
 
 # Model for each tier that the run skill dispatches, passed to `claude --model`.
-# Config holds models only. Effort is set per task by the plan skill (the `effort` segment of
-# each tasks line) and passed as `claude --effort`; a task with no effort gets no --effort flag.
+# Task effort is not in config. The plan skill sets it per task (the `effort` segment of
+# each tasks line) and it is passed as `claude --effort`; a task with no effort gets no --effort flag.
 # See skills/run/cost-guidance.md.
 [tiers.haiku]
 model = "haiku"
@@ -19,20 +19,45 @@ model = "sonnet"
 [tiers.opus]
 model = "opus"
 
-# Model for the planner agent that the plan skill starts. Passed as `--model` only.
+# Extra arguments appended to the `claude` command of every worker the run skill starts (after
+# --model and --effort, before the prompt). A list of strings. Default when unset: []
+# Lean preset: ["--exclude-dynamic-system-prompt-sections"]. Do not add --disable-slash-commands:
+# it breaks /clear and /effort sent with `hc send`.
+[workers]
+extra_args = []
+
+# Model and effort for the planner agent that the plan skill starts. Passed as `--model` and `--effort`.
+# effort is one of low, medium, high, xhigh, max. Default when unset: "high"
 [planner]
 model = "sonnet"
+effort = "high"
 
-# Model for the spec drafter that the spec skill starts. Passed as `--model` only.
+# Model and effort for the triage agent that the run skill starts after a task's second gate failure
+# (a read-only agent that classifies the failure). Defaults when unset: model "sonnet", effort "low"
+[triage]
+model = "sonnet"
+effort = "low"
+
+# Model and effort for the spec drafter that the spec skill starts. Passed as `--model` and `--effort`.
+# Default effort when unset: "medium"
 [spec]
 model = "opus"
+effort = "medium"
 
 # The command that starts the reviewer in Herdr. The review prompt is appended as the last
 # argument. The argv must start an interactive agent that can run shell commands, because the
 # reviewer calls `hc send` to report back.
-# Default when unset: ["claude", "--model", "opus"]
+# Default when unset: ["claude", "--model", "sonnet", "--effort", "medium"]
+# Use Opus (set argv here, or a [[review.rounds]] entry) for a hard or high-stakes spec.
+# Domain profiles: user-written .md files (frontmatter `type: profile` and `tags`) found
+# recursively in these folders and matched to a spec by tag. Unset means
+# ~/.config/herdr-spec-kit/profiles/ and profiles/ in the current working folder. Setting it
+# replaces both; relative entries resolve against the current working folder.
+# [profiles]
+# dirs = ["~/notes/profiles", "profiles"]
+
 [review]
-argv = ["claude", "--model", "opus"]
+argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 # argv = ["agent", "--model", "gpt-5.6-sol-medium"]   # the Cursor agent CLI, if installed
 
 # Optional: a different reviewer for each spec review round. Round N uses the Nth entry, and later

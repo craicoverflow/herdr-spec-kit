@@ -14,7 +14,7 @@ Pick the mode from your prompt.
 - **In Herdr.** Your prompt ends with `Drafter: <address>.` The spec drafter started you as its own hc child. Follow "In Herdr" below.
 - **Subagent.** No `Drafter:` address. Run it in a fresh subagent where your CLI has one. Pass it the spec path, the paths of any specs it builds on, and this skill. Do not pass the interview or your own notes: the reviewer's value is that it only knows what the spec says.
 - **No subagent?** Tell the user to run the review in a new session: open a fresh session in the same project and run `review` on the spec path.
-- **Model.** In Herdr the config, `~/.config/herdr-spec-kit/config.toml`, sets the reviewer command, and so the model. Plan and code reviews use `[review] argv`. Spec reviews use the `[[review.rounds]]` entry for the round, or `[review] argv` when there are none. As a subagent, use a cost-aware default: in Claude Code, Sonnet 5.5, and step up to Opus 5.5 only for a spec that is hard or high-stakes. Pass no effort. See `../run/cost-guidance.md`.
+- **Model.** In Herdr the config, `~/.config/herdr-spec-kit/config.toml`, sets the reviewer command, and so the model. Plan and code reviews use `[review] argv`. Spec reviews use the `[[review.rounds]]` entry for the round, or `[review] argv` when there are none. As a subagent, use a cost-aware default: in Claude Code, Sonnet 5.5 at medium, and step up to Opus 5.5 only for a spec that is hard or high-stakes. The Herdr default `[review] argv` is `["claude", "--model", "sonnet", "--effort", "medium"]`. See `../run/cost-guidance.md`.
 - **Read-only.** Never edit the spec. Never dispatch the review as a task: it must not open a branch or a pull request.
 
 ### In Herdr
@@ -70,15 +70,17 @@ file or a brief.
 2. Run the plan checks: every spec acceptance criterion maps to a task; each brief stands alone
    (names no spec or plan file); each gate exercises the behaviour; dependencies are ordered; each
    task is small enough to start; tasks that ship as one PR share a `worker`; each gate rests on an
-   exit code the repo controls. Findings go under Blockers or Suggestions as usual.
-3. **Round 1 only: the sizing check.** For each task, is its tier and effort (its `effort` segment,
-   none means no `--effort` flag) right for the work? Judge from the brief: is the design settled or open, how many modules, how
-   risky, does it need judgment. Prefer the lower tier and lower effort when close. Flag `opus` on a task whose
-   design the brief settles (a migration included), and `haiku` on a task that touches more than
-   one module. Flag `opus` at `medium` or higher, and any `high`, `xhigh` or `max`, whose brief lacks a one-line
-   justification. Also flag a task that needs more effort than it gets. Each is a suggestion
-   (one line, with the task ID and the evidence) unless the tier breaks a plan rule, which is a
-   blocker. Name the change (a tier, or an effort level on the same tier).
+   exit code the repo controls. Also run `profiles.py show --spec <spec> --section Plan` and
+   `--section Build` (same script): check that the plan follows the matching profiles' `## Plan`
+   rules and that their `## Build` rules reached the briefs. Findings go under Blockers or Suggestions as usual.
+3. **Round 1 only: the sizing check.** Do not re-judge the tier. For each task, read the card in the
+   brief's `## Sizing` section and check its facts against the brief: is D really 0 (is the design
+   settled, or does the brief leave a choice open)? Is the gate really strong (V: does a `cmd:` gate
+   exercise the behaviour, or only lint)? Are S, R, N and C right? Flag a missing card, a card that
+   is off the mapping with no `override:`, and an `override:` whose reason does not hold. Also flag
+   `high`, `xhigh` or `max` with no one-line justification. Each is a suggestion (one line, with the
+   task ID and the evidence) unless it breaks a plan rule, which is a blocker. Name the change (the
+   factor and its new value).
 4. Rounds after the first skip step 3. Re-check only what the earlier blockers named, and add
    nothing about sizing.
 5. Output as below, headed `review: <plan name>, round <n>`.
@@ -94,7 +96,9 @@ Spec reviews only, not plan or code mode.
 ## Steps
 
 1. Read the spec. Read every spec it builds on (see its frontmatter and any wikilinks; `[[name]]` is the file `name.md`).
-2. Run the five checks below, using the spec's own words as evidence.
+2. Run the five checks below, plus the `## Review` checks of the matching profiles, using the
+   spec's own words as evidence. Get them with `python3 <absolute path>/skills/review/scripts/profiles.py
+   show --spec <spec> --section Review`. Cite each profile finding as `<profile file name>:<check>`.
 3. Subagent mode: print the result in the format below. In Herdr: write it to the file your prompt names, then send `review: <path>` to the drafter.
 4. Stop. The author fixes the blockers and the user approves. You do not edit the spec, not even to fix a typo.
 

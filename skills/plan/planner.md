@@ -32,24 +32,32 @@ writes an empty file.
    Every spec acceptance criterion maps to at least one task. If the spec has an end-to-end
    criterion that no single slice proves, add a last verification task whose gate is the spec's
    full test and build commands.
-5. **Write one brief per task** to `plans/<prefix>-briefs/T<n>.md` from the brief template. Each
+5. **Apply profiles.** Run `python3 <skill dir>/../review/scripts/profiles.py show --spec <spec>
+   --section Plan` and follow what it prints. A profile's sizing hint for a task kind goes in the
+   brief's Sizing section as `override: profile <file name>: <hint>`. Run it again with
+   `--section Build` and copy each applicable rule into the brief's Boundaries or Repo rules. If two
+   profiles disagree, list it under open questions in the result file.
+   Then **write one brief per task** to `plans/<prefix>-briefs/T<n>.md` from the brief template. Each
    brief stands alone: copy what the worker needs from the spec, and never name the spec or the
    plan file in it.
 6. **Write the tasks file** to `plans/<prefix>-tasks.md` from the tasks template, one line per
-   task, with `status: draft` in its frontmatter and in the plan's. Choose tier and effort by the
-   cost rules in `SKILL.md` ("Tier") and `../run/cost-guidance.md`: prefer lower effort, and put a
-   one-line justification in the brief for `opus medium` and for high, xhigh or max.
+   task, with `status: draft` in its frontmatter and in the plan's. Choose tier, effort and advisor
+   with the sizing card in `SKILL.md` ("Tier"): write the card in each brief's `## Sizing` section and
+   match the line to it. When sizing, if the ledger exists
+   (`${XDG_STATE_HOME:-~/.local/state}/herdr-spec-kit/ledger.jsonl`), run
+   `python3 <skill dir>/../run/scripts/tasks.py stats` and use it for the budget; you may cite what it
+   shows in an `override:` line. Nothing tunes automatically. A departure from the mapping needs an
+   `override:` line; high, xhigh or max need a one-line justification in the brief.
 7. **Lint.** Run `python3 <skill dir>/../run/scripts/tasks.py lint plans/<prefix>-tasks.md` and fix
    every error. Then run `python3 <skill dir>/../run/scripts/tasks.py repos plans/<prefix>-tasks.md`
    and note each repo with `trusted: false`. Do not change the trust state: the person does that.
 8. **Review the plan**, at most two rounds. Each round uses a fresh reviewer that returns findings
    and never edits. **Round two runs only if round one had blockers.** A failed round counts toward
-   the cap. The prompt names the round number: round 1 includes the sizing check (is each task's
-   tier and effort right for the task), later rounds skip it.
+   the cap. The prompt names the round number: round 1 includes the sizing check (are each task's
+   sizing card facts right), later rounds skip it.
    Start the reviewer as a split pane beside your own with `herdr-app do pane.split`, in your
    own tab (reviewer command is `[review] argv` in
-   `~/.config/herdr-spec-kit/config.toml` with the prompt appended, or `["claude", "--model",
-   "opus"]` when there is no config; plan review does not use `[[review.rounds]]` or the
+   `~/.config/herdr-spec-kit/config.toml` with the prompt appended, or `["claude", "--model", "sonnet", "--effort", "medium"]` (Sonnet 5.5 at medium; use Opus for a hard or high-stakes spec) when there is no config; plan review does not use `[[review.rounds]]` or the
    reviewer script; wait and close rules in
    `../run/hc-wait.md`). Find your own pane with `herdr-app ls`. The prompt is:
 

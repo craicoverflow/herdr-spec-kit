@@ -4,7 +4,7 @@ Spec-driven development skills and a task runner for agents in [Herdr](https://h
 
 An idea becomes a spec, the spec becomes a plan and a tasks file, and a Herdr-aware coordinator
 dispatches each task, serially and in dependency order, to the cheapest capable model. It checks a
-gate, retries the same agent once, then raises effort one level, then escalates a tier on failure, and records status in the tasks file. It drives agents with the Herdr Core
+gate, on failure gives the same agent a debugging protocol and one effort level up, then has a cheap triage agent classify the failure before it escalates (at most 3 worker attempts), and records status in the tasks file. It drives agents with the Herdr Core
 `hc` CLI. Each task agent is a sub-agent of the coordinator (`hc run --parent`), so it nests under
 the coordinator in the agents list and has no tab of its own. Agents never create new spaces. They
 report back with `hc send`. It does not depend on `herdr-task`.
@@ -19,8 +19,17 @@ As a Claude Code plugin:
 
 The skills are namespaced by the plugin: `/herdr-spec-kit:interview`, `:spec`, `:review`, `:plan`,
 `:run`, `:build`, `:idea-refine` and `:config`. They refer to each other by short name (`plan`); Claude resolves them. The runner needs Herdr Core
-(`hc`), the Herdr app (`herdr-app`) and `python3` (3.9+) on your PATH, which a plugin cannot install
+(`hc`) and `python3` (3.9+) on your PATH (`herdr-app` too for `spec`, `plan` and `interview`), which a plugin cannot install
 for you.
+
+### Prompt cache
+
+Agents wait a long time between turns, so a 5-minute prompt cache expires. The drafter, the planner and
+the delegated interview agent start with `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`. On API-key billing, start
+your own coordinator session the same way: `CLAUDE_CODE_PROMPT_CACHE_TTL=1h claude` (Claude Code 2.1.242
+or later). A subscription already gets a 1-hour cache in the main session, but the role agents run in
+their own tabs, so they get the variable explicitly. On the installed 2.1.337 the setting was
+confirmed to give 1-hour cache writes (see `docs/spike-results.md`, V5).
 
 After you change the skills, reinstall the plugin or bump its version first.
 
@@ -32,7 +41,7 @@ After you change the skills, reinstall the plugin or bump its version first.
 | 1 | `spec` | Dispatches a drafter agent (model from `[spec]` in your config) that writes and reviews the spec (at most two rounds, optionally a different reviewer model each); the coordinator relays the result and gets your approval. |
 | 1 | `review` | Fresh-context spec review, or plan review in plan mode (round 1 also checks each task's tier is right sized). Blockers and suggestions; never edits. |
 | 2 | `plan` | Writes a thin plan (task index and spec coverage), the tasks file (repo, tier, gate, needs per task) and one stand-alone brief per task that carries the detail. Lints the tasks file with `tasks.py lint`, has a fresh reviewer check the plan (round 1 also checks the tier of each task is right sized) and sets `status: approved` only on your explicit yes. Dispatches one Sonnet medium planner agent in its own Herdr tab, which writes the files and starts the reviewer; the coordinator relays the result and gets your approval. Dispatches no task. |
-| 3 | `run` | The coordinator. Runs each task as an ephemeral sub-agent of itself (recorded as the task's owner) and checks its gate. On a failed gate it retries the same agent once, raises effort one level, then escalates a tier. Reads and writes the tasks file only through `skills/run/scripts/tasks.py`, and checks each repo is trusted by Claude Code before the first dispatch. |
+| 3 | `run` | The coordinator. Runs each task as an ephemeral sub-agent of itself (recorded as the task's owner) and checks its gate. On a failed gate it raises the same agent one effort level, then has a read-only triage agent classify the failure; only a `capability` failure moves up a tier (at most 3 worker attempts). Reads and writes the tasks file only through `skills/run/scripts/tasks.py`, and checks each repo is trusted by Claude Code before the first dispatch. |
 | 3 | `build` | What each worker follows: thin slices, tests first, handoff note. |
 | any | `idea-refine` | Refines a vague idea through divergent and convergent thinking. Copied from [Addy Osmani's agent-skills](https://github.com/addyosmani/agent-skills) (MIT; see `skills/idea-refine/LICENSE`). |
 | any | `config` | Edits your local `config.toml`: models (tiers, planner, spec), the reviewer command, timeouts. Run it with no arguments for a guided session, or with `key = value` to set one key. In Claude Code, invoke it as `/herdr-spec-kit:config`, because `/config` is Claude Code's own command. |
@@ -43,37 +52,86 @@ commit. Coordinators only coordinate, so you can run them from Haiku; on Haiku, 
 `accepted` once you sign it off.
 
 Tiers are `haiku`, `sonnet`, `opus`. Each tier's model is set in your local config (use the
-`config` skill), as are the planner's and the spec drafter's. Effort is not in config: the `plan` skill sets
+`config` skill), as are the planner's and the spec drafter's models and efforts (`[planner] effort`, default `high`;
+`[spec] effort`, default `medium`), and the triage agent (`[triage] model`, default `sonnet`; `[triage] effort`, default `low`). Task effort is not in config: the `plan` skill sets
 an `effort` per task, and a task with none runs with no `--effort` flag. Planning favors low effort to save cost (see [skills/run/cost-guidance.md](skills/run/cost-guidance.md); its pricing
 is cached and must be re-verified). Gates are `cmd:<command>`, `pr` or `manual`. The `pr` gate's rule is not
 shipped: you write it in `~/.config/herdr-spec-kit/gates/pr.md`, which is your own definition of done
-for a PR (see [docs/extending-gates.md](docs/extending-gates.md)).
+for a PR (see [docs/extending-gates.md](docs/extending-gates.md); a GitHub example to copy is [examples/gates/pr.md](examples/gates/pr.md)).
+
+A task line may carry `verify cmd:<command>`: a check that runs after the task's PR is merged, not before.
+It is not a gate. When the run waits on merges it also checks each such PR, runs `tasks.py verify` once
+merged, and records `verified`. A failing check blocks the task and names its log; nothing is rolled back.
+The run is not complete until every `verify` has passed.
 
 ## Status
 
 `plan` and `build` are built around the tasks-file contract, which `skills/run/scripts/tasks.py`
 parses and writes (tests: `python3 -m unittest discover -s tests -v`). `run` is built on the
 findings in [docs/spike-results.md](docs/spike-results.md). Agents are assumed to run in auto mode.
-Not tested live: the long wait timeout (the time left before the attempt cap), the same-agent
-retry, the `pr` gate including a long-running rule, `/clear` recovery, and a spec review with
-`review.rounds` or a non-Claude reviewer. Design notes:
+Run live in [docs/e2e-review-report.md](docs/e2e-review-report.md) (2026-12-07, Haiku workers, a throwaway repo,
+no `herdr-app`): a 5.5 minute wait, the retry ladder (effort raise, triage, a tier-up with an advisor setting), the `pr`
+gate with a stub `gh`, a spec review with two `review.rounds`, and `verify`. Not tested live: a wait longer than the
+1 hour prompt cache, a natural `capability` triage and an advisor call, the `pr` gate against a real PR and CI (or
+a rule that runs for an hour), `/clear` recovery, a non-Claude reviewer, and anything that needs `herdr-app`
+(the spec drafter's `pane.split` reviewers and tabs). Design notes:
 [docs/ideas/herdr-task-runner.md](docs/ideas/herdr-task-runner.md).
 
 ## Config
 
 Run the `config` skill, or copy `config.example.toml` to `~/.config/herdr-spec-kit/config.toml`. It
-holds machine-specific settings: each tier's model (plus the planner and spec drafter models), the reviewer commands, and the timeouts.
+holds machine-specific settings: each tier's model (plus the planner and spec drafter models and efforts), the reviewer commands, and the timeouts.
 The `pr` gate rule is a separate local file, `~/.config/herdr-spec-kit/gates/pr.md`, described in
 [docs/extending-gates.md](docs/extending-gates.md). Never commit your copies.
 
 The config skill can change one key directly: `/herdr-spec-kit:config timeout_minutes = 120` sets
 `gates.pr.timeout_minutes`, and `/herdr-spec-kit:config agent_timeout_minutes = 90` sets the attempt timeout.
 
+### Cost ledger
+
+The `run` skill calls `tasks.py cost` once per attempt. It appends one JSON line (tokens, dollars, minutes, result) to
+`$XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl` (default `~/.local/state/herdr-spec-kit/ledger.jsonl`).
+
+### Worker arguments
+
+`[workers] extra_args` (default `[]`) appends extra arguments to the `claude` command of every worker
+the `run` skill starts. A lean preset: `extra_args = ["--exclude-dynamic-system-prompt-sections"]`.
+Do not add `--disable-slash-commands`: probe V2 showed it breaks `/clear` and `/effort`
+([docs/spike-results.md](docs/spike-results.md)).
+
+The `run` skill passes one `--settings` JSON to every worker. It holds the status line and, when a task has an
+`advisor`, `advisorModel` (probe V4 showed this works on Claude Code 2.1.337; on a version where it does not, the run
+says advisors are unavailable). At a hand-over to the next task of a worker, the coordinator sends `/clear` first,
+unless the next task has the `carry` flag. Cost attribution follows the new transcript that `/clear` starts.
+
+### Status line and board
+
+Each worker shows a status line: `<model>:<effort> · $<cost> · ctx <n>% · cache warm|cold`, plus `FAST` in fast mode and
+`>80k` when a Haiku session passes 80,000 tokens. The same fields are written to
+`$XDG_STATE_HOME/herdr-spec-kit/sessions/<session_id>.json` (default `~/.local/state/herdr-spec-kit/sessions/`).
+To see spend and progress without opening each worker, run `python3 skills/run/scripts/tasks.py board <tasks-file> [--watch] [--interval 2]`
+in a spare terminal. It is read-only and prints one line per task: status, `tier:effort`, cost, context use and what it waits on.
+
+### Domain profiles
+
+A profile is a markdown file you write, with frontmatter `type: profile` and `tags: [..]`, and four
+`##` sections: `Spec` (sections the drafter adds), `Review` (checks the reviewer runs), `Plan`
+(rules for the planner) and `Build` (rules copied into briefs). A spec lists its own `tags`, and
+`skills/review/scripts/profiles.py` matches them to profiles. The kit ships no profiles; an example
+is under `examples/profiles/`.
+
+An example is in `examples/profiles/gitops-argocd.md`; copy it, nothing loads it.
+
+`[profiles] dirs` (a list) sets where profiles are searched. Unset, it means
+`~/.config/herdr-spec-kit/profiles/` and `profiles/` in the current working folder. Setting it
+replaces both; relative entries resolve against the current working folder.
+
 ### Reviewer
 
 The `[review]` table sets `argv`, the command that starts the reviewer in Herdr. The review prompt
 is appended as the last argument. The default is
-`["claude", "--model", "opus"]`; set `["agent", "--model", "gpt-5.6-sol-medium"]` to use the Cursor
+`["claude", "--model", "sonnet", "--effort", "medium"]` (Sonnet 5.5 at medium); use Opus for a hard or
+high-stakes spec; set `["agent", "--model", "gpt-5.6-sol-medium"]` to use the Cursor
 agent CLI. Outside Herdr these settings are ignored.
 
 Spec review can use a different reviewer each round, for example a second model family with
@@ -82,7 +140,7 @@ keeps them but does not set them):
 
 ```toml
 [review]
-argv = ["claude", "--model", "opus"]   # used when there are no rounds
+argv = ["claude", "--model", "sonnet", "--effort", "medium"]   # used when there are no rounds; Sonnet 5.5 at medium is the default, use Opus for a hard or high-stakes spec
 
 [[review.rounds]]   # round 1
 label = "thorough"

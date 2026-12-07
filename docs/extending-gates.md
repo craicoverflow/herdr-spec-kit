@@ -25,12 +25,13 @@ When a task's agent reports `done:` and its handoff names a PR URL, the run skil
 5. Treats that reply as a claim, and checks the PR state itself where it can (for example with `gh pr view`).
 
 The wait is bounded by `[gates.pr] timeout_minutes` in `~/.config/herdr-spec-kit/config.toml`
-(default 120). If the agent does not reply in time, the attempt fails and the run skill escalates a
-tier, with no same-agent retry.
+(default 120). If the agent does not reply in time, the attempt fails and the run skill sends it to
+triage, with no same-agent retry.
 
 The agent sends one report for the gate: `gate: pass`, or `gate: fail <why>`. If your rule asks the agent to
-keep checking for a long time, that is a long-running rule. The kit has not tested how one shows up between
-checks, so keep the rule short, or split it up.
+keep checking for a long time, that is a long-running rule. A rule that ran 90 seconds against a stub `gh` showed as
+`working` in `hc wait` the whole time (see [e2e-review-report.md](e2e-review-report.md)); a rule that runs for an hour
+is untested, so keep the rule short, or split it up.
 
 ## A sample rule
 
@@ -50,6 +51,8 @@ until you cannot make progress.
 When the PR is ready, reply with exactly:  gate: pass
 If you cannot get there, reply with:       gate: fail <one line why>
 ```
+
+A fuller example for GitHub's `gh`, to copy as is, is [examples/gates/pr.md](../examples/gates/pr.md). The kit never loads it.
 
 ## Rules for writing one
 

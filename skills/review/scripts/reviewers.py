@@ -17,7 +17,7 @@ import shutil
 import sys
 
 PLACEHOLDER = "{prompt}"
-DEFAULT_ARGV = ["claude", "--model", "opus"]
+DEFAULT_ARGV = ["claude", "--model", "sonnet", "--effort", "medium"]
 DEFAULT_CONFIG = "~/.config/herdr-spec-kit/config.toml"
 TRIAGE_LINE = re.compile(r"^([BS])\d+ (accept|reject): \S")
 

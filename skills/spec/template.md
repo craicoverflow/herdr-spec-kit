@@ -3,6 +3,7 @@ type: spec
 jira:
 title:
 status: draft
+tags: []
 created:
 plan: "[[<name>-plan]]"
 tasks: "[[<name>-tasks]]"

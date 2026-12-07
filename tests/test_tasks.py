@@ -351,9 +351,12 @@ class Lint(unittest.TestCase):
         + line(3, "needs T1@merged, T2 · repo . · tier opus · gate pr · status done", checked=True)
     )
 
-    def lint(self, body, briefs=(1, 2, 3)):
+    def lint(self, body, briefs=(1, 2, 3), keep_sizing=False):
         fx = Fixture(self, body, status="draft", briefs=briefs)
         code, out, _ = run("lint", fx.path)
+        if not keep_sizing:
+            # Most lint tests are not about the sizing card, whose absence only warns.
+            out["warnings"] = [w for w in out["warnings"] if "'## Sizing' card" not in w]
         return code, out, fx
 
     def test_clean(self):
@@ -374,11 +377,45 @@ class Lint(unittest.TestCase):
         _, task, _ = run("get", fx.path, "T1")
         self.assertEqual(task["spec"], spec)
 
-    def test_missing_effort_warns_but_passes_except_haiku(self):
+    def test_missing_effort_warns_on_every_tier_but_passes(self):
         code, out, _ = self.lint(self.CLEAN)
         self.assertEqual(code, 0)
-        self.assertEqual(len(out["warnings"]), 2)
-        self.assertTrue(all(w.startswith(("T2: ", "T3: ")) for w in out["warnings"]))
+        self.assertEqual(len(out["warnings"]), 3)
+        self.assertTrue(all("no effort segment; the task will run with no --effort flag" in w
+                            for w in out["warnings"]))
+        self.assertTrue(any(w.startswith("T1: ") for w in out["warnings"]))
+
+    def test_haiku_with_effort_is_accepted(self):
+        body = line(1, "repo . · tier haiku · effort medium · gate pr · status pending")
+        code, out, fx = self.lint(body, briefs=(1,))
+        self.assertEqual((code, out), (0, {"ok": True, "errors": [], "warnings": []}))
+        _, task, _ = run("get", fx.path, "T1")
+        self.assertEqual(task["effort"], "medium")
+
+    def test_group_with_mixed_tiers_warns(self):
+        body = (line(1, "worker W1 · repo . · tier haiku · effort medium · gate cmd:true · status pending")
+                + line(2, "needs T1 · worker W1 · repo . · tier sonnet · effort medium · gate pr · status pending"))
+        code, out, _ = self.lint(body, briefs=(1, 2))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["warnings"], ["W1: tasks mix tiers (T1 haiku, T2 sonnet); the group runs on its highest tier"])
+
+    def test_group_with_one_tier_does_not_warn(self):
+        body = (line(1, "worker W1 · repo . · tier sonnet · effort low · gate cmd:true · status pending")
+                + line(2, "needs T1 · worker W1 · repo . · tier sonnet · effort high · gate pr · status pending"))
+        code, out, _ = self.lint(body, briefs=(1, 2))
+        self.assertEqual((code, out["warnings"]), (0, []))
+
+    def test_haiku_low_warns(self):
+        body = line(1, "repo . · tier haiku · effort low · gate pr · status pending")
+        code, out, _ = self.lint(body, briefs=(1,))
+        self.assertEqual(code, 0)
+        self.assertEqual(out["warnings"], ["T1: Haiku at low may skip checks"])
+
+    def test_haiku_attempt_with_effort_lints_clean(self):
+        body = line(1, "repo . · tier haiku · effort medium · gate pr · status running"
+                       " · attempts haiku:high>sonnet:medium")
+        code, out, _ = self.lint(body, briefs=(1,))
+        self.assertEqual((code, out["errors"]), (0, []))
 
     def test_effort_segment_valid_and_exposed(self):
         body = line(1, "repo . · tier opus · effort low · gate pr · status pending")
@@ -387,9 +424,9 @@ class Lint(unittest.TestCase):
         _, task, _ = run("get", fx.path, "T1")
         self.assertEqual(task["effort"], "low")
 
-    def test_bad_effort_and_haiku_effort_fail(self):
+    def test_bad_effort_fails(self):
         body = (line(1, "repo . · tier opus · effort huge · gate pr · status pending")
-                + line(2, "repo . · tier haiku · effort low · gate pr · status pending"))
+                + line(2, "repo . · tier haiku · effort huge · gate pr · status pending"))
         code, out, _ = self.lint(body, briefs=(1, 2))
         self.assertEqual(code, 2)
         self.assertEqual(len(out["errors"]), 2)
@@ -604,10 +641,12 @@ class WorkerTests(unittest.TestCase):
         _, out = self.run_cli("get", f.path, "T2")
         self.assertEqual(out["worker_effort"], "high")
 
-    def test_haiku_attempt_with_effort_is_rejected(self):
+    def test_haiku_attempt_with_effort_is_accepted(self):
         f = self.grouped()
-        code, _ = self.run_cli("set", f.path, "T1", "attempts=+haiku:low")
-        self.assertNotEqual(code, 0)
+        code, _ = self.run_cli("set", f.path, "T1", "attempts=+haiku:high")
+        self.assertEqual(code, 0)
+        _, out = self.run_cli("get", f.path, "T1")
+        self.assertEqual(out["attempts"], ["haiku:high"])
 
     def test_next_task_follows_the_escalated_agent(self):
         f = self.grouped()
@@ -983,6 +1022,443 @@ class GitAndGateTests(unittest.TestCase):
         env = dict(os.environ, CLAUDE_CONFIG_DIR=self.f.root)
         _, out = self.run_cli("repos", self.f.path, env=env)
         self.assertEqual(out["repos"][0]["ask_rules"], ["Bash(rm -rf*)"])
+
+
+class Verify(unittest.TestCase):
+    def test_next_waits_on_verify_pending(self):
+        body = (
+            line(1, "worker W1 · repo . · tier haiku · gate pr · verify cmd:true · status done", checked=True)
+            + line(2, "worker W1 · repo . · tier haiku · gate pr · status done · pr https://x/2", checked=True)
+            + line(3, "repo . · tier haiku · gate pr · verify cmd:true · status done", checked=True)
+        )
+        fx = Fixture(self, body)
+        _, out, _ = run("next", fx.path)
+        self.assertEqual(out["state"], "wait")
+        self.assertEqual(out["verify_pending"], [{"id": "T1", "pr": "https://x/2"}, {"id": "T3", "pr": None}])
+        for tid in ("T1", "T3"):
+            run("set", fx.path, tid, "verified=now")
+        _, out, _ = run("next", fx.path)
+        self.assertEqual((out["state"], out["verify_pending"]), ("complete", []))
+
+    def test_pending_task_not_listed_and_get_shows_keys(self):
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · verify cmd:true · status pending"))
+        _, out, _ = run("next", fx.path)
+        self.assertEqual(out["verify_pending"], [])
+        run("set", fx.path, "T1", "verified=now")
+        _, t, _ = run("get", fx.path, "T1")
+        self.assertEqual(t["verify"], "cmd:true")
+        self.assertRegex(t["verified"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+    def lint(self, rest):
+        fx = Fixture(self, line(1, rest), status="draft", briefs=[1])
+        code, out, _ = run("lint", fx.path)
+        return code, out
+
+    def test_lint_grammar(self):
+        base = "repo . · tier haiku · gate pr · "
+        self.assertEqual(self.lint(base + "verify cmd:true · carry · status pending")[0], 0)
+        for bad in ("verify pr", "verify manual", "verify cmd:"):
+            self.assertEqual(self.lint(base + bad + " · status pending")[0], 2, bad)
+        code, out = self.lint(base + "verify cmd:a · b · status pending")
+        self.assertEqual(code, 2)
+
+    def test_verify_pass_fail_and_missing(self):
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · verify cmd:echo hi · status done", checked=True)
+                     + line(2, "repo . · tier haiku · gate pr · verify cmd:echo bad; false · status done", checked=True)
+                     + line(3, "repo . · tier haiku · gate pr · status done", checked=True))
+        code, out, _ = run("verify", fx.path, "T1")
+        self.assertEqual((code, out["passed"]), (0, True))
+        self.assertIsNotNone(out["verified"])
+        self.assertIn("verified 20", fx.text())
+        code, out, _ = run("verify", fx.path, "T2")
+        self.assertEqual((code, out["passed"]), (5, False))
+        with open(os.path.join(fx.plans, "x-handoffs", "T2-verify.log")) as f:
+            self.assertEqual(f.read(), "bad\n")
+        _, t, _ = run("get", fx.path, "T2")
+        self.assertIsNone(t["verified"])
+        self.assertEqual(run("verify", fx.path, "T3")[0], 1)
+        self.assertEqual(run("verify", fx.path, "T9")[0], 1)
+
+    def test_verify_timeout(self):
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · verify cmd:sleep 30 · status done", checked=True))
+        code, out, _ = run("verify", fx.path, "T1", "--timeout", "1")
+        self.assertEqual((code, out["exit"]), (5, 124))
+
+
+class Cost(unittest.TestCase):
+    SESSION = "11111111-2222-3333-4444-555555555555"
+
+    def setUp(self):
+        body = line(1, "repo . · tier sonnet · gate pr · status running · attempts sonnet:medium"
+                       " · started 2026-12-06T10:00:00Z · session " + self.SESSION)
+        self.fx = Fixture(self, body, prefix="demo")
+        specs = os.path.join(self.fx.root, "specs")
+        os.makedirs(specs)
+        with open(os.path.join(specs, "demo-spec.md"), "w") as f:
+            f.write("---\ntype: spec\ntags:\n  - gitops\n  - argocd\n---\n# x\n")
+        self.cfg = os.path.join(self.fx.root, "claude")
+        self.state = os.path.join(self.fx.root, "state")
+        os.makedirs(os.path.join(self.cfg, "projects", "-some-slug"))
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=self.cfg, XDG_STATE_HOME=self.state)
+        self.ledger = os.path.join(self.state, "herdr-spec-kit", "ledger.jsonl")
+
+    def entry(self, rid, ts, out, model="claude-sonnet-5-5", inp=10, read=1000, w5=100, w1=200):
+        e = {"type": "assistant", "timestamp": ts, "message": {"model": model, "usage": {
+            "input_tokens": inp, "output_tokens": out, "cache_read_input_tokens": read,
+            "cache_creation_input_tokens": w5 + w1,
+            "cache_creation": {"ephemeral_5m_input_tokens": w5, "ephemeral_1h_input_tokens": w1}}}}
+        if rid:
+            e["requestId"] = rid
+        return json.dumps(e)
+
+    def transcript(self, lines):
+        with open(os.path.join(self.cfg, "projects", "-some-slug", self.SESSION + ".jsonl"), "w") as f:
+            f.write("\n".join(lines) + "\n")
+
+    def cost(self):
+        p = subprocess.run([sys.executable, SCRIPT, "cost", self.fx.path, "T1", "--result", "pass"],
+                           capture_output=True, text=True, env=self.env)
+        return p.returncode, (json.loads(p.stdout) if p.stdout.strip() else None), p.stdout
+
+    def ledger_lines(self):
+        with open(self.ledger) as f:
+            return f.read().splitlines()
+
+    def test_149_entries_59_requests(self):
+        lines = []
+        for i in range(59):
+            parts = 3 if i < 31 else 2   # 31*3 + 28*2 = 149
+            for k in range(parts):
+                lines.append(self.entry("req%d" % i, "2026-12-06T10:%02d:00Z" % (i % 60), 5 * (k + 1)))
+        self.assertEqual(len(lines), 149)
+        lines.append(json.dumps({"type": "user", "timestamp": "2026-12-06T10:00:00Z"}))
+        lines.append(self.entry(None, "2026-12-06T10:00:00Z", 99))
+        self.transcript(lines)
+        code, out, stdout = self.cost()
+        self.assertEqual(code, 0)
+        self.assertEqual(out["requests"], 59)
+        total_out = 31 * 15 + 28 * 10
+        self.assertEqual((out["input"], out["cache_write_5m"], out["cache_write_1h"], out["cache_read"], out["output"]),
+                         (590, 5900, 11800, 59000, total_out))
+        per = (10 * 2 + 100 * 2 * 1.25 + 200 * 2 * 2 + 1000 * 2 * 0.05) / 1e6
+        want = 59 * per + total_out * 10 / 1e6
+        self.assertAlmostEqual(out["dollars"], want, places=4)
+        self.assertEqual(out["tags"], ["gitops", "argocd"])
+        self.assertEqual((out["spec"], out["task"], out["attempt"], out["tier"], out["effort"], out["result"]),
+                         ("demo", "T1", 1, "sonnet", "medium", "pass"))
+        self.assertIsNone(out["kind"])
+        self.assertIsNone(out["triage"])
+        ledger = self.ledger_lines()
+        self.assertEqual(len(ledger), 1)
+        self.assertEqual(json.loads(ledger[0]), out)
+        self.assertEqual(stdout.strip(), ledger[0])
+
+    def test_entries_before_started_left_out(self):
+        self.transcript([self.entry("old", "2026-12-06T09:59:59Z", 5), self.entry("new", "2026-12-06T10:00:00Z", 7)])
+        _, out, _ = self.cost()
+        self.assertEqual((out["requests"], out["output"]), (1, 7))
+
+    def test_missing_transcript(self):
+        code, out, _ = self.cost()
+        self.assertEqual(code, 0)
+        self.assertEqual(out["note"], "no transcript")
+        self.assertIsNone(out["dollars"])
+        self.assertIsNone(out["requests"])
+        self.assertEqual(len(self.ledger_lines()), 1)
+
+    def test_unknown_model_gives_null_dollars(self):
+        self.transcript([self.entry("a", "2026-12-06T10:05:00Z", 5, model="claude-mystery-9")])
+        _, out, _ = self.cost()
+        self.assertIsNone(out["dollars"])
+        self.assertIn("claude-mystery-9", out["note"])
+        self.assertEqual(out["requests"], 1)
+
+    def test_haiku_over_100k_uses_higher_rate(self):
+        self.transcript([
+            self.entry("small", "2026-12-06T10:05:00Z", 1000, model="claude-haiku-5-5", inp=0, read=1000, w5=0, w1=0),
+            self.entry("big", "2026-12-06T10:06:00Z", 1000, model="claude-haiku-5-5", inp=0, read=150000, w5=0, w1=0)])
+        _, out, _ = self.cost()
+        small = (1000 * 0.10 * 0.05 + 1000 * 0.50) / 1e6
+        big = (150000 * 0.50 * 0.05 + 1000 * 2.50) / 1e6
+        self.assertAlmostEqual(out["dollars"], small + big, places=6)
+
+    def test_follows_clear_to_the_derived_transcript(self):
+        self.transcript([self.entry("a", "2026-12-06T10:05:00Z", 5)])
+        folder = os.path.join(self.cfg, "projects", "-some-slug")
+        new = "99999999-0000-0000-0000-000000000000"
+        other = "88888888-0000-0000-0000-000000000000"
+        derived = {"type": "derived-from", "v": 1, "sessionId": new,
+                   "sessions": [{"type": "claude_code_session", "id": self.SESSION, "via": "clear"}]}
+        with open(os.path.join(folder, new + ".jsonl"), "w") as f:
+            f.write(json.dumps(derived) + "\n" + self.entry("b", "2026-12-06T10:10:00Z", 7) + "\n"
+                    + self.entry("a", "2026-12-06T10:05:00Z", 3) + "\n")
+        with open(os.path.join(folder, other + ".jsonl"), "w") as f:   # an unrelated session
+            f.write(self.entry("c", "2026-12-06T10:11:00Z", 100) + "\n")
+        _, out, _ = self.cost()
+        self.assertEqual((out["requests"], out["output"]), (2, 12))
+
+    def test_advisor_iterations_priced_at_advisor_rates(self):
+        e = json.loads(self.entry("a", "2026-12-06T10:05:00Z", 100, model="claude-haiku-5-5", inp=0, read=0, w5=0, w1=0))
+        e["message"]["usage"]["iterations"] = [
+            {"type": "message", "input_tokens": 0, "output_tokens": 100},
+            {"type": "advisor_message", "model": "claude-opus-5-5", "input_tokens": 40000, "output_tokens": 800}]
+        self.transcript([json.dumps(e)])
+        _, out, _ = self.cost()
+        want = 100 * 0.50 / 1e6 + (40000 * 4 + 800 * 20) / 1e6
+        self.assertAlmostEqual(out["dollars"], want, places=6)
+        self.assertEqual(out["output"], 100)
+
+    def test_advisor_unknown_model_gives_null_dollars(self):
+        e = json.loads(self.entry("a", "2026-12-06T10:05:00Z", 5))
+        e["message"]["usage"]["iterations"] = [{"type": "advisor_message", "model": "claude-x-1", "input_tokens": 1, "output_tokens": 1}]
+        self.transcript([json.dumps(e)])
+        _, out, _ = self.cost()
+        self.assertIsNone(out["dollars"])
+        self.assertIn("claude-x-1", out["note"])
+
+    def test_session_can_be_set(self):
+        code, task, _ = run("set", self.fx.path, "T1", "session=aaaa")
+        self.assertEqual((code, task["session"]), (0, "aaaa"))
+        self.assertIn("session aaaa", self.fx.text())
+
+    def test_triage_accepts_four_classes_only_and_clears(self):
+        for c in ("brief", "environment", "flaky", "capability"):
+            code, task, _ = run("set", self.fx.path, "T1", "triage=" + c)
+            self.assertEqual((code, task["triage"]), (0, c))
+            self.assertIn("triage " + c, self.fx.text())
+        code, _, err = run("set", self.fx.path, "T1", "triage=bogus")
+        self.assertEqual(code, 1)
+        for c in ("brief", "environment", "flaky", "capability"):
+            self.assertIn(c, err)
+        code, task, _ = run("set", self.fx.path, "T1", "triage=")
+        self.assertEqual(code, 0)
+        self.assertNotIn("triage", self.fx.text())
+
+    def test_cost_carries_triage_class(self):
+        _, out, _ = self.cost()
+        self.assertIsNone(out["triage"])
+        run("set", self.fx.path, "T1", "triage=flaky")
+        _, out, _ = self.cost()
+        self.assertEqual(out["triage"], "flaky")
+
+
+class Sizing(unittest.TestCase):
+    def check(self, factors, tier, effort, advisor="none", override=None, budget="$0.02",
+              line_tier=None, line_effort=None, line_advisor=None, card=True):
+        d, sc, v, r, n, c = factors
+        text = GOOD_BRIEF.format(n=1)
+        if card:
+            text += "\n## Sizing\n\nD%d S%d V%d R%d N%d C%d \u2192 %s:%s \u00b7 advisor %s \u00b7 budget %s\n" % (
+                d, sc, v, r, n, c, tier, effort, advisor, budget)
+            if override:
+                text += "override: %s\n" % override
+        lt, le, la = line_tier or tier, line_effort or effort, line_advisor or advisor
+        seg = "" if la == "none" and line_advisor is None else " \u00b7 advisor " + la
+        fx = Fixture(self, line(1, "repo . \u00b7 tier %s \u00b7 effort %s%s \u00b7 gate cmd:true \u00b7 status pending" % (lt, le, seg)),
+                     status="draft")
+        fx.write_brief(1, text)
+        code, out, _ = run("lint", fx.path)
+        return code, out
+
+    def ok(self, *a, **k):
+        code, out = self.check(*a, **k)
+        self.assertEqual((code, out["errors"]), (0, []))
+        return out
+
+    def bad(self, *a, **k):
+        code, out = self.check(*a, **k)
+        self.assertEqual(code, 2, out)
+        return out["errors"]
+
+    def test_tier_haiku(self):
+        self.ok((0, 0, 1, 0, 0, 0), "haiku", "medium")
+        self.bad((0, 0, 2, 0, 0, 0), "haiku", "high")
+
+    def test_tier_opus(self):
+        self.ok((2, 1, 0, 0, 0, 0), "opus", "medium")
+        self.ok((2, 0, 0, 1, 0, 0), "opus", "medium")
+
+    def test_tier_sonnet_default_and_mismatch(self):
+        self.ok((1, 1, 0, 0, 0, 0), "sonnet", "medium", "opus")
+        self.assertTrue(self.bad((1, 1, 0, 0, 0, 0), "opus", "medium", "opus"))
+
+    def test_effort_plus_one_each(self):
+        self.ok((0, 1, 2, 0, 0, 0), "sonnet", "high")
+        self.ok((0, 1, 0, 2, 0, 0), "sonnet", "high", "none")
+        self.ok((0, 1, 0, 0, 2, 0), "sonnet", "high")
+        self.assertTrue(self.bad((0, 1, 0, 0, 0, 0), "sonnet", "high"))
+
+    def test_effort_capped_at_high_without_override(self):
+        self.ok((0, 1, 2, 2, 0, 0), "sonnet", "high", "opus")
+        errs = self.bad((0, 1, 2, 2, 0, 0), "sonnet", "xhigh", "opus")
+        self.assertTrue(any("override" in e for e in errs))
+        self.ok((0, 1, 2, 2, 0, 0), "sonnet", "xhigh", "opus", override="long agentic run")
+
+    def test_narrow_open_design_at_least_high(self):
+        self.ok((2, 0, 0, 0, 0, 0), "sonnet", "high", "opus")
+        self.assertTrue(self.bad((2, 0, 0, 0, 0, 0), "sonnet", "medium", "opus"))
+
+    def test_sonnet_low_exemption(self):
+        self.ok((0, 0, 0, 0, 1, 0), "sonnet", "low")
+        self.ok((0, 0, 0, 0, 1, 0), "sonnet", "medium")
+        self.assertTrue(self.bad((0, 0, 0, 0, 1, 1), "sonnet", "low"))
+        self.assertTrue(self.bad((0, 0, 0, 0, 2, 0), "sonnet", "low"))
+
+    def test_advisor_rules(self):
+        self.ok((1, 0, 0, 0, 0, 0), "sonnet", "medium", "opus")
+        self.ok((0, 1, 1, 2, 0, 0), "sonnet", "high", "opus")
+        self.ok((0, 1, 0, 2, 0, 0), "sonnet", "high", "none")
+        self.ok((0, 0, 0, 2, 0, 0), "haiku", "high", "sonnet")
+        self.assertTrue(self.bad((0, 1, 0, 0, 0, 0), "sonnet", "medium", "opus"))
+
+    def test_card_and_line_mismatch_is_error_even_with_override(self):
+        errs = self.bad((0, 1, 0, 0, 0, 0), "sonnet", "medium", override="because", line_effort="high")
+        self.assertTrue(any("differs from the sizing card" in e for e in errs))
+        errs = self.bad((1, 0, 0, 0, 0, 0), "sonnet", "medium", "opus", line_advisor="none")
+        self.assertTrue(any("differs from the sizing card" in e for e in errs))
+
+    def test_off_mapping_needs_override(self):
+        errs = self.bad((0, 1, 0, 0, 0, 0), "opus", "high")
+        self.assertTrue(any("differs from the mapping" in e for e in errs))
+        self.ok((0, 1, 0, 0, 0, 0), "opus", "high", override="profile gitops: opus for Argo CD")
+
+    def test_no_card_warns_only(self):
+        code, out = self.check((0, 0, 0, 0, 0, 0), "haiku", "medium", card=False)
+        self.assertEqual((code, out["errors"]), (0, []))
+        self.assertTrue(any("Sizing" in w for w in out["warnings"]))
+
+    def test_unparsable_card_is_error(self):
+        fx = Fixture(self, line(1, "repo . \u00b7 tier haiku \u00b7 effort medium \u00b7 gate cmd:true \u00b7 status pending"), status="draft")
+        fx.write_brief(1, GOOD_BRIEF.format(n=1) + "\n## Sizing\n\nD9 nonsense\n")
+        code, out, _ = run("lint", fx.path)
+        self.assertEqual(code, 2)
+        self.assertTrue(any("cannot be parsed" in e for e in out["errors"]))
+
+    def test_kind_and_advisor_segments_parse_and_cost_records_them(self):
+        body = line(1, "repo . \u00b7 tier sonnet \u00b7 effort medium \u00b7 advisor opus \u00b7 kind refactor \u00b7 gate cmd:true \u00b7 status running \u00b7 attempts sonnet:medium")
+        fx = Fixture(self, body, status="approved")
+        fx.write_brief(1, GOOD_BRIEF.format(n=1) + "\n## Sizing\n\nD1 S0 V0 R0 N0 C0 \u2192 sonnet:medium \u00b7 advisor opus \u00b7 budget $0.07\n")
+        code, task, _ = run("get", fx.path, "T1")
+        self.assertEqual((code, task["advisor"], task["kind"]), (0, "opus", "refactor"))
+        state = os.path.join(fx.root, "state")
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=os.path.join(fx.root, "claude"), XDG_STATE_HOME=state)
+        p = subprocess.run([sys.executable, SCRIPT, "cost", fx.path, "T1", "--result", "pass"],
+                           capture_output=True, text=True, env=env)
+        out = json.loads(p.stdout)
+        self.assertEqual((out["kind"], out["advisor"], out["budget"]), ("refactor", "opus", 0.07))
+
+
+class Board(unittest.TestCase):
+    SESSION = "99999999-2222-3333-4444-555555555555"
+
+    def setUp(self):
+        body = (
+            line(1, "repo . · tier haiku · gate pr · status done · pr https://x/1", checked=True)
+            + line(2, "needs T1 · repo . · tier sonnet · effort high · gate pr · status running · session " + self.SESSION)
+            + line(3, "needs T2 · repo . · tier opus · gate pr · status pending")
+            + line(4, "repo . · tier haiku · gate pr · status blocked")
+            + line(5, "needs T1@merged · repo . · tier haiku · gate pr · status pending")
+            + line(6, "repo . · tier haiku · gate pr · verify cmd:true · status done · pr https://x/6", checked=True)
+        )
+        self.fx = Fixture(self, body, prefix="demo")
+        self.state = os.path.join(self.fx.root, "state")
+        self.env = dict(os.environ, XDG_STATE_HOME=self.state, CLAUDE_CONFIG_DIR=os.path.join(self.fx.root, "c"))
+
+    def board(self, *extra):
+        p = subprocess.run([sys.executable, SCRIPT, "board", self.fx.path] + list(extra),
+                           capture_output=True, text=True, env=self.env)
+        return p.returncode, p.stdout.splitlines()
+
+    def test_fields(self):
+        base = os.path.join(self.state, "herdr-spec-kit")
+        os.makedirs(os.path.join(base, "sessions"))
+        with open(os.path.join(base, "ledger.jsonl"), "w") as f:
+            f.write(json.dumps({"spec": "demo", "task": "T1", "dollars": 0.5}) + "\n")
+            f.write(json.dumps({"spec": "demo", "task": "T2", "dollars": 0.25}) + "\n")
+            f.write(json.dumps({"spec": "demo", "task": "T2", "dollars": None}) + "\n")
+            f.write(json.dumps({"spec": "other", "task": "T4", "dollars": 9}) + "\n")
+        with open(os.path.join(base, "sessions", self.SESSION + ".json"), "w") as f:
+            json.dump({"cost": 1.0, "context_pct": 41.6}, f)
+        code, lines = self.board()
+        self.assertEqual(code, 0)
+        self.assertEqual(lines, [
+            "T1  done  haiku  $0.50  ctx -%",
+            "T2  running  sonnet:high  $1.00  ctx 42%",
+            "T3  pending  opus  $-  ctx -%  T2",
+            "T4  blocked  haiku  $-  ctx -%  person",
+            "T5  pending  haiku  $-  ctx -%  PR https://x/1",
+            "T6  done  haiku  $-  ctx -%  PR https://x/6",
+        ])
+
+    def test_ledger_exceeds_session(self):
+        base = os.path.join(self.state, "herdr-spec-kit")
+        os.makedirs(os.path.join(base, "sessions"))
+        with open(os.path.join(base, "ledger.jsonl"), "w") as f:
+            f.write(json.dumps({"spec": "demo", "task": "T2", "dollars": 2.0}) + "\n")
+        with open(os.path.join(base, "sessions", self.SESSION + ".json"), "w") as f:
+            json.dump({"cost": 0.5, "context_pct": 10}, f)
+        self.assertIn("T2  running  sonnet:high  $2.00  ctx 10%", self.board()[1])
+
+    def test_missing_files(self):
+        code, lines = self.board()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(lines), 6)
+        self.assertEqual(lines[1], "T2  running  sonnet:high  $-  ctx -%")
+
+    def test_watch_arguments_parse(self):
+        p = subprocess.run([sys.executable, SCRIPT, "board", self.fx.path, "--interval", "x"],
+                           capture_output=True, text=True, env=self.env)
+        self.assertNotEqual(p.returncode, 0)
+
+
+class Stats(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="stats-test-")
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.env = dict(os.environ, XDG_STATE_HOME=self.dir)
+        self.ledger = os.path.join(self.dir, "herdr-spec-kit", "ledger.jsonl")
+
+    def write(self, rows, extra=""):
+        os.makedirs(os.path.dirname(self.ledger), exist_ok=True)
+        with open(self.ledger, "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows) + extra)
+
+    def stats(self, *args):
+        p = subprocess.run([sys.executable, SCRIPT, "stats"] + list(args), capture_output=True, text=True, env=self.env)
+        return p.returncode, p.stdout.splitlines()
+
+    def row(self, kind, tier, effort, attempt=1, result="pass", dollars=0.1, requests=10, budget=None):
+        return {"kind": kind, "tier": tier, "effort": effort, "attempt": attempt, "result": result,
+                "dollars": dollars, "requests": requests, "budget": budget}
+
+    def test_missing_ledger(self):
+        self.assertEqual(self.stats(), (0, ["no ledger"]))
+
+    def test_lines_and_numbers(self):
+        rows = [self.row("docs", "sonnet", "medium", dollars=0.10, requests=4, budget=0.05),
+                self.row("docs", "sonnet", "medium", result="fail", dollars=0.30, requests=8, budget=0.07),
+                self.row("docs", "sonnet", "medium", attempt=2, dollars=None, requests=12),
+                self.row("docs", "sonnet", "medium", dollars=0.20, requests=None),
+                self.row(None, "haiku", None, attempt=2)]
+        self.write(rows, "\nnot json\n")
+        code, lines = self.stats()
+        self.assertEqual(code, 0)
+        self.assertEqual(lines, [
+            "docs  sonnet:medium  n=4  first-try pass=67%  median $0.2000  p75 requests=12  budget $0.06",
+            "none  haiku  n=1  first-try pass=-  median $0.1000  p75 requests=10  budget $-"])
+
+    def test_at_most_30_lines(self):
+        self.write([self.row("k%d" % i, "sonnet", "low") for i in range(40)])
+        _, lines = self.stats()
+        self.assertEqual(len(lines), 30)
+
+    def test_kind_filter(self):
+        self.write([self.row("a", "sonnet", "low"), self.row("b", "sonnet", "low"), self.row(None, "opus", "high")])
+        _, lines = self.stats("--kind", "b")
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("b  sonnet:low  n=1"))
+        _, lines = self.stats("--kind", "none")
+        self.assertTrue(lines[0].startswith("none  opus:high"))
 
 
 if __name__ == "__main__":

@@ -1,8 +1,22 @@
 #!/usr/bin/env python3
 """Read and update a herdr-spec-kit tasks file (plans/<prefix>-tasks.md).
 
-A task line may carry an optional `effort <level>` segment (planner-written). `attempts` records
+A task line may carry an optional `effort <level>` segment (planner-written, any tier). `attempts` records
 each attempt as `<tier>` or `<tier>:<effort>`, so cost can be reviewed afterwards.
+
+A task line may also carry `advisor <model>` and `kind <label>`. `lint` reads each brief's `## Sizing` card
+(`D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02`, optional `override: <reason>`) and checks the
+line against the card and the card against a fixed mapping; a missing card only warns.
+
+A task line may carry `verify cmd:<command>` (a check that runs after the PR is merged; `cmd:` only) and the
+valueless flag `carry`. Runner key `verified` (a time, `set ... verified=now`) records that the check passed;
+`next` lists done tasks with `verify` and no `verified` in `verify_pending` and returns `wait` while any remain.
+
+`board` prints one text line per task, read-only: `T<n>  <status>  <tier:effort>  $<cost>  ctx <pct>%  <waiting on>`.
+Cost is the task's ledger dollars plus, for the running task, its status-line session cost
+($XDG_STATE_HOME/herdr-spec-kit/sessions/<session>.json, following `/clear` to new sessions) minus the ledger
+dollars already recorded for the task; `$-` when there is no data. Missing ledger or session files are not errors.
+`--watch` redraws every `--interval` seconds until Ctrl-C (exit 0).
 
 The only code that parses or writes task lines. Standard library only, Python 3.9+.
 
@@ -15,27 +29,38 @@ The only code that parses or writes task lines. Standard library only, Python 3.
     tasks.py restore <tasks-file> T<n>
     tasks.py reset   <tasks-file> T<n>
     tasks.py gate    <tasks-file> T<n>
+    tasks.py verify  <tasks-file> T<n>
+    tasks.py cost    <tasks-file> T<n> --result pass|fail|timeout|exit
+    tasks.py board   <tasks-file> [--watch] [--interval 2]
+    tasks.py stats   [--kind <k>]
 
 JSON goes to stdout, errors to stderr. Exit codes: 0 ok, 1 usage error or unknown task,
 2 grammar or lint errors, 3 tasks file not approved (next only), 4 git refused (branch, restore, reset),
-5 the gate command failed (gate).
+5 the gate or verify command failed (gate, verify). Runner key `triage` is one of brief, environment, flaky, capability
+(empty clears it); `cost` copies it into the ledger line. `cost` appends one line to the ledger
+($XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl) and exits 0, also when the transcript is missing.
 """
 
 import argparse
 import datetime
+import glob
 import json
+import math
 import os
 import re
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
+import time
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
-KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head")
-RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head")
+KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "carry")
+RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "verified")
+TRIAGE_CLASSES = ("brief", "environment", "flaky", "capability")
 STATUSES = ("pending", "running", "waiting", "done", "accepted", "blocked")
 PASSED = ("done", "accepted")
 TIERS = ("haiku", "sonnet", "opus")
@@ -47,6 +72,10 @@ ID_RE = re.compile(r"^T(\d+)$")
 WORKER_RE = re.compile(r"^W\d+$")
 NEED_RE = re.compile(r"^T(\d+)(?:@(pr-ready|merged))?$")
 LINK_RES = (re.compile(r"^\[\[.+-briefs/T(\d+)\]\]$"), re.compile(r"^\[\[.+-plan#Task (\d+)\]\]$"))
+SIZING_RE = re.compile(r"^## Sizing\s*$", re.M)
+CARD_RE = re.compile(
+    r"D([0-2])\s+S([0-2])\s+V([0-2])\s+R([0-2])\s+N([0-2])\s+C([0-2])\s*(?:→|->)\s*"
+    r"(\w+):(\w+)\s*·\s*advisor\s+(\w+)\s*·\s*budget\s*\$\s*([0-9]+(?:\.[0-9]+)?)")
 HANDOFF_RE = re.compile(r"^## Handoff\s*$", re.M)
 
 
@@ -260,6 +289,8 @@ class TasksFile:
             "repo_abs": self.repo_abs(t.get("repo")),
             "tier": t.get("tier"),
             "effort": t.get("effort"),
+            "advisor": t.get("advisor"),
+            "kind": t.get("kind"),
             "worker": t.get("worker"),
             "group": [x.id for x in group],
             "last_in_group": group[-1].id == t.id,
@@ -277,6 +308,11 @@ class TasksFile:
             "tab": t.get("tab") or None,
             "term": t.get("term") or None,
             "started": started or None,
+            "session": t.get("session") or None,
+            "triage": t.get("triage") or None,
+            "verify": t.get("verify") or None,
+            "verified": t.get("verified") or None,
+            "carry": t.find("carry") is not None,
             "elapsed_seconds": int((now_utc() - st).total_seconds()) if st else None,
             "spec": self.doc_path("specs", "-spec.md"),
             "plan": self.doc_path("plans", "-plan.md"),
@@ -308,6 +344,11 @@ def fail_grammar(tf):
     for e in tf.errors:
         print(e, file=sys.stderr)
     return 2
+
+
+def verify_pr(tf, t):
+    """The task's own PR, else the PR of the last task of its worker group, else None."""
+    return t.get("pr") or tf.group(t)[-1].get("pr") or None
 
 
 def cmd_next(tf, merged):
@@ -342,6 +383,8 @@ def cmd_next(tf, merged):
             for i, _ in unmet:
                 merge_pending.append({"id": t.id, "needs": i, "pr": tf.by_id[i].get("pr") or None})
 
+    verify_pending = [{"id": t.id, "pr": verify_pr(tf, t)} for t in tasks
+                      if status[t.id] in PASSED and t.get("verify") and not t.get("verified")]
     running, blocked, waiting = ids("running"), ids("blocked"), ids("waiting")
     task = None
     if running:
@@ -350,7 +393,7 @@ def cmd_next(tf, merged):
         state = "blocked"
     elif ready is not None:
         state, task = "ready", ready
-    elif pending or waiting:
+    elif pending or waiting or verify_pending:
         state = "wait"
     else:
         state = "complete"
@@ -362,6 +405,7 @@ def cmd_next(tf, merged):
         "waiting": waiting,
         "unaccepted": ids("done"),
         "merge_pending": merge_pending,
+        "verify_pending": verify_pending,
         "pending": len(pending),
     })
     return 0
@@ -382,8 +426,6 @@ def check_tiers(value):
             raise Usage("bad tier %r in attempts (one of %s)" % (tier, ", ".join(TIERS)))
         if ":" in attempt and effort not in EFFORTS:
             raise Usage("bad effort %r in attempts (one of %s)" % (effort, ", ".join(EFFORTS)))
-        if tier == "haiku" and effort:
-            raise Usage("haiku has no effort setting (attempt %r)" % attempt)
 
 
 def cmd_set(tf, tid, pairs):
@@ -402,11 +444,13 @@ def cmd_set(tf, tid, pairs):
                 raise Usage("bad status %r (one of %s)" % (value, ", ".join(STATUSES)))
         elif key == "attempts" and value and value != "-":
             check_tiers(value[1:] if value.startswith("+") else value)
-        elif key == "started" and value:
+        elif key == "triage" and value and value not in TRIAGE_CLASSES:
+            raise Usage("bad triage class %r (one of %s)" % (value, ", ".join(TRIAGE_CLASSES)))
+        elif key in ("started", "verified") and value:
             if value == "now":
                 value = now_utc().strftime(TIME_FMT)
             elif parse_time(value) is None:
-                raise Usage("started must be now or YYYY-MM-DDTHH:MM:SSZ")
+                raise Usage("%s must be now or YYYY-MM-DDTHH:MM:SSZ" % key)
         changes.append((key, value))
 
     if ("status", "accepted") in changes and t.get("status") not in PASSED:
@@ -492,6 +536,96 @@ def lint_groups(tf):
     return errors
 
 
+def read_card(text):
+    """The brief's sizing card: None (no `## Sizing` section), "bad" (unparsable) or a dict
+    with the factors, tier, effort, advisor, budget and whether an `override:` reason is given."""
+    m = SIZING_RE.search(text)
+    if m is None:
+        return None
+    body = text[m.end():]
+    nxt = re.search(r"^## ", body, re.M)
+    if nxt:
+        body = body[:nxt.start()]
+    card = None
+    override = False
+    for ln in body.splitlines():
+        ln = ln.strip()
+        if ln.lower().startswith("override:"):
+            override = bool(ln[len("override:"):].strip())
+            continue
+        c = CARD_RE.search(ln)
+        if c and card is None:
+            card = c
+    if card is None:
+        return "bad"
+    d, sc, v, r_, n, c_ = (int(x) for x in card.groups()[:6])
+    return {"D": d, "S": sc, "V": v, "R": r_, "N": n, "C": c_, "tier": card.group(7),
+            "effort": card.group(8), "advisor": card.group(9), "budget": float(card.group(10)),
+            "override": override}
+
+
+def sizing_mapping(c):
+    """The fixed rubric: (tier, effort, advisor, low_ok) the factors imply. Effort is capped at
+    `high` unless the brief gives an `override:`; low_ok says `sonnet` may be at `low`."""
+    d, s, v, r_, n, ctx = c["D"], c["S"], c["V"], c["R"], c["N"], c["C"]
+    if d == 0 and s == 0 and n == 0 and ctx == 0 and v <= 1:
+        tier = "haiku"
+    elif d == 2 and (r_ >= 1 or s >= 1):
+        tier = "opus"
+    else:
+        tier = "sonnet"
+    level = 1 + (v == 2) + (r_ == 2) + (n == 2)
+    if d == 2 and r_ == 0 and s == 0:
+        level = max(level, 2)
+    effort = EFFORTS[min(level, 2)]
+    low_ok = tier == "sonnet" and d == s == v == r_ == ctx == 0 and n <= 1
+    if tier == "sonnet" and (d == 1 or (r_ == 2 and v >= 1) or (d == 2 and r_ == 0 and s == 0)):
+        advisor = "opus"
+    elif tier == "haiku" and r_ == 2:
+        advisor = "sonnet"
+    else:
+        advisor = "none"
+    return tier, effort, advisor, low_ok
+
+
+def lint_sizing(t, card, errors, warnings):
+    name = t.id
+    if card is None:
+        warnings.append("%s: brief has no '## Sizing' card" % name)
+        return
+    if card == "bad":
+        errors.append("%s: the '## Sizing' card is present but cannot be parsed" % name)
+        return
+    line_vals = (t.get("tier"), t.get("effort"), t.get("advisor") or "none")
+    card_vals = (card["tier"], card["effort"], card["advisor"])
+    if line_vals != card_vals:
+        errors.append("%s: task line (tier %s, effort %s, advisor %s) differs from the sizing card (%s, %s, %s)"
+                      % ((name,) + tuple(str(x) for x in line_vals) + card_vals))
+    tier, effort, advisor, low_ok = sizing_mapping(card)
+    ok_efforts = {effort} | ({"low"} if low_ok else set())
+    if not card["override"] and (card["tier"] != tier or card["effort"] not in ok_efforts
+                                 or card["advisor"] != advisor):
+        errors.append("%s: the sizing card (%s, %s, advisor %s) differs from the mapping (%s, %s, advisor %s); "
+                      "fix it or add an 'override: <reason>' line"
+                      % (name, card["tier"], card["effort"], card["advisor"], tier, effort, advisor))
+
+
+def lint_group_tiers(tf):
+    """Warn when tasks that share a worker have different tiers: the group runs on its highest."""
+    groups = {}
+    for t in tf.tasks():
+        w = t.get("worker")
+        if w and WORKER_RE.match(w):
+            groups.setdefault(w, []).append(t)
+    out = []
+    for worker, members in groups.items():
+        tiers = [t.get("tier") for t in members]
+        if len({x for x in tiers if x}) > 1:
+            out.append("%s: tasks mix tiers (%s); the group runs on its highest tier"
+                       % (worker, ", ".join("%s %s" % (t.id, t.get("tier")) for t in members)))
+    return out
+
+
 def lint(tf):
     errors = list(tf.errors)
     warnings = []
@@ -522,9 +656,9 @@ def lint(tf):
         if effort is not None:
             if effort not in EFFORTS:
                 err("bad effort %r (one of %s)" % (effort, ", ".join(EFFORTS)))
-            elif tier == "haiku":
-                err("haiku has no effort setting")
-        elif tier in TIERS and tier != "haiku":
+            elif tier == "haiku" and effort == "low":
+                warnings.append("%s: Haiku at low may skip checks" % name)
+        elif tier in TIERS:
             warnings.append("%s: no effort segment; the task will run with no --effort flag" % name)
         status = t.get("status")
         if status is not None and status not in STATUSES:
@@ -548,6 +682,20 @@ def lint(tf):
                     if word not in KEYWORDS and not ID_RE.match(word):
                         err("segment %r after the gate: a gate command cannot contain ' · '"
                             % t.segments[i])
+        verify = t.get("verify")
+        if verify is not None:
+            if not verify.startswith("cmd:") or verify == "cmd:":
+                err("bad verify %r (cmd:<command> only)" % verify)
+            else:
+                i = t.find("verify") + 1
+                if i < len(t.segments):
+                    word = t.segments[i].split(" ", 1)[0]
+                    if word not in KEYWORDS and not ID_RE.match(word):
+                        err("segment %r after verify: a verify command cannot contain ' · '"
+                            % t.segments[i])
+        carry_i = t.find("carry")
+        if carry_i is not None and t.segments[carry_i] != "carry":
+            err("carry is a flag with no value")
         if t.checked != (status in PASSED):
             err("box is %s but status is %s; tick the box if and only if status done or accepted"
                 % ("ticked" if t.checked else "unticked", status))
@@ -566,8 +714,10 @@ def lint(tf):
                 for word in ("-spec.md", "-plan.md"):
                     if word in text:
                         err("brief names a %s file; briefs must stand alone" % word)
+                lint_sizing(t, read_card(text), errors, warnings)
 
     errors.extend(lint_groups(tf))
+    warnings.extend(lint_group_tiers(tf))
 
     # Cycles in needs.
     graph = {}
@@ -931,6 +1081,26 @@ def cmd_reset(tf, tid):
     return 0
 
 
+def run_check(tf, t, command, suffix, timeout):
+    """Run a shell command in the task's repo, output to <handoffs>/T<n>-<suffix>.log."""
+    log = os.path.join(os.path.dirname(tf.handoff_path(t)), "%s-%s.log" % (t.id, suffix))
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    cwd = tf.repo_abs(t.get("repo"))
+    if cwd is None or not os.path.isdir(cwd):
+        raise Usage("%s: repo %s is not a folder" % (t.id, cwd))
+    with open(log, "wb") as f:
+        # Its own process group, so a timeout also ends what the command started.
+        proc = subprocess.Popen(["bash", "-c", command], cwd=cwd, stdin=subprocess.DEVNULL,
+                                stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            code = 124
+    return code, log
+
+
 def cmd_gate(tf, tid, timeout):
     """Run a cmd gate. Output goes to a log, so the coordinator never has to read it."""
     if tf.errors:
@@ -939,23 +1109,388 @@ def cmd_gate(tf, tid, timeout):
     gate = t.get("gate") or ""
     if not gate.startswith("cmd:"):
         raise Usage("%s has no cmd gate" % tid)
-    log = os.path.join(os.path.dirname(tf.handoff_path(t)), "%s-gate.log" % t.id)
-    os.makedirs(os.path.dirname(log), exist_ok=True)
-    cwd = tf.repo_abs(t.get("repo"))
-    if cwd is None or not os.path.isdir(cwd):
-        raise Usage("%s: repo %s is not a folder" % (tid, cwd))
-    with open(log, "wb") as f:
-        # Its own process group, so a timeout also ends what the command started.
-        proc = subprocess.Popen(["bash", "-c", gate[4:]], cwd=cwd, stdin=subprocess.DEVNULL,
-                                stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            code = proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
-            code = 124
+    code, log = run_check(tf, t, gate[4:], "gate", timeout)
     emit({"passed": code == 0, "exit": code, "log": log})
     return 0 if code == 0 else 5
+
+
+def cmd_verify(tf, tid, timeout):
+    """Run a task's post-merge verify command; record `verified` on a pass."""
+    if tf.errors:
+        return fail_grammar(tf)
+    t = tf.task(tid)
+    verify = t.get("verify") or ""
+    if not verify.startswith("cmd:") or verify == "cmd:":
+        raise Usage("%s has no verify segment" % tid)
+    code, log = run_check(tf, t, verify[4:], "verify", timeout)
+    if code != 0:
+        print("tasks.py: verify failed for %s (exit %d); log: %s" % (tid, code, log), file=sys.stderr)
+        emit({"passed": False, "exit": code, "log": log})
+        return 5
+    t.put("verified", now_utc().strftime(TIME_FMT))
+    tf.write_line(t)
+    out = tf.obj(t)
+    out.update({"passed": True, "exit": 0, "log": log})
+    emit(out)
+    return 0
+
+
+# Dollars per 1M tokens (input, output), dated 2026-12-06. Matches skills/run/cost-guidance.md.
+# Longest prefix wins. Haiku 5.5 is dearer for a request whose prompt exceeds 100k tokens.
+PRICES_DATE = "2026-12-06"
+PRICES = (
+    ("claude-haiku-5-5", (0.10, 0.50), (0.50, 2.50)),
+    ("claude-sonnet-5-5", (2.0, 10.0), None),
+    ("claude-sonnet-5", (2.0, 10.0), None),
+    ("claude-sonnet-4-6", (3.0, 15.0), None),
+    ("claude-opus-5-5", (4.0, 20.0), None),
+    ("claude-opus-5", (5.0, 25.0), None),
+    ("claude-opus-4-8", (5.0, 25.0), None),
+    ("claude-opus-4-7", (5.0, 25.0), None),
+    ("claude-opus-4-6", (5.0, 25.0), None),
+    ("claude-fable-5-2", (8.0, 40.0), None),
+)
+LONG_PROMPT = 100000
+
+
+def price_of(model, prompt_tokens):
+    best = None
+    for prefix, base, long_rate in PRICES:
+        if (model or "").startswith(prefix) and (best is None or len(prefix) > len(best[0])):
+            best = (prefix, base, long_rate)
+    if best is None:
+        return None
+    _, base, long_rate = best
+    return long_rate if long_rate and prompt_tokens > LONG_PROMPT else base
+
+
+def parse_iso(value):
+    try:
+        d = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)
+
+
+def read_requests(paths, since):
+    """One usage dict per unique requestId at or after `since`: the entry with the most output.
+
+    `paths` is the session's transcript and the ones that follow a /clear (probe V3)."""
+    best = {}
+    for path in paths:
+        read_file_requests(path, since, best)
+    return list(best.values())
+
+
+def advisor_calls(usage):
+    """Advisor token counts from `usage.iterations` (probe V4): they are not in the top-level usage."""
+    out = []
+    for it in usage.get("iterations") or []:
+        if isinstance(it, dict) and it.get("type") == "advisor_message":
+            cc = it.get("cache_creation") or {}
+            w5, w1 = cc.get("ephemeral_5m_input_tokens"), cc.get("ephemeral_1h_input_tokens")
+            if w5 is None and w1 is None:
+                w5, w1 = it.get("cache_creation_input_tokens") or 0, 0
+            out.append({"model": it.get("model"), "input": it.get("input_tokens") or 0, "w5": w5 or 0,
+                        "w1": w1 or 0, "read": it.get("cache_read_input_tokens") or 0,
+                        "output": it.get("output_tokens") or 0})
+    return out
+
+
+def follow_clear(first):
+    """The transcripts of a session: `first`, then each file whose `derived-from` record names the
+    previous one with `via: clear` (probe V3), in the same project folder."""
+    chain, seen = [first], {first}
+    folder = os.path.dirname(first)
+    candidates = {}
+    for path in glob.glob(os.path.join(glob.escape(folder), "*.jsonl")):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for _ in range(20):
+                    try:
+                        e = json.loads(f.readline())
+                    except ValueError:
+                        continue
+                    if isinstance(e, dict) and e.get("type") == "derived-from":
+                        for src in e.get("sessions") or []:
+                            if isinstance(src, dict) and src.get("via") == "clear":
+                                candidates[path] = src.get("id")
+                        break
+        except OSError:
+            pass
+    while True:
+        cur = os.path.basename(chain[-1])[:-len(".jsonl")]
+        nxt = next((p for p, src in sorted(candidates.items()) if src == cur and p not in seen), None)
+        if nxt is None:
+            return chain
+        chain.append(nxt)
+        seen.add(nxt)
+
+
+def read_file_requests(path, since, best):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for raw in f:
+            try:
+                e = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(e, dict) or e.get("type") != "assistant":
+                continue
+            rid = e.get("requestId")
+            msg = e.get("message")
+            usage = msg.get("usage") if isinstance(msg, dict) else None
+            if not rid or not isinstance(usage, dict):
+                continue
+            ts = parse_iso(e.get("timestamp"))
+            if since is not None and (ts is None or ts < since):
+                continue
+            cc = usage.get("cache_creation") or {}
+            w5 = cc.get("ephemeral_5m_input_tokens")
+            w1 = cc.get("ephemeral_1h_input_tokens")
+            total_w = usage.get("cache_creation_input_tokens") or 0
+            if w5 is None and w1 is None:
+                w5, w1 = total_w, 0
+            rec = {"model": msg.get("model"), "input": usage.get("input_tokens") or 0,
+                   "w5": w5 or 0, "w1": w1 or 0, "read": usage.get("cache_read_input_tokens") or 0,
+                   "output": usage.get("output_tokens") or 0, "advisor": advisor_calls(usage)}
+            if rid not in best or rec["output"] >= best[rid]["output"]:
+                best[rid] = rec
+
+
+def call_dollars(r):
+    rate = price_of(r["model"], r["input"] + r["read"] + r["w5"] + r["w1"])
+    if rate is None:
+        return None
+    pin, pout = rate
+    return (r["input"] * pin + r["w5"] * pin * 1.25 + r["w1"] * pin * 2 + r["read"] * pin * 0.05
+            + r["output"] * pout) / 1e6
+
+
+def request_dollars(r):
+    """The request plus its advisor calls, or None if any model has no price."""
+    parts = [call_dollars(c) for c in [r] + r.get("advisor", [])]
+    return None if any(x is None for x in parts) else sum(parts)
+
+
+def spec_info(tf):
+    """(spec name without -spec, tags) from the tasks file's `spec:` wikilink."""
+    name = tf.prefix
+    for l in tf.raw[:20]:
+        m = re.match(r'^spec:\s*"?\[\[(.+?)\]\]"?\s*$', l.rstrip("\r"))
+        if m:
+            name = m.group(1)
+            break
+    tags = []
+    path = os.path.join(tf.spec_dir, "specs", name + ".md")
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        lines = []
+    if lines and lines[0].strip() == "---":
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), len(lines))
+        fm = lines[1:end]
+        for i, l in enumerate(fm):
+            m = re.match(r"^tags:\s*(.*)$", l)
+            if not m:
+                continue
+            rest = m.group(1).strip()
+            if rest.startswith("["):
+                tags = [x.strip().strip("'\"") for x in rest.strip("[]").split(",") if x.strip()]
+            elif rest:
+                tags = [rest.strip("'\"")]
+            else:
+                for l2 in fm[i + 1:]:
+                    m2 = re.match(r"^\s*-\s+(.*)$", l2)
+                    if not m2:
+                        break
+                    tags.append(m2.group(1).strip().strip("'\""))
+            break
+    return (name[:-5] if name.endswith("-spec") else name), tags
+
+
+def ledger_path():
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(base, "herdr-spec-kit", "ledger.jsonl")
+
+
+def cmd_cost(tf, tid, result):
+    if tf.errors:
+        return fail_grammar(tf)
+    t = tf.task(tid)
+    spec, tags = spec_info(tf)
+    attempts = t.get("attempts")
+    tokens = attempts.split(">") if attempts else []
+    tier, _, effort = (tokens[-1] if tokens else "").partition(":")
+    started = parse_time(t.get("started"))
+    budget = None
+    try:
+        with open(tf.brief_path(t), encoding="utf-8") as f:
+            card = read_card(f.read())
+        if isinstance(card, dict):
+            budget = card["budget"]
+    except OSError:
+        pass
+    session = t.get("session")
+    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    found = glob.glob(os.path.join(glob.escape(config), "projects", "*", glob.escape(session) + ".jsonl")) if session else []
+    entry = {"spec": spec, "tags": tags, "task": t.id, "kind": t.get("kind") or None, "repo": t.get("repo"),
+             "attempt": len(tokens), "tier": tier or None, "effort": effort or None,
+             "advisor": t.get("advisor") or None, "requests": None, "input": None, "cache_write_5m": None,
+             "cache_write_1h": None, "cache_read": None, "output": None, "dollars": None,
+             "minutes": round((now_utc() - started).total_seconds() / 60, 1) if started else None,
+             "result": result, "triage": t.get("triage") or None, "budget": budget}
+    if not found:
+        entry["note"] = "no transcript"
+    else:
+        reqs = read_requests(follow_clear(found[0]), started)
+        entry.update(requests=len(reqs), input=sum(r["input"] for r in reqs),
+                     cache_write_5m=sum(r["w5"] for r in reqs), cache_write_1h=sum(r["w1"] for r in reqs),
+                     cache_read=sum(r["read"] for r in reqs), output=sum(r["output"] for r in reqs))
+        costs = [request_dollars(r) for r in reqs]
+        if any(c is None for c in costs):
+            unknown = sorted({c["model"] or "?" for r, x in zip(reqs, costs) if x is None
+                              for c in [r] + r["advisor"] if call_dollars(c) is None})
+            entry["note"] = "unknown model: " + ", ".join(unknown)
+        else:
+            entry["dollars"] = round(sum(costs), 6)
+    path = ledger_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    print(json.dumps(entry, ensure_ascii=False))
+    return 0
+
+
+def session_chain(session):
+    """The session id and the ids of sessions that followed it through `/clear` (probe V3)."""
+    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    found = glob.glob(os.path.join(glob.escape(config), "projects", "*", glob.escape(session) + ".jsonl"))
+    if not found:
+        return [session]
+    return [os.path.basename(p)[:-len(".jsonl")] for p in follow_clear(found[0])]
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def board_lines(tf):
+    spec = spec_info(tf)[0]
+    state = os.path.dirname(ledger_path())
+    dollars, seen = {}, set()
+    try:
+        with open(ledger_path(), encoding="utf-8") as f:
+            for raw in f:
+                try:
+                    e = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and e.get("spec") == spec and e.get("task"):
+                    seen.add(e["task"])
+                    d = e.get("dollars")
+                    dollars[e["task"]] = dollars.get(e["task"], 0) + (d if isinstance(d, (int, float)) else 0)
+    except OSError:
+        pass
+    tasks = tf.tasks()
+    status = {t.id: t.get("status") for t in tasks}
+    waits = {}
+    for t in tasks:
+        if status[t.id] == "pending":
+            unmet = [i for i, k in t.needs() if status.get(i) not in PASSED]
+            if unmet:
+                waits[t.id] = ", ".join(unmet)
+            else:
+                merged = [i for i, k in t.needs() if k == "merged" and tf.by_id[i].get("pr")]
+                if merged:
+                    waits[t.id] = "PR " + tf.by_id[merged[0]].get("pr")
+        elif status[t.id] in PASSED and t.get("verify") and not t.get("verified"):
+            waits[t.id] = "PR " + (verify_pr(tf, t) or "-")
+        elif status[t.id] == "blocked":
+            waits[t.id] = "person"
+    out = []
+    for t in tasks:
+        cost = dollars.get(t.id) if t.id in seen else None
+        ctx = "-"
+        if status[t.id] == "running" and t.get("session"):
+            recs = [read_json(os.path.join(state, "sessions", s + ".json")) for s in session_chain(t.get("session"))]
+            recs = [r for r in recs if r]
+            costs = [r["cost"] for r in recs if isinstance(r.get("cost"), (int, float))]
+            if costs:
+                ledger = dollars.get(t.id, 0)
+                cost = ledger + max(0, sum(costs) - ledger)
+            pct = recs[-1].get("context_pct") if recs else None
+            if isinstance(pct, (int, float)):
+                ctx = "%d" % round(pct)
+        tier = t.get("tier") or "?"
+        if t.get("effort"):
+            tier += ":" + t.get("effort")
+        out.append("%s  %s  %s  %s  ctx %s%%  %s" % (
+            t.id, status[t.id] or "pending", tier, "$-" if cost is None else "$%.2f" % cost, ctx,
+            waits.get(t.id, "")))
+    return [l.rstrip() for l in out]
+
+
+def cmd_board(tf, watch, interval):
+    if tf.errors:
+        return fail_grammar(tf)
+    if not watch:
+        print("\n".join(board_lines(tf)))
+        return 0
+    try:
+        while True:
+            print("\033[2J\033[H" + "\n".join(board_lines(TasksFile(tf.path))), flush=True)
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        return 0
+
+
+def cmd_stats(kind):
+    """Print one text line per (kind, tier:effort) group of the ledger, largest first, at most 30."""
+    path = ledger_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read().splitlines()
+    except OSError:
+        print("no ledger")
+        return 0
+    groups = {}
+    for ln in raw:
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(e, dict):
+            continue
+        k = e.get("kind") or "none"
+        if kind is not None and k != kind:
+            continue
+        te = "%s:%s" % (e.get("tier"), e["effort"]) if e.get("effort") else str(e.get("tier"))
+        groups.setdefault((k, te), []).append(e)
+
+    def nums(rows, key):
+        return [r[key] for r in rows if isinstance(r.get(key), (int, float)) and not isinstance(r.get(key), bool)]
+
+    out = []
+    for (k, te), rows in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:30]:
+        first = [r for r in rows if r.get("attempt") == 1]
+        passed = ("%d%%" % round(100.0 * sum(r.get("result") == "pass" for r in first) / len(first))) if first else "-"
+        dollars = nums(rows, "dollars")
+        reqs = sorted(nums(rows, "requests"))
+        budgets = nums(rows, "budget")
+        p75 = str(reqs[max(0, math.ceil(0.75 * len(reqs)) - 1)]) if reqs else "-"
+        out.append("%s  %s  n=%d  first-try pass=%s  median $%s  p75 requests=%s  budget $%s" % (
+            k, te, len(rows), passed,
+            "%.4f" % statistics.median(dollars) if dollars else "-", p75,
+            "%g" % statistics.median(budgets) if budgets else "-"))
+    if out:
+        print("\n".join(out))
+    return 0
 
 
 def cmd_repos(tf):
@@ -1008,10 +1543,26 @@ def main(argv=None):
     s.add_argument("file")
     s.add_argument("id")
     s.add_argument("--timeout", type=int, default=1800)
+    s = sub.add_parser("verify", help="run a task's post-merge verify command, logging its output")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.add_argument("--timeout", type=int, default=1800)
+    s = sub.add_parser("cost", help="append one attempt's token and dollar cost to the ledger")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.add_argument("--result", required=True, choices=("pass", "fail", "timeout", "exit"))
+    s = sub.add_parser("board", help="one line per task: status, tier, cost, context, what it waits on")
+    s.add_argument("file")
+    s.add_argument("--watch", action="store_true")
+    s.add_argument("--interval", type=float, default=2.0)
+    s = sub.add_parser("stats", help="summarise the cost ledger per kind and tier:effort")
+    s.add_argument("--kind", default=None)
     try:
         a = p.parse_args(argv)
         if not a.cmd:
-            raise Usage("a command is required: next, get, set, lint, repos, branch, restore, reset or gate")
+            raise Usage("a command is required: next, get, set, lint, repos, branch, restore, reset, gate, verify, cost, board or stats")
+        if a.cmd == "stats":
+            return cmd_stats(a.kind)
         tf = TasksFile(a.file)
         if a.cmd == "next":
             merged = {m.strip() for m in a.merged.split(",") if m.strip()}
@@ -1028,8 +1579,14 @@ def main(argv=None):
             return cmd_restore(tf, a.id)
         if a.cmd == "gate":
             return cmd_gate(tf, a.id, a.timeout)
+        if a.cmd == "verify":
+            return cmd_verify(tf, a.id, a.timeout)
         if a.cmd == "reset":
             return cmd_reset(tf, a.id)
+        if a.cmd == "cost":
+            return cmd_cost(tf, a.id, a.result)
+        if a.cmd == "board":
+            return cmd_board(tf, a.watch, a.interval)
         return lint(tf)
     except Usage as e:
         print("tasks.py: %s" % e, file=sys.stderr)

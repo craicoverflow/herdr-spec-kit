@@ -23,6 +23,10 @@ Write the spec, the result file and any other file with your Write tool, never a
    - Give commands as full commands with flags.
    - Include `## Boundaries` (Always, Ask first, Never) and `## Out of scope`.
    - Record each non-obvious choice as a numbered decision with its reason.
+   - Profiles: run `python3 <absolute path>/skills/review/scripts/profiles.py show --spec
+     specs/<name>-spec.md --section Spec` (after step 2 sets the tags) and add each matching
+     profile's `## Spec` sections before Acceptance criteria. If two profiles disagree, list it
+     under Open questions.
 2. **Set the frontmatter**:
 
    ```yaml
@@ -31,6 +35,7 @@ Write the spec, the result file and any other file with your Write tool, never a
    jira: HS2-18        # empty if none
    title: Clean home guides
    status: draft
+   tags: [tag-one]     # the confirmed tags from your brief; [] if none
    created: 2026-11-29 # today
    plan: "[[HS2-18-clean-home-guides-plan]]"
    tasks: "[[HS2-18-clean-home-guides-tasks]]"
@@ -45,8 +50,8 @@ Write the spec, the result file and any other file with your Write tool, never a
    review. Round numbers start at 1 again on each revision. Before a revision's first round, delete
    the old `specs/.drafts/<name>-result.md`: it lists findings. `<reviewers>` below is
    `python3 <absolute path>/skills/review/scripts/reviewers.py`.
-   - **Outside Herdr** (no `$HC_TERMINAL_ID`): run `review` in a fresh subagent on `opus`, with no
-     `--effort`. Ignore the config. Give round two the changed sections (below). Write
+   - **Outside Herdr** (no `$HC_TERMINAL_ID`): run `review` in a fresh subagent on Sonnet 5.5 at medium
+     (Opus only for a hard or high-stakes spec). Ignore the config. Give round two the changed sections (below). Write
      what the subagent returns to `specs/.drafts/<name>-review-<round>.md`; then triage, record
      (label and program `subagent`) and the targeted check apply here too.
    - **In Herdr**, each round:
@@ -54,7 +59,7 @@ Write the spec, the result file and any other file with your Write tool, never a
         `~/.config/herdr-spec-kit/config.toml` and prints its `label` and `program`. Keep both.
         Exit 2 means the config is wrong: report `blocked:` with its message. Exit 3 means this
         Python cannot read TOML: if the file has no `[[review.rounds]]`, take `[review] argv`
-        yourself (default `["claude", "--model", "opus"]`), append the prompt
+        yourself (default `["claude", "--model", "sonnet", "--effort", "medium"]`), append the prompt
         as the last item and start the pane with the literal `--argv` form in `../plan/planner.md`
         step 8 (label and program are the first argv item); otherwise report `blocked:`.
      2. **Write the prompt**, one line, to `specs/.drafts/<name>-prompt.md`, with real paths and

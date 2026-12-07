@@ -84,6 +84,18 @@ verify another way.
 
 If a slice goes wrong, stop. Find the root cause and revert to the last good commit if you must.
 
+## Debugging protocol
+
+Use it when the gate fails or the coordinator sends a retry message.
+
+1. Reproduce: run the gate command and read its output. Do not guess.
+2. Localise: find the smallest file, test or line that fails.
+3. Rank at most three hypotheses for the cause.
+4. Test the cheapest hypothesis first.
+5. Fix it, then re-run the full gate, not only the part that failed.
+6. If you are wrong twice, stop: after two failed hypotheses, report `blocked:` to the coordinator
+   with the evidence (what you ran, what you saw, what you ruled out).
+
 ## 4. Finish
 
 1. Run the full tests, linters and build one last time. Everything committed, tree clean.
