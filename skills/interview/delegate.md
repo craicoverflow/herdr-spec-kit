@@ -11,7 +11,7 @@ are all judgment, so an agent runs them and the person talks to it directly.
 
    ```sh
    herdr-app do tab.new --space <your space id> --name <skill>-<short-name> --folder <spec folder> \
-     --focus false --argv '["claude","--model","sonnet","--effort","high"]' \
+     --focus false --argv '["env","CLAUDE_CODE_PROMPT_CACHE_TTL=1h","claude","--model","sonnet","--effort","high"]' \
      --task "You are the delegate: run this yourself, never delegate it again. Follow the herdr-spec-kit:<skill> skill with the person in this tab. Read <absolute ask path>. When they confirm the result, do not start spec: write it to specs/.drafts/<short-name>-intent.md, then hc send $HC_TERMINAL_ID 'done: <that path>'."
    ```
 

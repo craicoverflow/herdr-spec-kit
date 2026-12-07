@@ -139,17 +139,18 @@ The planner agent does the planning, following `planner.md`. The coordinator doe
    and on an explicit yes set `status: approved` on the tasks file. Then go to step 8.
 3. **Write the drafting brief** to `plans/.drafts/<prefix>-brief.md` with your Write tool: the
    absolute spec path, the prefix, the repos the spec touches (absolute paths, from the spec), the
-   planner model (`[planner] model` from the config, default `sonnet`), the config's tier table if one exists, and
+   planner model (`[planner] model` from the config, default `sonnet`), the planner effort (`[planner] effort`, default `high`), the config's tier table if one exists, and
    `Coordinator: <your $HC_TERMINAL_ID>` (omit it outside Herdr). Nothing else.
 4. **Dispatch the planner** in a new tab of your own space, with one call. Never create a space.
    Your space ID is the `herdr.space` label of `hc get $HC_TERMINAL_ID --json`:
 
    ```sh
    herdr-app do tab.new --space <your space id> --name plan-<short-name> --folder <spec folder> \
-     --focus false --argv '["claude","--model","<planner model>"]' \
+     --focus false --argv '["env","CLAUDE_CODE_PROMPT_CACHE_TTL=1h","claude","--model","<planner model>","--effort","<planner effort>"]' \
      --task "Read <absolute path>/skills/plan/planner.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID."
    ```
 
+   `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` keeps the prompt cache alive across the planner's long waits.
    The reply is `{"space": "...", "tab": "...", "terminal": "t7"}`. Right after it, write
    `plans/.drafts/<prefix>-dispatch.md` with three lines: `term: <terminal>`, `tab: <tab>`,
    `started: <time>`, the time from `date -u +%Y-%m-%dT%H:%M:%SZ`. It is how you recover after a
@@ -368,7 +369,7 @@ The runner reads and writes these lines only through `tasks.py`; `tasks.py lint`
 - The coordinator writing the plan body, or reading the planner's review or transcript.
 - Starting an agent other than the planner (which starts the plan reviewer). Planning never dispatches a task.
 - Creating a Herdr space (`space.new`), or answering a planner's dialog.
-- Dispatching a planner on any model other than `[planner] model` (default sonnet), or passing it `--effort`, unless the person names one.
+- Dispatching a planner on any model other than `[planner] model` (default sonnet), or with an effort other than `[planner] effort` (default high), unless the person names one.
 
 ## Verification
 

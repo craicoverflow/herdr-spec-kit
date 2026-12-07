@@ -40,18 +40,20 @@ the wait, dialog and close rules.
    outside Herdr). Step 6 adds the model. Nothing else.
 6. **Choose the drafter's model.** Use `[spec] model` from `~/.config/herdr-spec-kit/config.toml`
    (default `opus`), or exactly the model the user named ("use sonnet for this spec"), with no
-   pushback. Pass `--model` only: effort is not part of config, so start the drafter with no
-   `--effort`. Add `Model: <model>` to the brief.
+   pushback. Choose its effort the same way: `[spec] effort` from the config (default `medium`), or
+   the effort the user named. Pass both as `--model` and `--effort`. Add `Model: <model>` and
+   `Effort: <effort>` to the brief.
 7. **Dispatch the drafter** in a new tab of your own space (needs Herdr Core and `herdr-app`, as
    in `run`), with one call. Never create a space. Your space ID is the `herdr.space` label of
    `hc get $HC_TERMINAL_ID --json`:
 
    ```sh
    herdr-app do tab.new --space <your space id> --name spec-<short-name> --folder <spec folder> \
-     --focus false --argv '["claude","--model","<model>"]' \
+     --focus false --argv '["env","CLAUDE_CODE_PROMPT_CACHE_TTL=1h","claude","--model","<model>","--effort","<effort>"]' \
      --task "Read <absolute path>/skills/spec/drafter.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID."
    ```
 
+   `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` keeps the prompt cache alive across the drafter's long waits.
    The reply is `{"space": "...", "tab": "...", "terminal": "t7"}`. Right after it, write
    `specs/.drafts/<name>-dispatch.md` with your Write tool, three lines: `term: <terminal>`,
    `tab: <tab>`, `started: <time>`, the time from `date -u +%Y-%m-%dT%H:%M:%SZ`. It is how you
@@ -89,7 +91,7 @@ dispatched tasks.
 - A guessed Jira ID.
 - Asking the user to approve before the drafter has reviewed the spec and fixed its blockers.
 - The coordinator writing the spec body, or reading the drafter's transcript or the review files.
-- Pushing back on the user's model choice.
+- Pushing back on the user's model choice, or starting the drafter on a model or effort other than `[spec] model` and `[spec] effort`, unless the user names one.
 - Creating a Herdr space (`space.new`).
 - Answering a dialog.
 - Committing the spec, plan or tasks files to a code repo. They stay in the spec folder.

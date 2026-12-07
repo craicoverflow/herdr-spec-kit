@@ -22,6 +22,15 @@ The skills are namespaced by the plugin: `/herdr-spec-kit:interview`, `:spec`, `
 (`hc`), the Herdr app (`herdr-app`) and `python3` (3.9+) on your PATH, which a plugin cannot install
 for you.
 
+### Prompt cache
+
+Agents wait a long time between turns, so a 5-minute prompt cache expires. The drafter, the planner and
+the delegated interview agent start with `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`. On API-key billing, start
+your own coordinator session the same way: `CLAUDE_CODE_PROMPT_CACHE_TTL=1h claude` (Claude Code 2.1.242
+or later). A subscription already gets a 1-hour cache in the main session, but the role agents run in
+their own tabs, so they get the variable explicitly. On the installed 2.1.337 the setting was
+confirmed to give 1-hour cache writes (see `docs/spike-results.md`, V5).
+
 After you change the skills, reinstall the plugin or bump its version first.
 
 ## Skills
