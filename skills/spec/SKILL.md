@@ -40,7 +40,8 @@ the wait, dialog and close rules.
    say so and propose none.
 6. **Write the drafting brief** to `specs/.drafts/<name>-brief.md` with your Write tool: the
    confirmed restate, the name and Jira ID, the confirmed tags, the stated assumptions, decisions already made (with
-   reasons), any repo paths or files to read, and `Coordinator: <your $HC_TERMINAL_ID>` (omit it
+   reasons), the repos the work touches (absolute paths, as the user gave them) and any files to
+   read, and `Coordinator: <your $HC_TERMINAL_ID>` (omit it
    outside Herdr). Step 7 adds the model. Nothing else.
 7. **Choose the drafter's model.** Use `[spec] model` from `~/.config/herdr-spec-kit/config.toml`
    (default `opus`), or exactly the model the user named ("use sonnet for this spec"), with no
