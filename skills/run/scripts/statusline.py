@@ -58,6 +58,10 @@ def parse(data):
         read = num(usage.get("cache_read_input_tokens"))
         if read is not None:
             cache = "warm" if read > 0 else "cold"
+    # Claude Code 2.1.337 reports the cache itself (live capture, T29); prefer it to the guess above.
+    warm = dig(data, "prompt_cache", "warm")
+    if isinstance(warm, bool):
+        cache = "warm" if warm else "cold"
     tokens = num(first(data, ("context_window", "total_input_tokens"), ("context_window", "tokens")))
     if isinstance(usage, dict):
         parts = [num(usage.get(k)) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")]

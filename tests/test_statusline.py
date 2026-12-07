@@ -7,9 +7,8 @@ import unittest
 
 SCRIPT = os.path.join(os.path.dirname(__file__), "..", "skills", "run", "scripts", "statusline.py")
 
-# Payload shape from Claude Code 2.1.337's status-line documentation. A live capture was not possible in
-# the build environment (the worker stopped at the folder-trust dialog, which must not be answered), so
-# fields the docs list are used and absent ones are treated as unknown.
+# FULL follows the status-line documentation. LIVE is a real payload captured from a Haiku worker on
+# Claude Code 2.1.337 (T29), trimmed: it confirms `effort.level`, `fast_mode` and `prompt_cache.warm`.
 FULL = {
     "session_id": "abc-123",
     "model": {"id": "claude-sonnet-5-5", "display_name": "Sonnet 5.5"},
@@ -20,6 +19,21 @@ FULL = {
         "used_percentage": 25.2,
         "current_usage": {"input_tokens": 10, "cache_creation_input_tokens": 5, "cache_read_input_tokens": 900},
     },
+}
+
+
+LIVE = {
+    "session_id": "4ff4eb17-5150-42a6-b00a-d93efd934dcb",
+    "effort": {"level": "medium"},
+    "model": {"id": "claude-haiku-5-5", "display_name": "Haiku 5.5"},
+    "cost": {"total_cost_usd": 0.015135200000000003},
+    "context_window": {
+        "total_input_tokens": 64310,
+        "current_usage": {"input_tokens": 2, "cache_creation_input_tokens": 754, "cache_read_input_tokens": 63554},
+        "used_percentage": 16,
+    },
+    "prompt_cache": {"warm": True, "ttl": "1h", "misses": 0},
+    "fast_mode": False,
 }
 
 
@@ -52,6 +66,16 @@ class StatusLine(unittest.TestCase):
         self.assertEqual(rec["context_tokens"], 50000)
         self.assertIs(rec["fast"], False)
         self.assertRegex(rec["updated"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+    def test_live_payload(self):
+        code, out = run(LIVE, self.state)
+        self.assertEqual((code, out), (0, "Haiku 5.5:medium · $0.02 · ctx 16% · cache warm\n"))
+        fast = dict(LIVE, fast_mode=True)
+        self.assertEqual(run(fast, self.state)[1], "Haiku 5.5:medium · $0.02 · ctx 16% · cache warm · FAST\n")
+
+    def test_prompt_cache_field_wins(self):
+        cold = dict(LIVE, prompt_cache={"warm": False})
+        self.assertIn("cache cold", run(cold, self.state)[1])
 
     def test_bad_json(self):
         for text in ("not json", "", "[1]"):
