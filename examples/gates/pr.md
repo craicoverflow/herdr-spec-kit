@@ -1,5 +1,3 @@
-This is an example `pr` gate rule for GitHub: copy it to `~/.config/herdr-spec-kit/gates/pr.md`; the kit never loads it from here.
-
 The PR at {pr} is done when all its CI checks pass.
 
 1. Wait for the checks: `gh pr checks {pr} --watch`.
