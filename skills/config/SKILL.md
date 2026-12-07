@@ -17,14 +17,16 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `tiers.opus.model` | Model for the complex tier | `opus` |
 | `planner.model` | Model the `plan` skill starts its planner agent on (`--model`) | `sonnet` |
 | `planner.effort` | Effort the planner starts with (`--effort`; `[planner] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `high` |
+| `triage.model` | Model the `run` skill starts its read-only triage agent on after a second gate failure (`--model`) | `sonnet` |
+| `triage.effort` | Effort the triage agent starts with (`--effort`; `[triage] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `low` |
 | `spec.model` | Model the `spec` skill starts its drafter on (`--model`) | `opus` |
 | `spec.effort` | Effort the drafter starts with (`--effort`; `[spec] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `medium` |
 | `review.argv` | Command that starts the reviewer (the prompt is appended last) | `["claude","--model","sonnet","--effort","medium"]`, Sonnet 5.5 at medium; use Opus for a hard or high-stakes spec (or `["agent","--model","gpt-5.6-sol-medium"]` for the Cursor agent CLI) |
 | `workers.extra_args` | Extra `claude` arguments appended to every worker the `run` skill starts (after `--model`/`--effort`, before the prompt) | `[]` |
-| `agent_timeout_minutes` | How long one attempt may run before it fails and escalates; also the wait timeout | `60` |
+| `agent_timeout_minutes` | How long one attempt may run before it fails (then triage); also the wait timeout | `60` |
 | `gates.pr.timeout_minutes` | How long the `run` skill waits for a `pr` gate rule to report | `120` |
 
-Role effort (`[planner] effort`, `[spec] effort`) is in config. Worker effort is not: the `plan` skill
+Role effort (`[planner] effort`, `[spec] effort`, `[triage] effort`) is in config. Worker effort is not: the `plan` skill
 sets it on each task. Always use the current model of each
 tier, never an older one. See `../run/cost-guidance.md` for rates, and re-verify the pricing there
 before relying on it.
@@ -61,8 +63,8 @@ you write the file.
      `{prompt}` is refused here: plan and code reviews append the prompt and would pass it through as text.
    - `workers.extra_args`: a TOML array of strings (may be empty). Refuse `--disable-slash-commands`: it breaks `/clear` and `/effort`.
    - `review.rounds`: refused; tell the person to edit the file.
-   - `planner.effort` and `spec.effort`: one of `low`, `medium`, `high`, `xhigh`, `max`. Per-task effort is
-     not config: refuse any other key ending in `effort` and say `plan` sets it on each task.
+   - `planner.effort`, `spec.effort` and `triage.effort`: one of `low`, `medium`, `high`, `xhigh`, `max`. Per-task effort is
+     not config: refuse any other key ending in `effort` (not `triage.effort`) and say `plan` sets it on each task.
 3. Show the old and new value, write the file (step 6), and confirm.
 
 ## Step 6: write the file
@@ -88,6 +90,10 @@ model = "opus"
 [planner]
 model = "sonnet"
 effort = "high"
+
+[triage]
+model = "sonnet"
+effort = "low"
 
 [spec]
 model = "opus"
@@ -115,7 +121,7 @@ rewritten each time, so keep any notes the person wants in the repo docs, not in
 
 - Writing the file with a shell redirect or `cat`.
 - Setting a key the `run` or `spec` skill does not read.
-- Setting an effort key other than `[planner] effort` or `[spec] effort`.
+- Setting an effort key other than `[planner] effort`, `[spec] effort` or `[triage] effort`.
 - Writing the file without the `[[review.rounds]]` blocks it had.
 - Printing a value that looks like a token or key. None should be in this file. If one is there, say so and
   leave it alone.

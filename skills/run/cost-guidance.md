@@ -33,7 +33,7 @@ Cache writes cost 1.25x input for 5 minutes and 2x input for 1 hour. Cache reads
 - **Gains flatten out.** Coding and long-horizon agentic work respond to `high` or `xhigh`. Simple
   edits, lookups, chat and classification usually do fine at `low` or `medium`.
 - **Raise effort before the tier.** Before escalating the tier on a failed task, raise effort one
-  level on the same model first: it buys more quality per dollar than a bigger model.
+  level on the same agent first: it buys more quality per dollar than a bigger model.
 
 ## Tier and effort guidance for this kit
 
@@ -50,5 +50,6 @@ Task effort is chosen per task by the planner, never by config. A task with no e
   long agentic runs), each with a one-line reason in the brief.
 - Role agents (planner, spec drafter, reviewers) take a model and an effort, set in config
   (`[planner] effort`, `[spec] effort`; reviewers take the effort in their argv).
-- Failure ladder: retry once on the same tier and effort with a sharper brief, then one effort level
-  up on the same model, then the next tier.
+- Failure ladder, at most 3 worker attempts: after the first failure, the same agent gets the debugging
+  protocol and one effort level up in place; after the second, a cheap read-only triage agent
+  classifies the failure. Only `capability` moves up a tier; `brief` and `environment` block.

@@ -1,7 +1,7 @@
 # Copy this file to ~/.config/herdr-spec-kit/config.toml, or run the config skill to write it.
 # Never commit your copy.
 
-# How long one task attempt may run before the run skill fails it and escalates a tier.
+# How long one task attempt may run before the run skill fails it and triages it.
 # Also the wait timeout: the run skill waits on an agent for the time left before this cap.
 # Default when unset: 60
 agent_timeout_minutes = 60
@@ -31,6 +31,12 @@ extra_args = []
 [planner]
 model = "sonnet"
 effort = "high"
+
+# Model and effort for the triage agent that the run skill starts after a task's second gate failure
+# (a read-only agent that classifies the failure). Defaults when unset: model "sonnet", effort "low"
+[triage]
+model = "sonnet"
+effort = "low"
 
 # Model and effort for the spec drafter that the spec skill starts. Passed as `--model` and `--effort`.
 # Default effort when unset: "medium"

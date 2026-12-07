@@ -1,6 +1,6 @@
 ---
 name: run
-description: The coordinator. Use when plans/<name>-tasks.md is approved and the person wants it run. Runs each task serially as a sub-agent of the coordinator on its model tier, checks the gate, retries or escalates on failure, and records status. Needs hc and python3.
+description: The coordinator. Use when plans/<name>-tasks.md is approved and the person wants it run. Runs each task serially as a sub-agent of the coordinator on its model tier, checks the gate, triages and escalates on failure, and records status. Needs hc and python3.
 ---
 
 # run
@@ -49,7 +49,7 @@ Each pass starts with `tasks next <file>`. Act on `state`:
   with `hc send <term> "<answer>"`, then `status=running` and a new wait; if it has none (a trust
   block), `tasks set <file> T<n> status=pending` and loop. If you stopped because `tasks reset`
   failed, then instead of looping to a plain Dispatch, run `tasks reset` again and carry on the
-  escalation under "Fail": the tier above the last attempt, with what `reset` reported.
+  ladder under "Fail" (step 4c): the tier above the last attempt, with what `reset` reported.
 - `wait`: tell the person what is waiting. For each `merge_pending` entry, check its PR with the
   forge CLI; if any are merged, call `tasks next <file> --merged <ids>` and continue. Otherwise
   stop: the person re-runs you after they act.
@@ -133,7 +133,7 @@ agent nests that agent under it.
    - The model is `[tiers.<tier>] model` from the config (default: the tier name). Effort is
      the task's own `effort`,
      passed as `--effort <level>`. When it is null, pass no `--effort`
-     flag. When escalating, use the effort the ladder below names instead. Cost rules: `cost-guidance.md` in this folder.
+     flag. When escalating (step 4c), use the same effort as the last attempt. Cost rules: `cost-guidance.md` in this folder.
    - The reply is JSON with the new terminal's `address`. The prompt names your address, so its
      reports reach you (`hc wait` and `hc send` work by terminal address, with no pane needed).
    - A sub-agent has no pane, so the person can't see it in a tab. They can open it from the
@@ -186,7 +186,7 @@ Only what differs from hc-wait.md:
   message, and keep waiting. If the rule does not cover it, treat it as any other dialog.
 - Any other dialog: `tasks set <file> T<n> status=blocked`, keep the agent running, tell the person.
 - Timeout, `exited` with no handoff, or a second silent `done`: the attempt fails **with no
-  same-agent retry**. Go to "Fail" and escalate.
+  same-agent retry**. Go to "Fail" (step 3: triage).
 
 ## Gate
 
@@ -241,32 +241,35 @@ A task with a legacy `tab` (set before 0.4.0) closes that tab first, but only wh
 `command -v herdr-app` succeeds: `herdr-app do tab.close --id <tab> --confirmed true`. Otherwise tell
 the person the tab ID so they can close it themselves. Either way the same `tasks set` call clears `tab=`.
 
-## Fail: retry, then escalate
+## Fail: the ladder
 
-First run `tasks cost <file> T<n> --result fail|timeout|exit` for the attempt that just ended (see "Cost"). Read `attempts` from the task object.
+First run `tasks cost <file> T<n> --result fail|timeout|exit` for the attempt that just ended (see
+"Cost"), except where the order below says triage comes first. Read `attempts` from the task
+object. An attempt token is `<tier>:<effort>` (just `<tier>` when no effort was passed). A task gets
+at most 3 worker attempts.
 
-Bias to the cheapest rung that works (`cost-guidance.md`). Each tier gets, in order: the first
-attempt, one same-agent retry, one effort raise, then the next tier. An attempt token is
-`<tier>:<effort>` (just `<tier>` when no effort was passed).
+| Step | Trigger | Action |
+|---|---|---|
+| 1 | dispatch | the task's `tier:effort` (and its advisor, if the task has one) |
+| 2 | first gate failure | same agent: send the debugging protocol (below) and the gate log path, raise effort one level in place with `env -u HC_TERMINAL_ID hc send <term> "/effort <next>"` (at `max`, keep it), record `attempts=+<tier>:<effort>` |
+| 3 | second gate failure, or a timeout or exit at any step | triage (below) |
+| 4a | triage says `brief` or `environment` | `status=blocked`, tell the person the triage reason |
+| 4b | `flaky` | run the gate once more, no new attempt; a pass is a pass, a fail goes to 4c |
+| 4c | `capability` | end the agent, `tasks reset`, new agent one tier up at the same effort (from `haiku`, `sonnet` with an Opus advisor; from `opus`, `status=blocked`) |
+| 5 | any further failure | `status=blocked` with the triage notes |
 
-- **Gate failed and this tier has had only one attempt:** retry the same agent, same tier and
-  effort, with a sharper brief. Send
-  `hc send <term> "Follow <kit>/skills/build/SKILL.md. gate: fail. <command> exited <code>. Output: <log>. Read the whole log and
-  find the actual cause before you change anything. Fix it on the same branch, update the handoff,
-  then report done: again."` (You pass the log path; you never read it yourself.), then `tasks set <file> T<n> attempts=+<same token> started=now` and wait.
-- **Otherwise, if the task has an effort below `max` and no attempt of this tier has been at a
-  higher effort yet** (including a timeout or exit on the first attempt): start a new agent (below)
-  on the **same model** one effort level higher (low → medium → high → xhigh → max). A higher effort on the same model
-  buys more quality per dollar than a bigger model.
-- **Otherwise escalate:** start a new agent (below) on the tier **above the last one in `attempts`**
-  (haiku → sonnet → opus) at the same effort as the last attempt (the task's own `effort`, or
-  `medium` if that is null).
-- **Already on opus with its effort raise used, and it failed again:** `tasks set <file> T<n>
-  status=blocked`, keep the agent running, tell the person, stop.
+- **Step 2 message:** `hc send <term> "Follow <kit>/skills/build/SKILL.md. gate: fail. <command> exited <code>. Output: <log>. Debugging protocol: reproduce, localise, rank at most three hypotheses, test the cheapest, fix, re-run the full gate; after two failed hypotheses report blocked: with the evidence. Fix it on the same branch, update the handoff, then report done: again."` You pass the log path; you never read it. Then `tasks set <file> T<n> attempts=+<tier>:<effort> started=now triage=` and wait. The `/effort` is sent with `env -u HC_TERMINAL_ID` because plain `hc send` wraps the text so the slash command would not run, and `--if idle` is refused after a `done` (probe V1).
+- **Timeout or exit at step 1** skips step 2 (the agent is gone or stuck) and goes to triage. A `capability` class then gives attempt 2 at 4c, and any failure of that attempt blocks (step 5).
+- **4c to `sonnet` with an Opus advisor:** start the worker with `--settings '{"advisorModel":"opus"}'` (probe V4) in its argv, before the prompt.
+- **Triage:** start a read-only `hc` child with `hc run --bg --json --keep --parent "$HC_TERMINAL_ID" ...` on `[triage] model` (default `sonnet`) and `[triage] effort` (default `low`) from config, following `<skill dir>/triage.md`. Give it the task id, the brief, handoff and gate log paths, the repo, and (after a timeout or exit with no gate log) the worker's terminal address. Wait for its `triage: <path>` report. You read only that file, `plans/<prefix>-handoffs/T<n>-triage.md`, never the gate log or code. Order on a failure that goes to triage: triage, `tasks set <file> T<n> triage=<class>`, `tasks cost <file> T<n> --result <r>` (the ledger line carries the class), then the step 4 action. End the triage agent when done (see "Ending an agent").
+- If triage does not report within 10 minutes, or the file's first line is not a valid `class: brief|environment|flaky|capability`, set `status=blocked` and tell the person.
+- A flaky re-run (4b) that passes leaves the failed attempt's ledger line as `fail`; that is intended.
+- Every new attempt clears `triage=` in the same `tasks set` that sets `started=now`.
+- Bias to the cheapest rung that works (`cost-guidance.md`).
 
-To start a new agent: end the agent (see "Ending an agent"), run `tasks reset <file> T<n>`, then
+To start a new agent (4c): end the agent (see "Ending an agent"), run `tasks reset <file> T<n>`, then
 dispatch with the Dispatch command. Put the retry context in its first message (after the `Follow <kit>/skills/build/SKILL.md.` opener): the gate log path,
-the previous handoff path if one exists, and what `reset` did:
+the previous handoff path if one exists, the triage file path, and what `reset` did:
 - `reset: true`: "`<branch>` is back at the last passed commit." Add, if `backup` is not null,
   "The failed attempt is on branch <backup> (its last commit holds the uncommitted changes if
   there were any). Never check out its specs/ or plans/", and, if `untracked` is not empty, "These untracked files were left in place:
@@ -279,8 +282,8 @@ If `reset` exits 4: it undid what it could. Run
 `tasks set <file> T<n> status=blocked term= owner= started=` (that agent is gone), tell the person
 git's message, any `<branch>-failed-<k>` branch, and the tier you were about to start. Stop.
 
-So the longest path, for a task with no effort set, is `haiku>haiku>sonnet:low>sonnet:low>sonnet:medium>opus:medium>opus:medium>opus:high`.
-Opus is the last tier, so after its effort raise a further failure blocks the task.
+The longest path is 3 worker attempts, for example `sonnet:medium>sonnet:high>opus:high` (step 2
+raises effort in place, then 4c moves up a tier at that effort). A further failure blocks.
 
 ## Context
 
@@ -295,7 +298,8 @@ drops your background wait). Suggest a `/clear` to the person only when you stop
 - Answering a dialog, `esc`, or `hc send --force`, except approving a permission prompt the person's rules allow.
 - Passing a task without running its gate.
 - Editing the tasks file by hand instead of with `tasks`.
-- Escalating a tier before the same-agent retry and the one effort raise are used.
+- Escalating a tier without triage saying `capability`, or a fourth worker attempt.
+- Reading the gate log or code to classify a failure yourself.
 - Doing any of a task's work yourself, however small, or reading a gate log, a transcript or the ledger.
 - Starting or retrying an attempt without `started=now`, or ending one without `tasks cost`.
 - A second agent for a group whose agent is alive.
