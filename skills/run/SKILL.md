@@ -34,7 +34,7 @@ You drive agents with the `hc` CLI (Herdr Core). Facts below come from `docs/spi
   the prompt and exit, or to confirm it is already trusted. A trusted parent folder does not
   cover a git repo inside it (observed). Never edit `~/.claude.json`.
 - Local config at `~/.config/herdr-spec-kit/config.toml` (see `config.example.toml`) gives the
-  per-tier model and the timeouts. Effort is not in config: it is per task. The `pr` gate's rule is a separate local file,
+  per-tier model and the timeouts. Task effort is not in config: it is per task. The `pr` gate's rule is a separate local file,
   `~/.config/herdr-spec-kit/gates/pr.md` (see `docs/extending-gates.md`). Both are machine-local
   and never committed.
 
@@ -121,7 +121,7 @@ agent nests that agent under it.
    - The name is `t<n>-<short-title>` (the attempt goes in `attempts`, not the name).
    - The model is `[tiers.<tier>] model` from the config (default: the tier name). Effort is
      `worker_effort` (the highest effort in the task's group, so a lone task's own `effort`),
-     passed as `--effort <level>`. On haiku, or when `worker_effort` is null, pass no `--effort`
+     passed as `--effort <level>`. When `worker_effort` is null, pass no `--effort`
      flag. When escalating, use the effort the ladder below names instead. Cost rules: `cost-guidance.md` in this folder.
    - The reply is JSON with the new terminal's `address`. The prompt names your address, so its
      reports reach you (`hc wait` and `hc send` work by terminal address, with no pane needed).
@@ -232,11 +232,11 @@ attempt, one same-agent retry, one effort raise, then the next tier. An attempt 
   then report done: again."` (You pass the log path; you never read it yourself.), then `tasks set <file> T<n> attempts=+<same token> started=now` and wait.
 - **Otherwise, if the task has an effort below `max` and no attempt of this tier has been at a
   higher effort yet** (including a timeout or exit on the first attempt): start a new agent (below)
-  on the **same model** one effort level higher (low → medium → high → xhigh → max). Same model
-  keeps one cache namespace; a model switch discards it.
+  on the **same model** one effort level higher (low → medium → high → xhigh → max). A higher effort on the same model
+  buys more quality per dollar than a bigger model.
 - **Otherwise escalate:** start a new agent (below) on the tier **above the last one in `attempts`**
-  (haiku → sonnet → opus) at the same effort as the last attempt. Leaving haiku (which has no
-  effort), use the task's `worker_effort`, or `low` if that is null.
+  (haiku → sonnet → opus) at the same effort as the last attempt (the task's `worker_effort`, or
+  `medium` if that is null).
 - **Already on opus with its effort raise used, and it failed again:** `tasks set <file> T<n>
   status=blocked`, keep the agent running, tell the person, stop.
 

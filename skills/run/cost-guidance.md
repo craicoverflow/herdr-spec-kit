@@ -3,19 +3,21 @@
 Shared by `plan`, `run`, `build`, `review` and `config`. It lives in `skills/run/` beside `hc-wait.md`
 so a plugin install carries it. Link to it by relative path (`../run/cost-guidance.md`).
 
-**Pricing below was cached on 2026-11-03 and may be stale. Re-verify live rates before relying on an
+**Pricing below was checked on 2026-12-06 and may be stale. Re-verify live rates before relying on an
 exact number.** The rules that follow do not depend on the exact figures.
 
 ## Rates (USD per 1M tokens, input / output)
 
-| Model | Input / output | Notes |
-|---|---|---|
-| Haiku 5.5 | $0.10 / $0.50 | |
-| Sonnet 5.5, Sonnet 5 | $2 / $10 | Sonnet 5.5 cache reads $0.10 |
-| Sonnet 4.6 | $3 / $15 | |
-| Opus 5.5 | $4 / $20 | cache reads $0.20 |
-| Opus 5, 4.8, 4.7, 4.6 | $5 / $25 | |
-| Fable 5.2 | $8 / $40 | |
+| Model | Input / output | Cache write 5-minute | Cache write 1-hour | Cache read | Notes |
+|---|---|---|---|---|---|
+| Haiku 5.5 | $0.10 / $0.50 | $0.125 | $0.20 | $0.005 | a request over 100k prompt tokens is priced whole at $0.50 / $2.50 |
+| Sonnet 5.5, Sonnet 5 | $2 / $10 | $2.50 | $4 | $0.10 | |
+| Sonnet 4.6 | $3 / $15 | $3.75 | $6 | $0.30 | |
+| Opus 5.5 | $4 / $20 | $5 | $8 | $0.20 | |
+| Opus 5, 4.8, 4.7, 4.6 | $5 / $25 | $6.25 | $10 | $0.25 | |
+| Fable 5.2 | $8 / $40 | $10 | $16 | $0.40 | |
+
+Cache writes cost 1.25x input for 5 minutes and 2x input for 1 hour. Cache reads cost 0.05x input.
 
 ## Rules
 
@@ -24,31 +26,28 @@ exact number.** The rules that follow do not depend on the exact figures.
 - **Effort is the main cost lever.** It sets thinking depth, tool-call volume (fewer, consolidated
   calls at low effort) and preamble. Thinking tokens bill as output, the expensive side. Levels:
   `low`, `medium`, `high`, `xhigh`, `max`. Model defaults: Opus 5.5 and Haiku 5.5 `medium`, Sonnet
-  5.5 `high`. This kit does not use those: the `plan` skill sets effort per task, and config holds
-  models only.
+  5.5 `high`. This kit does not use those: the `plan` skill sets an effort on every task.
 - **Judge cost per completed task, not per request.** If low effort needs extra turns or retries to
   finish, it is not cheaper.
 - **Gains flatten out.** Coding and long-horizon agentic work respond to `high` or `xhigh`. Simple
   edits, lookups, chat and classification usually do fine at `low` or `medium`.
-- **Do not switch models mid-task.** Caches are model-scoped: a switch discards the cache. Before
-  escalating the tier on a failed task, raise effort one level on the same model first.
+- **Raise effort before the tier.** Before escalating the tier on a failed task, raise effort one
+  level on the same model first: it buys more quality per dollar than a bigger model.
 
 ## Tier and effort guidance for this kit
 
-Effort is chosen per task by the planner, never by config. A task with no effort runs with no
-`--effort` flag.
+Task effort is chosen per task by the planner, never by config. A task with no effort runs with no
+`--effort` flag, and lint warns.
 
 | Tier | Model | Use for | Usual effort |
 |---|---|---|---|
-| `haiku` | Haiku 5.5 | mechanical or high-volume tasks | none (never passed) |
+| `haiku` | Haiku 5.5 | mechanical or high-volume tasks | `medium` (takes `low` to `max`; `low` may skip checks) |
 | `sonnet` | Sonnet 5.5 | everyday work (the default) | `medium`, or `low` for simple edits |
-| `opus` | Opus 5.5 | hard or high-stakes tasks only | `low` |
-| (none) | Fable | only after a lower tier has clearly hit its limit; never planned | n/a |
+| `opus` | Opus 5.5 | hard or high-stakes tasks only | `medium` |
 
-- `medium` on Opus only when the planner is very sure it is warranted, with a one-line reason in the
-  brief.
 - `high`, `xhigh` and `max` only for tasks that earned them (hard debugging, multi-file refactors,
   long agentic runs), each with a one-line reason in the brief.
-- Reviewers and other role agents (planner, spec drafter) take a model only, never an effort.
+- Role agents (planner, spec drafter, reviewers) take a model and an effort, set in config
+  (`[planner] effort`, `[spec] effort`; reviewers take the effort in their argv).
 - Failure ladder: retry once on the same tier and effort with a sharper brief, then one effort level
   up on the same model, then the next tier.

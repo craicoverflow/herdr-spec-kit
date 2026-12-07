@@ -54,8 +54,8 @@ their neighbours with `[[wikilinks]]`.
 ## Tier
 
 Choose a tier and an effort for every task and write a one-line reason for the tier in the plan.
-Be cost-aware: effort is the main cost lever, so prefer lower. Rates, the cache rule and the failure
-ladder are in `<skill dir>/../run/cost-guidance.md` (pricing there is cached: re-verify before
+Be cost-aware: effort is the main cost lever, so prefer lower. Rates and the failure
+ladder are in `<skill dir>/../run/cost-guidance.md` (pricing there is dated: re-verify before
 quoting numbers). Never pick an older model for cost.
 
 | Tier | Alias | Use for |
@@ -64,15 +64,12 @@ quoting numbers). Never pick an older model for cost.
 | Standard (default) | `sonnet` | everyday work: most tasks |
 | Complex | `opus` | only hard or high-stakes work whose approach is still open: unclear requirements, a design the spec does not settle, tricky refactors, concurrency |
 
-Fable is never planned: the runner uses it only after a lower tier has clearly hit its limit.
+**Effort.** The model names are Haiku 5.5, Sonnet 5.5 and Opus 5.5. Write
+`effort <level>` on the tasks line of every task, haiku included (the runner passes no `--effort` for
+a task without one, and lint warns). Haiku takes `low` to `max`; its default is `medium`, and `low`
+may skip checks.
 
-**Effort.** The model names are Haiku 5.5, Sonnet 5.5 and Opus 5.5. Config holds
-models only, so effort lives entirely on the task: write `effort <level>` on the tasks line of
-every non-haiku task (the runner passes no `--effort` for a task without one, and lint warns).
-Haiku never takes an effort.
-
-- `opus` tasks default to `low`. Use `medium` only when you are very sure it is warranted, with a
-  one-line justification in the brief.
+- `opus` tasks default to `medium`.
 - Reserve `high`, `xhigh` and `max` for tasks that earned them (hard debugging, multi-file
   refactors, long agentic runs), each with a one-line justification in the brief.
 - On `sonnet`, `low` suits simple edits and lookups; `medium` is the usual choice.
@@ -81,7 +78,7 @@ Haiku never takes an effort.
   whether it is a migration. `opus` is for work where the approach is still open; name what is
   open in the tier reason.
 - When the call is close, stay on the lower tier and the lower effort. A failed gate retries the
-  same agent once, then raises effort one level on the same model (one cache, no model switch), then
+  same agent once, then raises effort one level on the same model (more quality per dollar than a bigger model), then
   escalates a tier, so a too-low guess costs a retry, not the plan.
 - Never `haiku` for a task that touches more than one module.
 - Ask the user first before giving Opus to more than half of the tasks.
