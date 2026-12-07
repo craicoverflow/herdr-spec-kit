@@ -79,6 +79,11 @@ The `pr` gate rule is a separate local file, `~/.config/herdr-spec-kit/gates/pr.
 The config skill can change one key directly: `/herdr-spec-kit:config timeout_minutes = 120` sets
 `gates.pr.timeout_minutes`, and `/herdr-spec-kit:config agent_timeout_minutes = 90` sets the attempt timeout.
 
+### Cost ledger
+
+The `run` skill calls `tasks.py cost` once per attempt. It appends one JSON line (tokens, dollars, minutes, result) to
+`$XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl` (default `~/.local/state/herdr-spec-kit/ledger.jsonl`).
+
 ### Worker arguments
 
 `[workers] extra_args` (default `[]`) appends extra arguments to the `claude` command of every worker

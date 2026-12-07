@@ -27,6 +27,7 @@ Cache writes cost 1.25x input for 5 minutes and 2x input for 1 hour. Cache reads
   calls at low effort) and preamble. Thinking tokens bill as output, the expensive side. Levels:
   `low`, `medium`, `high`, `xhigh`, `max`. Model defaults: Opus 5.5 and Haiku 5.5 `medium`, Sonnet
   5.5 `high`. This kit does not use those: the `plan` skill sets an effort on every task.
+- **Where to see what a run cost.** `attempts` in the tasks file shows the tier and effort of each attempt; the ledger (`$XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl`) shows tokens and dollars.
 - **Judge cost per completed task, not per request.** If low effort needs extra turns or retries to
   finish, it is not cheaper.
 - **Gains flatten out.** Coding and long-horizon agentic work respond to `high` or `xhigh`. Simple

@@ -88,7 +88,8 @@ terminal, do not start an agent. (Alive but owned by another coordinator termina
 start a new one.) Send
 `hc send <worker_term> "Follow <kit>/skills/build/SKILL.md. Next task: read <brief> and do exactly what it says. Same branch.
 Coordinator: $HC_TERMINAL_ID."`, confirm with `hc read` that it
-has started on the new brief (as in step 2), then record it as in step 3 with `term=<worker_term>`,
+has started on the new brief (as in step 2), then record it as in step 3 with `term=<worker_term>`, `started=now` and `session=<uuid>`
+copied from the earlier task of the group (`tasks get <file> <earlier T>` shows its `session`; no new agent starts, so no new UUID),
 and wait. A `done` status from before it started is not a finish. If that agent is gone, start a
 new one as below.
 
@@ -97,12 +98,13 @@ ended when the task passes or the attempt is abandoned. It has no tab of its own
 is your terminal, so it shows in your trail in the agents list, and a worker that starts its own
 agent nests that agent under it.
 
+0. Make a session ID: `python3 -c 'import uuid;print(uuid.uuid4())'`. It names the worker's transcript, so `tasks cost` can find it later.
 1. Start the agent with its first message in one call. Use the model of `worker_tier` and the effort `worker_effort`:
 
    ```sh
    hc run --bg --json --keep --cwd <repo_abs> --name t<n>-<short-title> \
      --parent "$HC_TERMINAL_ID" --outlive-parent \
-     -- claude --model <model> [--effort <level>] [<extra_args>...] \
+     -- claude --model <model> [--effort <level>] [<extra_args>...] --session-id <uuid> \
      "Follow <kit>/skills/build/SKILL.md. Read <brief> and do exactly what it says. Branch: <branch>. Spec: <spec>. Plan: <plan>. Tasks: <tasks>. Coordinator: $HC_TERMINAL_ID. <ask rules line>"
    ```
 
@@ -139,9 +141,11 @@ agent nests that agent under it.
    tier once more; a second failed start is a blocked task.
 3. Record it in one call, clearing any legacy `tab`. `<tier>` is the tier you actually started
    (`worker_tier`, or the higher one when escalating):
-   `tasks set <file> T<n> status=running attempts=+<tier>:<effort> owner=$HC_TERMINAL_ID term=<address> tab= started=now`.
-   `<effort>` is the level you passed (none passed: write just the tier, e.g. `haiku`). This is the cost record:
-   `attempts` shows the tier and effort actually used per attempt, e.g. `opus:low>opus:medium`.
+   `tasks set <file> T<n> status=running attempts=+<tier>:<effort> owner=$HC_TERMINAL_ID term=<address> tab= started=now session=<uuid>`.
+   `<effort>` is the level you passed (none passed: write just the tier, e.g. `haiku`). `attempts`
+   shows the tier and effort actually used per attempt, e.g. `opus:low>opus:medium`. The cost
+   record is the ledger, written by `tasks cost` (see "Cost"). Every new attempt sets `started=now`:
+   a dispatch, a same-agent retry, an effort raise and a hand-over.
    `owner` is you, so each task's agent maps to its coordinator in the tasks file and in the trail.
 4. Start the wait (hc-wait.md) with `--timeout` = `agent_timeout_minutes × 60` (default 60
    minutes) and end your turn.
@@ -202,9 +206,19 @@ task object, and check that the handoff file exists and says `done`.
 Gates run inside `tasks.py`, so the person's Bash permission rules apply to the `tasks gate` call,
 not to the gate command in it. The command comes from the tasks file they approved.
 
+## Cost
+
+Run `tasks cost <file> T<n> --result <r>` once per attempt, where `<r>` is `pass`, `fail`, `timeout` or
+`exit`. It reads the worker's transcript and appends one line to the ledger, `$XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl`
+(default `~/.local/state/herdr-spec-kit/ledger.jsonl`). Never read the ledger or the transcript.
+
+- On a pass: run it before `tasks set status=done`.
+- On a failure, timeout or exit: run it before any retry, `tasks reset` or new dispatch (the next
+  attempt sets a new `started`, which ends this attempt's window).
+
 ## Pass
 
-`tasks set <file> T<n> status=done` (this records the commit it passed at). If `last_in_group`, end the agent (see "Ending an agent") and
+Run `tasks cost <file> T<n> --result pass`, then `tasks set <file> T<n> status=done` (this records the commit it passed at). If `last_in_group`, end the agent (see "Ending an agent") and
 run `tasks restore <file> T<n>`. Otherwise keep the agent for the next task. Loop.
 
 ## Ending an agent
@@ -225,7 +239,7 @@ A task with a legacy `tab` (set before 0.4.0) closes that tab first, with
 
 ## Fail: retry, then escalate
 
-Read `attempts` from the task object.
+First run `tasks cost <file> T<n> --result fail|timeout|exit` for the attempt that just ended (see "Cost"). Read `attempts` from the task object.
 
 Bias to the cheapest rung that works (`cost-guidance.md`). Each tier gets, in order: the first
 attempt, one same-agent retry, one effort raise, then the next tier. An attempt token is
@@ -266,7 +280,7 @@ Opus is the last tier, so after its effort raise a further failure blocks the ta
 
 ## Context
 
-Read handoffs, never gate logs or transcripts. You cannot clear your own context; if the person
+Read handoffs, never gate logs, transcripts or the ledger. You cannot clear your own context; if the person
 clears or restarts you, `tasks next` tells you where you are (`running` means resume, and a clear
 drops your background wait). Suggest a `/clear` to the person only when you stop at `wait` or
 `blocked`.
@@ -278,7 +292,8 @@ drops your background wait). Suggest a `/clear` to the person only when you stop
 - Passing a task without running its gate.
 - Editing the tasks file by hand instead of with `tasks`.
 - Escalating a tier before the same-agent retry and the one effort raise are used.
-- Doing any of a task's work yourself, however small, or reading a gate log.
+- Doing any of a task's work yourself, however small, or reading a gate log, a transcript or the ledger.
+- Starting or retrying an attempt without `started=now`, or ending one without `tasks cost`.
 - A second agent for a group whose agent is alive.
 - `status=accepted` without the person's explicit yes.
 - Escalating a tier on a `blocked:` report, or dispatching while a task is blocked.
