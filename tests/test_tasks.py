@@ -1105,6 +1105,40 @@ class Cost(unittest.TestCase):
         big = (150000 * 0.50 * 0.05 + 1000 * 2.50) / 1e6
         self.assertAlmostEqual(out["dollars"], small + big, places=6)
 
+    def test_follows_clear_to_the_derived_transcript(self):
+        self.transcript([self.entry("a", "2026-12-06T10:05:00Z", 5)])
+        folder = os.path.join(self.cfg, "projects", "-some-slug")
+        new = "99999999-0000-0000-0000-000000000000"
+        other = "88888888-0000-0000-0000-000000000000"
+        derived = {"type": "derived-from", "v": 1, "sessionId": new,
+                   "sessions": [{"type": "claude_code_session", "id": self.SESSION, "via": "clear"}]}
+        with open(os.path.join(folder, new + ".jsonl"), "w") as f:
+            f.write(json.dumps(derived) + "\n" + self.entry("b", "2026-12-06T10:10:00Z", 7) + "\n"
+                    + self.entry("a", "2026-12-06T10:05:00Z", 3) + "\n")
+        with open(os.path.join(folder, other + ".jsonl"), "w") as f:   # an unrelated session
+            f.write(self.entry("c", "2026-12-06T10:11:00Z", 100) + "\n")
+        _, out, _ = self.cost()
+        self.assertEqual((out["requests"], out["output"]), (2, 12))
+
+    def test_advisor_iterations_priced_at_advisor_rates(self):
+        e = json.loads(self.entry("a", "2026-12-06T10:05:00Z", 100, model="claude-haiku-5-5", inp=0, read=0, w5=0, w1=0))
+        e["message"]["usage"]["iterations"] = [
+            {"type": "message", "input_tokens": 0, "output_tokens": 100},
+            {"type": "advisor_message", "model": "claude-opus-5-5", "input_tokens": 40000, "output_tokens": 800}]
+        self.transcript([json.dumps(e)])
+        _, out, _ = self.cost()
+        want = 100 * 0.50 / 1e6 + (40000 * 4 + 800 * 20) / 1e6
+        self.assertAlmostEqual(out["dollars"], want, places=6)
+        self.assertEqual(out["output"], 100)
+
+    def test_advisor_unknown_model_gives_null_dollars(self):
+        e = json.loads(self.entry("a", "2026-12-06T10:05:00Z", 5))
+        e["message"]["usage"]["iterations"] = [{"type": "advisor_message", "model": "claude-x-1", "input_tokens": 1, "output_tokens": 1}]
+        self.transcript([json.dumps(e)])
+        _, out, _ = self.cost()
+        self.assertIsNone(out["dollars"])
+        self.assertIn("claude-x-1", out["note"])
+
     def test_session_can_be_set(self):
         code, task, _ = run("set", self.fx.path, "T1", "session=aaaa")
         self.assertEqual((code, task["session"]), (0, "aaaa"))

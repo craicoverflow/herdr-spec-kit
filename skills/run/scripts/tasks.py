@@ -997,9 +997,62 @@ def parse_iso(value):
     return d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)
 
 
-def read_requests(path, since):
-    """One usage dict per unique requestId at or after `since`: the entry with the most output."""
+def read_requests(paths, since):
+    """One usage dict per unique requestId at or after `since`: the entry with the most output.
+
+    `paths` is the session's transcript and the ones that follow a /clear (probe V3)."""
     best = {}
+    for path in paths:
+        read_file_requests(path, since, best)
+    return list(best.values())
+
+
+def advisor_calls(usage):
+    """Advisor token counts from `usage.iterations` (probe V4): they are not in the top-level usage."""
+    out = []
+    for it in usage.get("iterations") or []:
+        if isinstance(it, dict) and it.get("type") == "advisor_message":
+            cc = it.get("cache_creation") or {}
+            w5, w1 = cc.get("ephemeral_5m_input_tokens"), cc.get("ephemeral_1h_input_tokens")
+            if w5 is None and w1 is None:
+                w5, w1 = it.get("cache_creation_input_tokens") or 0, 0
+            out.append({"model": it.get("model"), "input": it.get("input_tokens") or 0, "w5": w5 or 0,
+                        "w1": w1 or 0, "read": it.get("cache_read_input_tokens") or 0,
+                        "output": it.get("output_tokens") or 0})
+    return out
+
+
+def follow_clear(first):
+    """The transcripts of a session: `first`, then each file whose `derived-from` record names the
+    previous one with `via: clear` (probe V3), in the same project folder."""
+    chain, seen = [first], {first}
+    folder = os.path.dirname(first)
+    candidates = {}
+    for path in glob.glob(os.path.join(glob.escape(folder), "*.jsonl")):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for _ in range(20):
+                    try:
+                        e = json.loads(f.readline())
+                    except ValueError:
+                        continue
+                    if isinstance(e, dict) and e.get("type") == "derived-from":
+                        for src in e.get("sessions") or []:
+                            if isinstance(src, dict) and src.get("via") == "clear":
+                                candidates[path] = src.get("id")
+                        break
+        except OSError:
+            pass
+    while True:
+        cur = os.path.basename(chain[-1])[:-len(".jsonl")]
+        nxt = next((p for p, src in sorted(candidates.items()) if src == cur and p not in seen), None)
+        if nxt is None:
+            return chain
+        chain.append(nxt)
+        seen.add(nxt)
+
+
+def read_file_requests(path, since, best):
     with open(path, encoding="utf-8", errors="replace") as f:
         for raw in f:
             try:
@@ -1024,19 +1077,24 @@ def read_requests(path, since):
                 w5, w1 = total_w, 0
             rec = {"model": msg.get("model"), "input": usage.get("input_tokens") or 0,
                    "w5": w5 or 0, "w1": w1 or 0, "read": usage.get("cache_read_input_tokens") or 0,
-                   "output": usage.get("output_tokens") or 0}
+                   "output": usage.get("output_tokens") or 0, "advisor": advisor_calls(usage)}
             if rid not in best or rec["output"] >= best[rid]["output"]:
                 best[rid] = rec
-    return list(best.values())
 
 
-def request_dollars(r):
+def call_dollars(r):
     rate = price_of(r["model"], r["input"] + r["read"] + r["w5"] + r["w1"])
     if rate is None:
         return None
     pin, pout = rate
     return (r["input"] * pin + r["w5"] * pin * 1.25 + r["w1"] * pin * 2 + r["read"] * pin * 0.05
             + r["output"] * pout) / 1e6
+
+
+def request_dollars(r):
+    """The request plus its advisor calls, or None if any model has no price."""
+    parts = [call_dollars(c) for c in [r] + r.get("advisor", [])]
+    return None if any(x is None for x in parts) else sum(parts)
 
 
 def spec_info(tf):
@@ -1102,13 +1160,14 @@ def cmd_cost(tf, tid, result):
     if not found:
         entry["note"] = "no transcript"
     else:
-        reqs = read_requests(found[0], started)
+        reqs = read_requests(follow_clear(found[0]), started)
         entry.update(requests=len(reqs), input=sum(r["input"] for r in reqs),
                      cache_write_5m=sum(r["w5"] for r in reqs), cache_write_1h=sum(r["w1"] for r in reqs),
                      cache_read=sum(r["read"] for r in reqs), output=sum(r["output"] for r in reqs))
         costs = [request_dollars(r) for r in reqs]
         if any(c is None for c in costs):
-            unknown = sorted({r["model"] or "?" for r, c in zip(reqs, costs) if c is None})
+            unknown = sorted({c["model"] or "?" for r, x in zip(reqs, costs) if x is None
+                              for c in [r] + r["advisor"] if call_dollars(c) is None})
             entry["note"] = "unknown model: " + ", ".join(unknown)
         else:
             entry["dollars"] = round(sum(costs), 6)
