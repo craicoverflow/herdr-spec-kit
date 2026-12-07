@@ -158,16 +158,18 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="profiles.py")
     ap.add_argument("--config", default=None)
     ap.add_argument("--cwd", default=None)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--config", default=argparse.SUPPRESS)
+    common.add_argument("--cwd", default=argparse.SUPPRESS)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("list")
+    sub.add_parser("list", parents=[common])
     for name in ("match", "show"):
-        p = sub.add_parser(name)
+        p = sub.add_parser(name, parents=[common])
         p.add_argument("--spec")
         if name == "match":
             p.add_argument("--tags")
         else:
             p.add_argument("--section", required=True)
-    # also accept the shared options after the subcommand
     args = ap.parse_args(argv)
     try:
         cwd = os.path.abspath(args.cwd or os.getcwd())

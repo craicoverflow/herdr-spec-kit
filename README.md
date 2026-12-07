@@ -99,6 +99,8 @@ A profile is a markdown file you write, with frontmatter `type: profile` and `ta
 `skills/review/scripts/profiles.py` matches them to profiles. The kit ships no profiles; an example
 is under `examples/profiles/`.
 
+An example is in `examples/profiles/gitops-argocd.md`; copy it, nothing loads it.
+
 `[profiles] dirs` (a list) sets where profiles are searched. Unset, it means
 `~/.config/herdr-spec-kit/profiles/` and `profiles/` in the current working folder. Setting it
 replaces both; relative entries resolve against the current working folder.
