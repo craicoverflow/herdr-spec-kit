@@ -71,14 +71,14 @@ file or a brief.
    (names no spec or plan file); each gate exercises the behaviour; dependencies are ordered; each
    task is small enough to start; tasks that ship as one PR share a `worker`; each gate rests on an
    exit code the repo controls. Findings go under Blockers or Suggestions as usual.
-3. **Round 1 only: the sizing check.** For each task, is its tier and effort (its `effort` segment,
-   none means no `--effort` flag) right for the work? Judge from the brief: is the design settled or open, how many modules, how
-   risky, does it need judgment. Prefer the lower tier and lower effort when close. Flag `opus` on a task whose
-   design the brief settles (a migration included), and `haiku` on a task that touches more than
-   one module. Flag `opus` above `medium`, and any `high`, `xhigh` or `max`, whose brief lacks a one-line
-   justification. Also flag a task that needs more effort than it gets. Each is a suggestion
-   (one line, with the task ID and the evidence) unless the tier breaks a plan rule, which is a
-   blocker. Name the change (a tier, or an effort level on the same tier).
+3. **Round 1 only: the sizing check.** Do not re-judge the tier. For each task, read the card in the
+   brief's `## Sizing` section and check its facts against the brief: is D really 0 (is the design
+   settled, or does the brief leave a choice open)? Is the gate really strong (V: does a `cmd:` gate
+   exercise the behaviour, or only lint)? Are S, R, N and C right? Flag a missing card, a card that
+   is off the mapping with no `override:`, and an `override:` whose reason does not hold. Also flag
+   `high`, `xhigh` or `max` with no one-line justification. Each is a suggestion (one line, with the
+   task ID and the evidence) unless it breaks a plan rule, which is a blocker. Name the change (the
+   factor and its new value).
 4. Rounds after the first skip step 3. Re-check only what the earlier blockers named, and add
    nothing about sizing.
 5. Output as below, headed `review: <plan name>, round <n>`.

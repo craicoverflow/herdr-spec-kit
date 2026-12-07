@@ -35,6 +35,22 @@ Cache writes cost 1.25x input for 5 minutes and 2x input for 1 hour. Cache reads
 - **Raise effort before the tier.** Before escalating the tier on a failed task, raise effort one
   level on the same agent first: it buys more quality per dollar than a bigger model.
 
+## Budget table
+
+Budgets on the sizing card come from this table unless the ledger has at least 5 runs of the same kind
+at that `tier:effort` (then use the `tasks.py stats` median). Assumptions: S-sized tasks, fresh agent,
+estimated figures, not measured, dated 2026-12-06; judge from measured data when the ledger has it.
+
+| Effort | Haiku | Sonnet | Opus |
+|---|---|---|---|
+| low | $0.02 | $0.25 | $0.49 |
+| medium | $0.02 | $0.38 | $0.76 |
+| high | $0.04 | $0.63 | $1.26 |
+| xhigh | $0.06 | $1.04 | $2.08 |
+
+For `max`, or when an advisor is set and the table has no figure, use the next figure up and add a short
+note in the brief. The budget is recorded and shown by `stats`; it is not enforced.
+
 ## Tier and effort guidance for this kit
 
 Task effort is chosen per task by the planner, never by config. A task with no effort runs with no

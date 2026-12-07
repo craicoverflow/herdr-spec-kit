@@ -8,7 +8,7 @@ description: Turns an approved spec into a thin plan, a tasks file and one stand
 Reads one spec, slices the work vertically, and chooses a repo, a model tier and a gate for each
 task. It writes three things: a thin plan, the tasks file and a brief per task. The briefs carry
 the task detail; the plan only indexes it. A fresh reviewer then checks the plan and, on its first
-round only, whether each task's tier is right sized. The person reviews the tier and gate columns
+round only, whether each task's sizing card states the right facts. The person reviews the tier and gate columns
 and approves, then runs `run`.
 
 ## Who does what
@@ -53,34 +53,47 @@ their neighbours with `[[wikilinks]]`.
 
 ## Tier
 
-Choose a tier and an effort for every task and write a one-line reason for the tier in the plan.
-Be cost-aware: effort is the main cost lever, so prefer lower. Rates and the failure
-ladder are in `<skill dir>/../run/cost-guidance.md` (pricing there is dated: re-verify before
-quoting numbers). Never pick an older model for cost.
+Tier, effort and advisor for every task come from its **sizing card**, a line in the brief's
+`## Sizing` section. Score six factors, each 0, 1 or 2, then apply the mapping below. Be cost-aware:
+effort is the main cost lever. Rates and the failure ladder are in `<skill dir>/../run/cost-guidance.md`
+(pricing there is dated: re-verify before quoting numbers). Never pick an older model for cost.
 
-| Tier | Alias | Use for |
+| Factor | 0 | 1 | 2 |
+|---|---|---|---|
+| D design | settled | partly settled | open |
+| S scope | one file or module | two or three modules | cross-cutting |
+| V detection | strong `cmd:` gate that exercises the behaviour | lint or schema only, or `pr` | `manual`, or visible only after merge |
+| R risk | dev only, easy to revert | shared base, staging, reversible migration | prod, data loss, security, deletions |
+| N novelty | copies a pattern | familiar libraries | new API or version |
+| C context | under about 1k lines to read | 1k to 3k | over 3k |
+
+The card line is `D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02`. The model names are
+Haiku 5.5, Sonnet 5.5 and Opus 5.5.
+
+| Tier | Alias | Mapping |
 |---|---|---|
-| Trivial | `haiku` | mechanical or high-volume work: docs, renames, config, copy, edits with an obvious check |
-| Standard (default) | `sonnet` | everyday work: most tasks |
-| Complex | `opus` | only hard or high-stakes work whose approach is still open: unclear requirements, a design the spec does not settle, tricky refactors, concurrency |
+| Trivial | `haiku` | D=S=N=C=0 and V<=1 |
+| Complex | `opus` | D=2 and (R>=1 or S>=1) |
+| Standard (default) | `sonnet` | everything else |
 
-**Effort.** The model names are Haiku 5.5, Sonnet 5.5 and Opus 5.5. Write
-`effort <level>` on the tasks line of every task, haiku included (the runner passes no `--effort` for
-a task without one, and lint warns). Haiku takes `low` to `max`; its default is `medium`, and `low`
-may skip checks.
-
-- `opus` tasks default to `medium`.
-- Reserve `high`, `xhigh` and `max` for tasks that earned them (hard debugging, multi-file
-  refactors, long agentic runs), each with a one-line justification in the brief.
-- On `sonnet`, `low` suits simple edits and lookups; `medium` is the usual choice.
-
-- A task that implements a design the spec already settles is `sonnet`, however large it is or
-  whether it is a migration. `opus` is for work where the approach is still open; name what is
-  open in the tier reason.
-- When the call is close, stay on the lower tier and the lower effort. A failed gate retries the
-  same agent once, then raises effort one level on the same model (more quality per dollar than a bigger model), then
-  escalates a tier, so a too-low guess costs a retry, not the plan.
-- Never `haiku` for a task that touches more than one module.
+- **Effort:** start at `medium`; add one level for each of V=2, R=2 and N=2 (levels: low, medium,
+  high, xhigh, max). Narrow open design (D=2, R=0, S=0) is at least `high`. The expected effort is
+  capped at `high`: `xhigh` and `max` always need an `override:` line. `sonnet` may be `low` when
+  D=S=V=R=C=0 and N<=1.
+- **Advisor:** `opus` on `sonnet` when D=1, or R=2 and V>=1, or D=2 with R=0 and S=0; `sonnet` on
+  `haiku` when R=2; otherwise `none`.
+- **Override:** a card that departs from the mapping needs an `override: <reason>` line in the brief
+  (a profile's sizing hint goes there too, as `override: profile <file name>: <hint>`). `tasks.py lint`
+  errors on a departure without one, and on a task line whose tier, effort or advisor differs from the card.
+- **Budget** (`budget $<n>` on the card): the median dollars that `tasks.py stats` shows for the task's
+  `kind` (kind `none` when it has none) at that `tier:effort`, when its n is at least 5; otherwise the
+  figure from the table in `cost-guidance.md`. For `max`, or when an advisor is set and the table has
+  no figure, use the next figure up and add a short note in the brief. The budget is recorded in the
+  ledger and shown by `stats`. It is not enforced.
+- Write `effort <level>`, `advisor <model>` (only when not `none`) and optionally `kind <name>` on the
+  tasks line, matching the card. Haiku takes `low` to `max`; `low` may skip checks.
+- When the call is close, take the lower value. A failed gate gets the same agent one effort level
+  up, then a triage agent, then at most one tier up, so a too-low guess costs a retry, not the plan.
 - Ask the user first before giving Opus to more than half of the tasks.
 - A one-task spec takes the tier and gate of its hardest acceptance criterion.
 
@@ -208,8 +221,8 @@ stay with the rest of this skill.
    every error. (`<skill dir>` is the folder that holds this SKILL.md.)
 8. **Review the plan**, at most two rounds. Each round uses a fresh reviewer that returns findings
    and never edits. **Round two runs only if round one had blockers.** A failed round counts toward
-   the cap. The prompt names the round number: round 1 includes the sizing check (is each task's
-   tier and effort right for the task), later rounds skip it.
+   the cap. The prompt names the round number: round 1 includes the sizing check (are each task's
+   sizing card facts right), later rounds skip it.
    - **Outside Herdr** (no `$HC_TERMINAL_ID`): run `review` in plan mode in a fresh subagent on Sonnet 5.5
      at medium, Opus only for a hard or high-stakes spec (see `<skill dir>/../run/cost-guidance.md`). Pass the plan, tasks and briefs paths, the config's tier
      table and the round number.
@@ -221,8 +234,8 @@ stay with the rest of this skill.
      Follow <absolute path>/skills/review/SKILL.md in plan mode on plans/<prefix>-plan.md. Round: <n>. Read-only. Write the review to plans/.drafts/<prefix>-plan-review-<n>.md, then hc send <your address> "review: <that path>". Message nobody else. Planner: $HC_TERMINAL_ID.
      ```
 
-   Fix every blocker. A sizing finding is a suggestion: change the tier when the reason holds, or
-   keep it and say why in the tier reason. If blockers remain after round two, list them as open
+   Fix every blocker. A sizing finding is a suggestion: change the card (and the line) when the fact is
+   wrong, or keep it and say why in an `override:` line. If blockers remain after round two, list them as open
    questions for the user. The reviewer is the only agent planning starts.
 9. **Report and stop.** Run `python3 <skill dir>/../run/scripts/tasks.py repos plans/<prefix>-tasks.md`
    and list each repo with `trusted: false` in the result file. Write the result file and send
@@ -242,7 +255,7 @@ never says "see the spec": whatever the worker needs from them is copied into `#
 <One paragraph: what this task delivers and why.>
 
 Follow the `herdr-spec-kit:build` skill. Size: <XS|S|M>.
-Effort: <level>. <One-line justification, required for `medium` on opus and for high, xhigh or max.>
+Effort: <level>. <One-line justification, required for high, xhigh or max.>
 
 ## Scope
 - In: <files and areas>
@@ -269,6 +282,10 @@ Effort: <level>. <One-line justification, required for `medium` on opus and for 
 - Push only the branch above, and only if the gate is `pr`.
 - No `/loop`, review loops or bot-comment fixing unless this brief or your coordinator asks.
 - Stop once you have reported.
+
+## Sizing
+D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02
+override: <optional: why the card departs from the mapping>
 
 ## Gate
 <cmd:<command> | pr | manual>
@@ -342,9 +359,9 @@ plan: "[[<prefix>-plan]]"
 The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`, `term` and
 `started` and `head` segments. `owner` is the coordinator's terminal: it maps each task's agent to its owner.
 
-- [ ] [[<prefix>-briefs/T1]] · T1 · worker W1 · repo ../app · tier sonnet · effort low · gate cmd:pnpm test api · status pending
-- [ ] [[<prefix>-briefs/T2]] · T2 · needs T1 · worker W1 · repo ../app · tier haiku · gate pr · status pending
-- [ ] [[<prefix>-briefs/T3]] · T3 · needs T2 · repo ../web · tier haiku · gate pr · status pending
+- [ ] [[<prefix>-briefs/T1]] · T1 · worker W1 · repo ../app · tier sonnet · effort low · kind api · gate cmd:pnpm test api · status pending
+- [ ] [[<prefix>-briefs/T2]] · T2 · needs T1 · worker W1 · repo ../app · tier sonnet · effort medium · advisor opus · gate pr · status pending
+- [ ] [[<prefix>-briefs/T3]] · T3 · needs T2 · repo ../web · tier haiku · effort medium · gate pr · status pending
 ````
 
 #### Line grammar
@@ -352,7 +369,8 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
 - `- [ ] ` then segments joined by ` · `: the link `[[<prefix>-briefs/T<n>]]`, the ID `T<n>`, then
   `<keyword> <value>` segments.
 - `needs T<n>[@pr-ready|@merged], ...`; `worker W<n>` (optional); `repo <path>`; `tier haiku|sonnet|opus`;
-  `effort low|medium|high|xhigh|max` (every non-haiku task; never on haiku);
+  `effort low|medium|high|xhigh|max` (every task);
+  `advisor <model>` (a model alias such as `opus`; omit for none); `kind <name>` (a free label, optional);
   `gate cmd:<command>|pr|manual` (a command may not contain ` · `); `status pending`.
 - The runner adds `status`, `attempts`, `owner`, `pr`, `term`, `started` and `head` and ticks the box.
   Each agent is a sub-agent of the coordinator (`hc run --parent`), so the trail runs
