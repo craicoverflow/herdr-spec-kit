@@ -87,6 +87,11 @@ The `pr` gate rule is a separate local file, `~/.config/herdr-spec-kit/gates/pr.
 The config skill can change one key directly: `/herdr-spec-kit:config timeout_minutes = 120` sets
 `gates.pr.timeout_minutes`, and `/herdr-spec-kit:config agent_timeout_minutes = 90` sets the attempt timeout.
 
+`[layout] agent_tabs` (default `true`) controls the tabs the kit opens for the spec drafter and the plan
+planner. Set it to `false` to start them with no tab, which keeps the spaces list clean. Open one from the
+agents list when you need it. Each reviewer then runs with no pane. Interview and idea-refine still get a tab, since you talk
+to them. Run workers never had a tab.
+
 ### Cost ledger
 
 The `run` skill calls `tasks.py cost` once per attempt. It appends one JSON line (tokens, dollars, minutes, result) to
