@@ -19,7 +19,8 @@ The only code that parses or writes task lines. Standard library only, Python 3.
 
 JSON goes to stdout, errors to stderr. Exit codes: 0 ok, 1 usage error or unknown task,
 2 grammar or lint errors, 3 tasks file not approved (next only), 4 git refused (branch, restore, reset),
-5 the gate command failed (gate). `cost` appends one line to the ledger
+5 the gate command failed (gate). Runner key `triage` is one of brief, environment, flaky, capability
+(empty clears it); `cost` copies it into the ledger line. `cost` appends one line to the ledger
 ($XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl) and exits 0, also when the transcript is missing.
 """
 
@@ -37,8 +38,9 @@ import tempfile
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
-KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session")
-RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session")
+KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage")
+RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage")
+TRIAGE_CLASSES = ("brief", "environment", "flaky", "capability")
 STATUSES = ("pending", "running", "waiting", "done", "accepted", "blocked")
 PASSED = ("done", "accepted")
 TIERS = ("haiku", "sonnet", "opus")
@@ -281,6 +283,7 @@ class TasksFile:
             "term": t.get("term") or None,
             "started": started or None,
             "session": t.get("session") or None,
+            "triage": t.get("triage") or None,
             "elapsed_seconds": int((now_utc() - st).total_seconds()) if st else None,
             "spec": self.doc_path("specs", "-spec.md"),
             "plan": self.doc_path("plans", "-plan.md"),
@@ -404,6 +407,8 @@ def cmd_set(tf, tid, pairs):
                 raise Usage("bad status %r (one of %s)" % (value, ", ".join(STATUSES)))
         elif key == "attempts" and value and value != "-":
             check_tiers(value[1:] if value.startswith("+") else value)
+        elif key == "triage" and value and value not in TRIAGE_CLASSES:
+            raise Usage("bad triage class %r (one of %s)" % (value, ", ".join(TRIAGE_CLASSES)))
         elif key == "started" and value:
             if value == "now":
                 value = now_utc().strftime(TIME_FMT)
@@ -1173,7 +1178,7 @@ def cmd_cost(tf, tid, result):
              "advisor": t.get("advisor"), "requests": None, "input": None, "cache_write_5m": None,
              "cache_write_1h": None, "cache_read": None, "output": None, "dollars": None,
              "minutes": round((now_utc() - started).total_seconds() / 60, 1) if started else None,
-             "result": result, "triage": None, "budget": None}
+             "result": result, "triage": t.get("triage") or None, "budget": None}
     if not found:
         entry["note"] = "no transcript"
     else:

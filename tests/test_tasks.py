@@ -1157,6 +1157,26 @@ class Cost(unittest.TestCase):
         self.assertEqual((code, task["session"]), (0, "aaaa"))
         self.assertIn("session aaaa", self.fx.text())
 
+    def test_triage_accepts_four_classes_only_and_clears(self):
+        for c in ("brief", "environment", "flaky", "capability"):
+            code, task, _ = run("set", self.fx.path, "T1", "triage=" + c)
+            self.assertEqual((code, task["triage"]), (0, c))
+            self.assertIn("triage " + c, self.fx.text())
+        code, _, err = run("set", self.fx.path, "T1", "triage=bogus")
+        self.assertEqual(code, 1)
+        for c in ("brief", "environment", "flaky", "capability"):
+            self.assertIn(c, err)
+        code, task, _ = run("set", self.fx.path, "T1", "triage=")
+        self.assertEqual(code, 0)
+        self.assertNotIn("triage", self.fx.text())
+
+    def test_cost_carries_triage_class(self):
+        _, out, _ = self.cost()
+        self.assertIsNone(out["triage"])
+        run("set", self.fx.path, "T1", "triage=flaky")
+        _, out, _ = self.cost()
+        self.assertEqual(out["triage"], "flaky")
+
 
 if __name__ == "__main__":
     unittest.main()
