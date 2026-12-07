@@ -8,6 +8,10 @@ A task line may also carry `advisor <model>` and `kind <label>`. `lint` reads ea
 (`D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02`, optional `override: <reason>`) and checks the
 line against the card and the card against a fixed mapping; a missing card only warns.
 
+A task line may carry `verify cmd:<command>` (a check that runs after the PR is merged; `cmd:` only) and the
+valueless flag `carry`. Runner key `verified` (a time, `set ... verified=now`) records that the check passed;
+`next` lists done tasks with `verify` and no `verified` in `verify_pending` and returns `wait` while any remain.
+
 The only code that parses or writes task lines. Standard library only, Python 3.9+.
 
     tasks.py next <tasks-file> [--merged T4,T7]
@@ -19,12 +23,13 @@ The only code that parses or writes task lines. Standard library only, Python 3.
     tasks.py restore <tasks-file> T<n>
     tasks.py reset   <tasks-file> T<n>
     tasks.py gate    <tasks-file> T<n>
+    tasks.py verify  <tasks-file> T<n>
     tasks.py cost    <tasks-file> T<n> --result pass|fail|timeout|exit
     tasks.py stats   [--kind <k>]
 
 JSON goes to stdout, errors to stderr. Exit codes: 0 ok, 1 usage error or unknown task,
 2 grammar or lint errors, 3 tasks file not approved (next only), 4 git refused (branch, restore, reset),
-5 the gate command failed (gate). Runner key `triage` is one of brief, environment, flaky, capability
+5 the gate or verify command failed (gate, verify). Runner key `triage` is one of brief, environment, flaky, capability
 (empty clears it); `cost` copies it into the ledger line. `cost` appends one line to the ledger
 ($XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl) and exits 0, also when the transcript is missing.
 """
@@ -45,8 +50,8 @@ import tempfile
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
-KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind")
-RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage")
+KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "carry")
+RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "verified")
 TRIAGE_CLASSES = ("brief", "environment", "flaky", "capability")
 STATUSES = ("pending", "running", "waiting", "done", "accepted", "blocked")
 PASSED = ("done", "accepted")
@@ -297,6 +302,9 @@ class TasksFile:
             "started": started or None,
             "session": t.get("session") or None,
             "triage": t.get("triage") or None,
+            "verify": t.get("verify") or None,
+            "verified": t.get("verified") or None,
+            "carry": t.find("carry") is not None,
             "elapsed_seconds": int((now_utc() - st).total_seconds()) if st else None,
             "spec": self.doc_path("specs", "-spec.md"),
             "plan": self.doc_path("plans", "-plan.md"),
@@ -328,6 +336,11 @@ def fail_grammar(tf):
     for e in tf.errors:
         print(e, file=sys.stderr)
     return 2
+
+
+def verify_pr(tf, t):
+    """The task's own PR, else the PR of the last task of its worker group, else None."""
+    return t.get("pr") or tf.group(t)[-1].get("pr") or None
 
 
 def cmd_next(tf, merged):
@@ -362,6 +375,8 @@ def cmd_next(tf, merged):
             for i, _ in unmet:
                 merge_pending.append({"id": t.id, "needs": i, "pr": tf.by_id[i].get("pr") or None})
 
+    verify_pending = [{"id": t.id, "pr": verify_pr(tf, t)} for t in tasks
+                      if status[t.id] in PASSED and t.get("verify") and not t.get("verified")]
     running, blocked, waiting = ids("running"), ids("blocked"), ids("waiting")
     task = None
     if running:
@@ -370,7 +385,7 @@ def cmd_next(tf, merged):
         state = "blocked"
     elif ready is not None:
         state, task = "ready", ready
-    elif pending or waiting:
+    elif pending or waiting or verify_pending:
         state = "wait"
     else:
         state = "complete"
@@ -382,6 +397,7 @@ def cmd_next(tf, merged):
         "waiting": waiting,
         "unaccepted": ids("done"),
         "merge_pending": merge_pending,
+        "verify_pending": verify_pending,
         "pending": len(pending),
     })
     return 0
@@ -422,11 +438,11 @@ def cmd_set(tf, tid, pairs):
             check_tiers(value[1:] if value.startswith("+") else value)
         elif key == "triage" and value and value not in TRIAGE_CLASSES:
             raise Usage("bad triage class %r (one of %s)" % (value, ", ".join(TRIAGE_CLASSES)))
-        elif key == "started" and value:
+        elif key in ("started", "verified") and value:
             if value == "now":
                 value = now_utc().strftime(TIME_FMT)
             elif parse_time(value) is None:
-                raise Usage("started must be now or YYYY-MM-DDTHH:MM:SSZ")
+                raise Usage("%s must be now or YYYY-MM-DDTHH:MM:SSZ" % key)
         changes.append((key, value))
 
     if ("status", "accepted") in changes and t.get("status") not in PASSED:
@@ -658,6 +674,20 @@ def lint(tf):
                     if word not in KEYWORDS and not ID_RE.match(word):
                         err("segment %r after the gate: a gate command cannot contain ' · '"
                             % t.segments[i])
+        verify = t.get("verify")
+        if verify is not None:
+            if not verify.startswith("cmd:") or verify == "cmd:":
+                err("bad verify %r (cmd:<command> only)" % verify)
+            else:
+                i = t.find("verify") + 1
+                if i < len(t.segments):
+                    word = t.segments[i].split(" ", 1)[0]
+                    if word not in KEYWORDS and not ID_RE.match(word):
+                        err("segment %r after verify: a verify command cannot contain ' · '"
+                            % t.segments[i])
+        carry_i = t.find("carry")
+        if carry_i is not None and t.segments[carry_i] != "carry":
+            err("carry is a flag with no value")
         if t.checked != (status in PASSED):
             err("box is %s but status is %s; tick the box if and only if status done or accepted"
                 % ("ticked" if t.checked else "unticked", status))
@@ -1043,6 +1073,26 @@ def cmd_reset(tf, tid):
     return 0
 
 
+def run_check(tf, t, command, suffix, timeout):
+    """Run a shell command in the task's repo, output to <handoffs>/T<n>-<suffix>.log."""
+    log = os.path.join(os.path.dirname(tf.handoff_path(t)), "%s-%s.log" % (t.id, suffix))
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    cwd = tf.repo_abs(t.get("repo"))
+    if cwd is None or not os.path.isdir(cwd):
+        raise Usage("%s: repo %s is not a folder" % (t.id, cwd))
+    with open(log, "wb") as f:
+        # Its own process group, so a timeout also ends what the command started.
+        proc = subprocess.Popen(["bash", "-c", command], cwd=cwd, stdin=subprocess.DEVNULL,
+                                stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            code = 124
+    return code, log
+
+
 def cmd_gate(tf, tid, timeout):
     """Run a cmd gate. Output goes to a log, so the coordinator never has to read it."""
     if tf.errors:
@@ -1051,23 +1101,30 @@ def cmd_gate(tf, tid, timeout):
     gate = t.get("gate") or ""
     if not gate.startswith("cmd:"):
         raise Usage("%s has no cmd gate" % tid)
-    log = os.path.join(os.path.dirname(tf.handoff_path(t)), "%s-gate.log" % t.id)
-    os.makedirs(os.path.dirname(log), exist_ok=True)
-    cwd = tf.repo_abs(t.get("repo"))
-    if cwd is None or not os.path.isdir(cwd):
-        raise Usage("%s: repo %s is not a folder" % (tid, cwd))
-    with open(log, "wb") as f:
-        # Its own process group, so a timeout also ends what the command started.
-        proc = subprocess.Popen(["bash", "-c", gate[4:]], cwd=cwd, stdin=subprocess.DEVNULL,
-                                stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            code = proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
-            code = 124
+    code, log = run_check(tf, t, gate[4:], "gate", timeout)
     emit({"passed": code == 0, "exit": code, "log": log})
     return 0 if code == 0 else 5
+
+
+def cmd_verify(tf, tid, timeout):
+    """Run a task's post-merge verify command; record `verified` on a pass."""
+    if tf.errors:
+        return fail_grammar(tf)
+    t = tf.task(tid)
+    verify = t.get("verify") or ""
+    if not verify.startswith("cmd:") or verify == "cmd:":
+        raise Usage("%s has no verify segment" % tid)
+    code, log = run_check(tf, t, verify[4:], "verify", timeout)
+    if code != 0:
+        print("tasks.py: verify failed for %s (exit %d); log: %s" % (tid, code, log), file=sys.stderr)
+        emit({"passed": False, "exit": code, "log": log})
+        return 5
+    t.put("verified", now_utc().strftime(TIME_FMT))
+    tf.write_line(t)
+    out = tf.obj(t)
+    out.update({"passed": True, "exit": 0, "log": log})
+    emit(out)
+    return 0
 
 
 # Dollars per 1M tokens (input, output), dated 2026-12-06. Matches skills/run/cost-guidance.md.
@@ -1390,6 +1447,10 @@ def main(argv=None):
     s.add_argument("file")
     s.add_argument("id")
     s.add_argument("--timeout", type=int, default=1800)
+    s = sub.add_parser("verify", help="run a task's post-merge verify command, logging its output")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.add_argument("--timeout", type=int, default=1800)
     s = sub.add_parser("cost", help="append one attempt's token and dollar cost to the ledger")
     s.add_argument("file")
     s.add_argument("id")
@@ -1399,7 +1460,7 @@ def main(argv=None):
     try:
         a = p.parse_args(argv)
         if not a.cmd:
-            raise Usage("a command is required: next, get, set, lint, repos, branch, restore, reset, gate, cost or stats")
+            raise Usage("a command is required: next, get, set, lint, repos, branch, restore, reset, gate, verify, cost or stats")
         if a.cmd == "stats":
             return cmd_stats(a.kind)
         tf = TasksFile(a.file)
@@ -1418,6 +1479,8 @@ def main(argv=None):
             return cmd_restore(tf, a.id)
         if a.cmd == "gate":
             return cmd_gate(tf, a.id, a.timeout)
+        if a.cmd == "verify":
+            return cmd_verify(tf, a.id, a.timeout)
         if a.cmd == "reset":
             return cmd_reset(tf, a.id)
         if a.cmd == "cost":

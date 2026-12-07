@@ -1024,6 +1024,67 @@ class GitAndGateTests(unittest.TestCase):
         self.assertEqual(out["repos"][0]["ask_rules"], ["Bash(rm -rf*)"])
 
 
+class Verify(unittest.TestCase):
+    def test_next_waits_on_verify_pending(self):
+        body = (
+            line(1, "worker W1 · repo . · tier haiku · gate pr · verify cmd:true · status done", checked=True)
+            + line(2, "worker W1 · repo . · tier haiku · gate pr · status done · pr https://x/2", checked=True)
+            + line(3, "repo . · tier haiku · gate pr · verify cmd:true · status done", checked=True)
+        )
+        fx = Fixture(self, body)
+        _, out, _ = run("next", fx.path)
+        self.assertEqual(out["state"], "wait")
+        self.assertEqual(out["verify_pending"], [{"id": "T1", "pr": "https://x/2"}, {"id": "T3", "pr": None}])
+        for tid in ("T1", "T3"):
+            run("set", fx.path, tid, "verified=now")
+        _, out, _ = run("next", fx.path)
+        self.assertEqual((out["state"], out["verify_pending"]), ("complete", []))
+
+    def test_pending_task_not_listed_and_get_shows_keys(self):
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · verify cmd:true · status pending"))
+        _, out, _ = run("next", fx.path)
+        self.assertEqual(out["verify_pending"], [])
+        run("set", fx.path, "T1", "verified=now")
+        _, t, _ = run("get", fx.path, "T1")
+        self.assertEqual(t["verify"], "cmd:true")
+        self.assertRegex(t["verified"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+    def lint(self, rest):
+        fx = Fixture(self, line(1, rest), status="draft", briefs=[1])
+        code, out, _ = run("lint", fx.path)
+        return code, out
+
+    def test_lint_grammar(self):
+        base = "repo . · tier haiku · gate pr · "
+        self.assertEqual(self.lint(base + "verify cmd:true · carry · status pending")[0], 0)
+        for bad in ("verify pr", "verify manual", "verify cmd:"):
+            self.assertEqual(self.lint(base + bad + " · status pending")[0], 2, bad)
+        code, out = self.lint(base + "verify cmd:a · b · status pending")
+        self.assertEqual(code, 2)
+
+    def test_verify_pass_fail_and_missing(self):
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · verify cmd:echo hi · status done", checked=True)
+                     + line(2, "repo . · tier haiku · gate pr · verify cmd:echo bad; false · status done", checked=True)
+                     + line(3, "repo . · tier haiku · gate pr · status done", checked=True))
+        code, out, _ = run("verify", fx.path, "T1")
+        self.assertEqual((code, out["passed"]), (0, True))
+        self.assertIsNotNone(out["verified"])
+        self.assertIn("verified 20", fx.text())
+        code, out, _ = run("verify", fx.path, "T2")
+        self.assertEqual((code, out["passed"]), (5, False))
+        with open(os.path.join(fx.plans, "x-handoffs", "T2-verify.log")) as f:
+            self.assertEqual(f.read(), "bad\n")
+        _, t, _ = run("get", fx.path, "T2")
+        self.assertIsNone(t["verified"])
+        self.assertEqual(run("verify", fx.path, "T3")[0], 1)
+        self.assertEqual(run("verify", fx.path, "T9")[0], 1)
+
+    def test_verify_timeout(self):
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · verify cmd:sleep 30 · status done", checked=True))
+        code, out, _ = run("verify", fx.path, "T1", "--timeout", "1")
+        self.assertEqual((code, out["exit"]), (5, 124))
+
+
 class Cost(unittest.TestCase):
     SESSION = "11111111-2222-3333-4444-555555555555"
 
