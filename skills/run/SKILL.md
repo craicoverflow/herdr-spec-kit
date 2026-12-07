@@ -95,7 +95,17 @@ start a new one.) If the task's `effort` differs from the effort the agent is ru
 token in the group), first send `env -u HC_TERMINAL_ID hc send <worker_term> "/effort <level>"` (probe V1: it changes the next request,
 keeps the cache and survives `/clear`; plain `hc send` inside hc wraps the text, so the slash command would not run, and
 `--if idle` is refused after a `done`) and `hc read` to see it took. Record the attempt as `attempts=+<tier>:<level>`. The model
-stays fixed for the group; each task runs at its own effort. Then send
+stays fixed for the group; each task runs at its own effort.
+
+**`/clear` at hand-over.** Unless the next task's line has the flag `carry` (tightly coupled work whose combined
+context stays under about 60k tokens), first send `hc send --if idle <worker_term> "/clear"` (plain `hc send`
+if the status is `done`, as `--if idle` is refused then), so the next task starts with an empty context. A `/clear` starts a new
+transcript with a `derived-from` record (probe V3); `tasks cost` and `tasks board` follow it. Then, in every case,
+send the `/effort <level>` above when the effort differs (probe V1: the effort survives `/clear`, so it is not
+needed again after it), then the "Next task" message. Never start a reusable worker with `--disable-slash-commands`:
+probe V2 showed that neither `/clear` nor `/effort` works with it.
+
+Then send
 `hc send <worker_term> "Follow <kit>/skills/build/SKILL.md. Next task: read <brief> and do exactly what it says. Same branch.
 Coordinator: $HC_TERMINAL_ID."`, confirm with `hc read` that it
 has started on the new brief (as in step 2), then record it as in step 3 with `term=<worker_term>`, `started=now` and `session=<uuid>`
@@ -114,10 +124,17 @@ agent nests that agent under it.
    ```sh
    hc run --bg --json --keep --cwd <repo_abs> --name t<n>-<short-title> \
      --parent "$HC_TERMINAL_ID" --outlive-parent \
-     -- claude --model <model> [--effort <level>] [<extra_args>...] --session-id <uuid> \
+     -- claude --model <model> [--effort <level>] --settings '<settings json>' [<extra_args>...] --session-id <uuid> \
      "Follow <kit>/skills/build/SKILL.md. Read <brief> and do exactly what it says. Branch: <branch>. Spec: <spec>. Plan: <plan>. Tasks: <tasks>. Coordinator: $HC_TERMINAL_ID. <ask rules line>"
    ```
 
+   - **One `--settings` JSON.** Build a single JSON string and pass `--settings '<json>'` once on the command line
+     (never twice). It always holds
+     `"statusLine": {"type": "command", "command": "python3 <kit>/skills/run/scripts/statusline.py"}`. When the task has an
+     `advisor <model>` segment, it also holds `"advisorModel": "<model>"` (probe V4: the advisor runs with this setting and
+     its usage is in the transcript; there is no `--advisor` flag). If an advisor cannot be set on the installed Claude Code,
+     pass no advisor and say in the dispatch text to the person that advisors are unavailable on this version. Example:
+     `--settings '{"statusLine":{"type":"command","command":"python3 /kit/skills/run/scripts/statusline.py"},"advisorModel":"opus"}'`.
    - `--parent "$HC_TERMINAL_ID"` names you as the parent explicitly. `hc run` already defaults to
      the terminal it is started from, but the flag makes the trail a rule, not a side effect.
      `--outlive-parent` keeps a worker running if you end first (so it survives a restarted
@@ -228,6 +245,15 @@ Run `tasks cost <file> T<n> --result <r>` once per attempt, where `<r>` is `pass
 - On a failure, timeout or exit: run it before any retry, `tasks reset` or new dispatch (the next
   attempt sets a new `started`, which ends this attempt's window).
 
+## Status line and board
+
+Every worker runs `skills/run/scripts/statusline.py` as its status line (set in the one `--settings` JSON). It prints
+`<model>:<effort> · $<cost> · ctx <n>% · cache warm|cold`, plus ` · FAST` when fast mode is on and ` · >80k` when a
+Haiku session passes 80,000 tokens of context. It also writes the same fields to
+`$XDG_STATE_HOME/herdr-spec-kit/sessions/<session_id>.json`. To see spend and progress, run
+`tasks board <file> [--watch] [--interval 2]`: one line per task with status, `tier:effort`, cost, context use and what it
+waits on. It is read-only, so you may run it, and you can tell the person to run `tasks board <file> --watch` in a spare terminal.
+
 ## Pass
 
 Run `tasks cost <file> T<n> --result pass`, then `tasks set <file> T<n> status=done` (this records the commit it passed at). If `last_in_group`, end the agent (see "Ending an agent") and
@@ -269,7 +295,7 @@ at most 3 worker attempts.
 
 - **Step 2 message:** `hc send <term> "Follow <kit>/skills/build/SKILL.md. gate: fail. <command> exited <code>. Output: <log>. Debugging protocol: reproduce, localise, rank at most three hypotheses, test the cheapest, fix, re-run the full gate; after two failed hypotheses report blocked: with the evidence. Fix it on the same branch, update the handoff, then report done: again."` You pass the log path; you never read it. Then `tasks set <file> T<n> attempts=+<tier>:<effort> started=now triage=` and wait. The `/effort` is sent with `env -u HC_TERMINAL_ID` because plain `hc send` wraps the text so the slash command would not run, and `--if idle` is refused after a `done` (probe V1).
 - **Timeout or exit at step 1** skips step 2 (the agent is gone or stuck) and goes to triage. A `capability` class then gives attempt 2 at 4c, and any failure of that attempt blocks (step 5).
-- **4c to `sonnet` with an Opus advisor:** start the worker with `--settings '{"advisorModel":"opus"}'` (probe V4) in its argv, before the prompt.
+- **4c to `sonnet` with an Opus advisor:** start the worker with the one `--settings` JSON above, with `"advisorModel":"opus"` added to it (probe V4), in its argv before the prompt. Never add a second `--settings`.
 - **Triage:** start a read-only `hc` child with `hc run --bg --json --keep --parent "$HC_TERMINAL_ID" ...` on `[triage] model` (default `sonnet`) and `[triage] effort` (default `low`) from config, following `<skill dir>/triage.md`. Give it the task id, the brief, handoff and gate log paths, the repo, and (after a timeout or exit with no gate log) the worker's terminal address. Wait for its `triage: <path>` report. You read only that file, `plans/<prefix>-handoffs/T<n>-triage.md`, never the gate log or code. Order on a failure that goes to triage: triage, `tasks set <file> T<n> triage=<class>`, `tasks cost <file> T<n> --result <r>` (the ledger line carries the class), then the step 4 action. End the triage agent when done (see "Ending an agent").
 - If triage does not report within 10 minutes, or the file's first line is not a valid `class: brief|environment|flaky|capability`, set `status=blocked` and tell the person.
 - A flaky re-run (4b) that passes leaves the failed attempt's ledger line as `fail`; that is intended.

@@ -96,6 +96,19 @@ the `run` skill starts. A lean preset: `extra_args = ["--exclude-dynamic-system-
 Do not add `--disable-slash-commands`: probe V2 showed it breaks `/clear` and `/effort`
 ([docs/spike-results.md](docs/spike-results.md)).
 
+The `run` skill passes one `--settings` JSON to every worker. It holds the status line and, when a task has an
+`advisor`, `advisorModel` (probe V4 showed this works on Claude Code 2.1.337; on a version where it does not, the run
+says advisors are unavailable). At a hand-over to the next task of a worker, the coordinator sends `/clear` first,
+unless the next task has the `carry` flag. Cost attribution follows the new transcript that `/clear` starts.
+
+### Status line and board
+
+Each worker shows a status line: `<model>:<effort> · $<cost> · ctx <n>% · cache warm|cold`, plus `FAST` in fast mode and
+`>80k` when a Haiku session passes 80,000 tokens. The same fields are written to
+`$XDG_STATE_HOME/herdr-spec-kit/sessions/<session_id>.json` (default `~/.local/state/herdr-spec-kit/sessions/`).
+To see spend and progress without opening each worker, run `python3 skills/run/scripts/tasks.py board <tasks-file> [--watch] [--interval 2]`
+in a spare terminal. It is read-only and prints one line per task: status, `tier:effort`, cost, context use and what it waits on.
+
 ### Domain profiles
 
 A profile is a markdown file you write, with frontmatter `type: profile` and `tags: [..]`, and four
