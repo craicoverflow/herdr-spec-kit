@@ -29,8 +29,9 @@ The wait is bounded by `[gates.pr] timeout_minutes` in `~/.config/herdr-spec-kit
 triage, with no same-agent retry.
 
 The agent sends one report for the gate: `gate: pass`, or `gate: fail <why>`. If your rule asks the agent to
-keep checking for a long time, that is a long-running rule. The kit has not tested how one shows up between
-checks, so keep the rule short, or split it up.
+keep checking for a long time, that is a long-running rule. A rule that ran 90 seconds against a stub `gh` showed as
+`working` in `hc wait` the whole time (see [e2e-review-report.md](e2e-review-report.md)); a rule that runs for an hour
+is untested, so keep the rule short, or split it up.
 
 ## A sample rule
 

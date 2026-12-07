@@ -69,9 +69,12 @@ The run is not complete until every `verify` has passed.
 `plan` and `build` are built around the tasks-file contract, which `skills/run/scripts/tasks.py`
 parses and writes (tests: `python3 -m unittest discover -s tests -v`). `run` is built on the
 findings in [docs/spike-results.md](docs/spike-results.md). Agents are assumed to run in auto mode.
-Not tested live: the long wait timeout (the time left before the attempt cap), the retry ladder,
-the `pr` gate including a long-running rule, `/clear` recovery, and a spec review with
-`review.rounds` or a non-Claude reviewer. Design notes:
+Run live in [docs/e2e-review-report.md](docs/e2e-review-report.md) (2026-12-07, Haiku workers, a throwaway repo,
+no `herdr-app`): a 5.5 minute wait, the retry ladder (effort raise, triage, a tier-up with an advisor setting), the `pr`
+gate with a stub `gh`, a spec review with two `review.rounds`, and `verify`. Not tested live: a wait longer than the
+1 hour prompt cache, a natural `capability` triage and an advisor call, the `pr` gate against a real PR and CI (or
+a rule that runs for an hour), `/clear` recovery, a non-Claude reviewer, and anything that needs `herdr-app`
+(the spec drafter's `pane.split` reviewers and tabs). Design notes:
 [docs/ideas/herdr-task-runner.md](docs/ideas/herdr-task-runner.md).
 
 ## Config
