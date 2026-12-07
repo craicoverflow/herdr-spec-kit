@@ -59,13 +59,18 @@ is cached and must be re-verified). Gates are `cmd:<command>`, `pr` or `manual`.
 shipped: you write it in `~/.config/herdr-spec-kit/gates/pr.md`, which is your own definition of done
 for a PR (see [docs/extending-gates.md](docs/extending-gates.md); a GitHub example to copy is [examples/gates/pr.md](examples/gates/pr.md)).
 
+A task line may carry `verify cmd:<command>`: a check that runs after the task's PR is merged, not before.
+It is not a gate. When the run waits on merges it also checks each such PR, runs `tasks.py verify` once
+merged, and records `verified`. A failing check blocks the task and names its log; nothing is rolled back.
+The run is not complete until every `verify` has passed.
+
 ## Status
 
 `plan` and `build` are built around the tasks-file contract, which `skills/run/scripts/tasks.py`
 parses and writes (tests: `python3 -m unittest discover -s tests -v`). `run` is built on the
 findings in [docs/spike-results.md](docs/spike-results.md). Agents are assumed to run in auto mode.
-Not tested live: the long wait timeout (the time left before the attempt cap), the same-agent
-retry, the `pr` gate including a long-running rule, `/clear` recovery, and a spec review with
+Not tested live: the long wait timeout (the time left before the attempt cap), the retry ladder,
+the `pr` gate including a long-running rule, `/clear` recovery, and a spec review with
 `review.rounds` or a non-Claude reviewer. Design notes:
 [docs/ideas/herdr-task-runner.md](docs/ideas/herdr-task-runner.md).
 

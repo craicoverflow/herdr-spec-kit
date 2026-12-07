@@ -51,9 +51,16 @@ Each pass starts with `tasks next <file>`. Act on `state`:
   failed, then instead of looping to a plain Dispatch, run `tasks reset` again and carry on the
   ladder under "Fail" (step 4c): the tier above the last attempt, with what `reset` reported.
 - `wait`: tell the person what is waiting. For each `merge_pending` entry, check its PR with the
-  forge CLI; if any are merged, call `tasks next <file> --merged <ids>` and continue. Otherwise
-  stop: the person re-runs you after they act.
-- `complete`: report the result (tasks done, `attempts` per task, PR URLs). If `unaccepted` is not
+  forge CLI; if any are merged, call `tasks next <file> --merged <ids>` and continue. Also check
+  the PR of each `verify_pending` entry the same way; for each one now merged, run
+  `tasks verify <file> T<n>` (in the background; it caps itself at 30 minutes) before continuing.
+  An entry with `pr: null`: ask the person whether the change is merged, and on a yes run
+  `tasks verify`. Exit 5 means the post-merge check failed: `tasks set <file> T<n> status=blocked`
+  and tell the person the log path `plans/<prefix>-handoffs/T<n>-verify.log`. Never read that log.
+  Nothing is reverted, synced or rolled back. When the person says it is fixed, run `tasks verify`
+  again; on a pass, `tasks set <file> T<n> status=done`. If nothing was merged, stop: the person
+  re-runs you after they act.
+- `complete`: no `verify_pending` is left, so every post-merge check has passed. Report the result (tasks done, `attempts` per task, PR URLs). If `unaccepted` is not
   empty, ask the person whether they accept those tasks. On an explicit yes for a task,
   `tasks set <file> T<n> status=accepted`. Then stop.
 
@@ -196,6 +203,8 @@ task object, and check that the handoff file exists and says `done`.
 - `cmd`: `tasks gate <file> T<n>`. Exit 0 passes, exit 5 fails. The output is in the `log` file it
   names: pass that path to the worker and do not read it. Run it in the background (it stops the gate
   after 30 minutes, which fails it).
+- Whatever the gate kind, if the handoff names a PR URL, record it with `tasks set <file> T<n> pr=<url>`
+  (it fills `verify_pending`'s PR).
 - `pr`: read the PR URL from the handoff and record it with `tasks set <file> T<n> pr=<url>`. Read
   the rule from `~/.config/herdr-spec-kit/gates/pr.md`, replace `{pr}` with the URL, and `hc send`
   it to the same agent. The kit ships no rule: if the file is missing, `status=waiting` and tell

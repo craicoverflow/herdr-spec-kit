@@ -375,7 +375,12 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
 - `needs T<n>[@pr-ready|@merged], ...`; `worker W<n>` (optional); `repo <path>`; `tier haiku|sonnet|opus`;
   `effort low|medium|high|xhigh|max` (every task);
   `advisor <model>` (a model alias such as `opus`; omit for none); `kind <name>` (a free label, optional);
-  `gate cmd:<command>|pr|manual` (a command may not contain ` · `); `status pending`.
+  `gate cmd:<command>|pr|manual` (a command may not contain ` · `);
+  `verify cmd:<command>` (optional, `cmd:` only, no ` · ` in the command); `carry` (optional flag, no value);
+  `status pending`.
+- **Verify.** Use `verify` for a check that only makes sense after the PR is merged. It is not a gate: it
+  runs after the merge, and a failure blocks the task without undoing anything. The run waits on it
+  before it reports the plan complete.
 - The runner adds `status`, `attempts`, `owner`, `pr`, `term`, `started` and `head` and ticks the box.
   Each agent is a sub-agent of the coordinator (`hc run --parent`), so the trail runs
   coordinator, then task agent, then any agent that task starts (see build's ground rules).
