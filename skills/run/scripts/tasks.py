@@ -12,6 +12,12 @@ A task line may carry `verify cmd:<command>` (a check that runs after the PR is 
 valueless flag `carry`. Runner key `verified` (a time, `set ... verified=now`) records that the check passed;
 `next` lists done tasks with `verify` and no `verified` in `verify_pending` and returns `wait` while any remain.
 
+`board` prints one text line per task, read-only: `T<n>  <status>  <tier:effort>  $<cost>  ctx <pct>%  <waiting on>`.
+Cost is the task's ledger dollars plus, for the running task, its status-line session cost
+($XDG_STATE_HOME/herdr-spec-kit/sessions/<session>.json, following `/clear` to new sessions) minus the ledger
+dollars already recorded for the task; `$-` when there is no data. Missing ledger or session files are not errors.
+`--watch` redraws every `--interval` seconds until Ctrl-C (exit 0).
+
 The only code that parses or writes task lines. Standard library only, Python 3.9+.
 
     tasks.py next <tasks-file> [--merged T4,T7]
@@ -25,6 +31,7 @@ The only code that parses or writes task lines. Standard library only, Python 3.
     tasks.py gate    <tasks-file> T<n>
     tasks.py verify  <tasks-file> T<n>
     tasks.py cost    <tasks-file> T<n> --result pass|fail|timeout|exit
+    tasks.py board   <tasks-file> [--watch] [--interval 2]
     tasks.py stats   [--kind <k>]
 
 JSON goes to stdout, errors to stderr. Exit codes: 0 ok, 1 usage error or unknown task,
@@ -47,6 +54,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import time
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
@@ -1354,6 +1362,94 @@ def cmd_cost(tf, tid, result):
     return 0
 
 
+def session_chain(session):
+    """The session id and the ids of sessions that followed it through `/clear` (probe V3)."""
+    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    found = glob.glob(os.path.join(glob.escape(config), "projects", "*", glob.escape(session) + ".jsonl"))
+    if not found:
+        return [session]
+    return [os.path.basename(p)[:-len(".jsonl")] for p in follow_clear(found[0])]
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def board_lines(tf):
+    spec = spec_info(tf)[0]
+    state = os.path.dirname(ledger_path())
+    dollars, seen = {}, set()
+    try:
+        with open(ledger_path(), encoding="utf-8") as f:
+            for raw in f:
+                try:
+                    e = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and e.get("spec") == spec and e.get("task"):
+                    seen.add(e["task"])
+                    d = e.get("dollars")
+                    dollars[e["task"]] = dollars.get(e["task"], 0) + (d if isinstance(d, (int, float)) else 0)
+    except OSError:
+        pass
+    tasks = tf.tasks()
+    status = {t.id: t.get("status") for t in tasks}
+    waits = {}
+    for t in tasks:
+        if status[t.id] == "pending":
+            unmet = [i for i, k in t.needs() if status.get(i) not in PASSED]
+            if unmet:
+                waits[t.id] = ", ".join(unmet)
+            else:
+                merged = [i for i, k in t.needs() if k == "merged" and tf.by_id[i].get("pr")]
+                if merged:
+                    waits[t.id] = "PR " + tf.by_id[merged[0]].get("pr")
+        elif status[t.id] in PASSED and t.get("verify") and not t.get("verified"):
+            waits[t.id] = "PR " + (verify_pr(tf, t) or "-")
+        elif status[t.id] == "blocked":
+            waits[t.id] = "person"
+    out = []
+    for t in tasks:
+        cost = dollars.get(t.id) if t.id in seen else None
+        ctx = "-"
+        if status[t.id] == "running" and t.get("session"):
+            recs = [read_json(os.path.join(state, "sessions", s + ".json")) for s in session_chain(t.get("session"))]
+            recs = [r for r in recs if r]
+            costs = [r["cost"] for r in recs if isinstance(r.get("cost"), (int, float))]
+            if costs:
+                ledger = dollars.get(t.id, 0)
+                cost = ledger + max(0, sum(costs) - ledger)
+            pct = recs[-1].get("context_pct") if recs else None
+            if isinstance(pct, (int, float)):
+                ctx = "%d" % round(pct)
+        tier = t.get("tier") or "?"
+        if t.get("effort"):
+            tier += ":" + t.get("effort")
+        out.append("%s  %s  %s  %s  ctx %s%%  %s" % (
+            t.id, status[t.id] or "pending", tier, "$-" if cost is None else "$%.2f" % cost, ctx,
+            waits.get(t.id, "")))
+    return [l.rstrip() for l in out]
+
+
+def cmd_board(tf, watch, interval):
+    if tf.errors:
+        return fail_grammar(tf)
+    if not watch:
+        print("\n".join(board_lines(tf)))
+        return 0
+    try:
+        while True:
+            print("\033[2J\033[H" + "\n".join(board_lines(TasksFile(tf.path))), flush=True)
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        return 0
+
+
 def cmd_stats(kind):
     """Print one text line per (kind, tier:effort) group of the ledger, largest first, at most 30."""
     path = ledger_path()
@@ -1455,12 +1551,16 @@ def main(argv=None):
     s.add_argument("file")
     s.add_argument("id")
     s.add_argument("--result", required=True, choices=("pass", "fail", "timeout", "exit"))
+    s = sub.add_parser("board", help="one line per task: status, tier, cost, context, what it waits on")
+    s.add_argument("file")
+    s.add_argument("--watch", action="store_true")
+    s.add_argument("--interval", type=float, default=2.0)
     s = sub.add_parser("stats", help="summarise the cost ledger per kind and tier:effort")
     s.add_argument("--kind", default=None)
     try:
         a = p.parse_args(argv)
         if not a.cmd:
-            raise Usage("a command is required: next, get, set, lint, repos, branch, restore, reset, gate, verify, cost or stats")
+            raise Usage("a command is required: next, get, set, lint, repos, branch, restore, reset, gate, verify, cost, board or stats")
         if a.cmd == "stats":
             return cmd_stats(a.kind)
         tf = TasksFile(a.file)
@@ -1485,6 +1585,8 @@ def main(argv=None):
             return cmd_reset(tf, a.id)
         if a.cmd == "cost":
             return cmd_cost(tf, a.id, a.result)
+        if a.cmd == "board":
+            return cmd_board(tf, a.watch, a.interval)
         return lint(tf)
     except Usage as e:
         print("tasks.py: %s" % e, file=sys.stderr)

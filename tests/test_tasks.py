@@ -1348,6 +1348,69 @@ class Sizing(unittest.TestCase):
         self.assertEqual((out["kind"], out["advisor"], out["budget"]), ("refactor", "opus", 0.07))
 
 
+class Board(unittest.TestCase):
+    SESSION = "99999999-2222-3333-4444-555555555555"
+
+    def setUp(self):
+        body = (
+            line(1, "repo . · tier haiku · gate pr · status done · pr https://x/1", checked=True)
+            + line(2, "needs T1 · repo . · tier sonnet · effort high · gate pr · status running · session " + self.SESSION)
+            + line(3, "needs T2 · repo . · tier opus · gate pr · status pending")
+            + line(4, "repo . · tier haiku · gate pr · status blocked")
+            + line(5, "needs T1@merged · repo . · tier haiku · gate pr · status pending")
+            + line(6, "repo . · tier haiku · gate pr · verify cmd:true · status done · pr https://x/6", checked=True)
+        )
+        self.fx = Fixture(self, body, prefix="demo")
+        self.state = os.path.join(self.fx.root, "state")
+        self.env = dict(os.environ, XDG_STATE_HOME=self.state, CLAUDE_CONFIG_DIR=os.path.join(self.fx.root, "c"))
+
+    def board(self, *extra):
+        p = subprocess.run([sys.executable, SCRIPT, "board", self.fx.path] + list(extra),
+                           capture_output=True, text=True, env=self.env)
+        return p.returncode, p.stdout.splitlines()
+
+    def test_fields(self):
+        base = os.path.join(self.state, "herdr-spec-kit")
+        os.makedirs(os.path.join(base, "sessions"))
+        with open(os.path.join(base, "ledger.jsonl"), "w") as f:
+            f.write(json.dumps({"spec": "demo", "task": "T1", "dollars": 0.5}) + "\n")
+            f.write(json.dumps({"spec": "demo", "task": "T2", "dollars": 0.25}) + "\n")
+            f.write(json.dumps({"spec": "demo", "task": "T2", "dollars": None}) + "\n")
+            f.write(json.dumps({"spec": "other", "task": "T4", "dollars": 9}) + "\n")
+        with open(os.path.join(base, "sessions", self.SESSION + ".json"), "w") as f:
+            json.dump({"cost": 1.0, "context_pct": 41.6}, f)
+        code, lines = self.board()
+        self.assertEqual(code, 0)
+        self.assertEqual(lines, [
+            "T1  done  haiku  $0.50  ctx -%",
+            "T2  running  sonnet:high  $1.00  ctx 42%",
+            "T3  pending  opus  $-  ctx -%  T2",
+            "T4  blocked  haiku  $-  ctx -%  person",
+            "T5  pending  haiku  $-  ctx -%  PR https://x/1",
+            "T6  done  haiku  $-  ctx -%  PR https://x/6",
+        ])
+
+    def test_ledger_exceeds_session(self):
+        base = os.path.join(self.state, "herdr-spec-kit")
+        os.makedirs(os.path.join(base, "sessions"))
+        with open(os.path.join(base, "ledger.jsonl"), "w") as f:
+            f.write(json.dumps({"spec": "demo", "task": "T2", "dollars": 2.0}) + "\n")
+        with open(os.path.join(base, "sessions", self.SESSION + ".json"), "w") as f:
+            json.dump({"cost": 0.5, "context_pct": 10}, f)
+        self.assertIn("T2  running  sonnet:high  $2.00  ctx 10%", self.board()[1])
+
+    def test_missing_files(self):
+        code, lines = self.board()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(lines), 6)
+        self.assertEqual(lines[1], "T2  running  sonnet:high  $-  ctx -%")
+
+    def test_watch_arguments_parse(self):
+        p = subprocess.run([sys.executable, SCRIPT, "board", self.fx.path, "--interval", "x"],
+                           capture_output=True, text=True, env=self.env)
+        self.assertNotEqual(p.returncode, 0)
+
+
 class Stats(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="stats-test-")
