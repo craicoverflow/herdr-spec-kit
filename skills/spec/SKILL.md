@@ -13,7 +13,7 @@ Skip for one-line fixes and unambiguous changes.
 ## Who does what
 
 You are the coordinator for this skill: stay thin. You talk to the user, decide, dispatch and relay.
-A **drafter agent**, in its own tab in your Herdr space, follows `<skill dir>/drafter.md`: it writes
+A **drafter agent**, in its own tab in your Herdr space (or with no tab, when `[layout] agent_tabs` is `false`), follows `<skill dir>/drafter.md`: it writes
 the spec, starts its own reviewer, fixes blockers, and messages you when it is done. You never
 write the spec body and never read the review output. This holds whatever model you are: never read
 code or research the answer yourself. (`<skill dir>` is the folder that holds this
@@ -46,21 +46,33 @@ the wait, dialog and close rules.
    (default `opus`), or exactly the model the user named ("use sonnet for this spec"), with no
    pushback. Choose its effort the same way: `[spec] effort` from the config (default `medium`), or
    the effort the user named. Pass both as `--model` and `--effort`. Add `Model: <model>` and
-   `Effort: <effort>` to the brief.
-8. **Dispatch the drafter** in a new tab of your own space (needs Herdr Core and `herdr-app`, as
-   in `run`), with one call. Never create a space. Your space ID is the `herdr.space` label of
-   `hc get $HC_TERMINAL_ID --json`:
+   `Effort: <effort>` to the brief. Add `Agent tabs: <true or false>` from `[layout] agent_tabs`
+   (default `true`), so the drafter knows whether to use tabs and panes for its reviewer.
+8. **Dispatch the drafter.** Read `[layout] agent_tabs` from the config (default `true`).
+   - **`true`:** in a new tab of your own space (needs Herdr Core and `herdr-app`, as
+     in `run`), with one call. Never create a space. Your space ID is the `herdr.space` label of
+     `hc get $HC_TERMINAL_ID --json`:
 
-   ```sh
-   herdr-app do tab.new --space <your space id> --name spec-<short-name> --folder <spec folder> \
-     --focus false --argv '["env","CLAUDE_CODE_PROMPT_CACHE_TTL=1h","claude","--model","<model>","--effort","<effort>"]' \
-     --task "Read <absolute path>/skills/spec/drafter.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID."
-   ```
+     ```sh
+     herdr-app do tab.new --space <your space id> --name spec-<short-name> --folder <spec folder> \
+       --focus false --argv '["env","CLAUDE_CODE_PROMPT_CACHE_TTL=1h","claude","--model","<model>","--effort","<effort>"]' \
+       --task "Read <absolute path>/skills/spec/drafter.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID."
+     ```
+
+     The reply is `{"space": "...", "tab": "...", "terminal": "t7"}`. Write `tab: <tab>` in the dispatch file.
+   - **`false`:** with no tab, as a sub-agent of you, with one call. Herdr is not needed beyond `hc`:
+
+     ```sh
+     hc run --bg --json --keep --cwd <spec folder> --name spec-<short-name> --parent "$HC_TERMINAL_ID" --outlive-parent \
+       -- env CLAUDE_CODE_PROMPT_CACHE_TTL=1h claude --model <model> --effort <effort> \
+       "Read <absolute path>/skills/spec/drafter.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID."
+     ```
+
+     The reply is JSON with the new terminal's `address`. Confirm it started with `hc read <address>`, as in `run` step 2. Write `tab: none` in the dispatch file.
 
    `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` keeps the prompt cache alive across the drafter's long waits.
-   The reply is `{"space": "...", "tab": "...", "terminal": "t7"}`. Right after it, write
-   `specs/.drafts/<name>-dispatch.md` with your Write tool, three lines: `term: <terminal>`,
-   `tab: <tab>`, `started: <time>`, the time from `date -u +%Y-%m-%dT%H:%M:%SZ`. It is how you
+   Right after the dispatch, write `specs/.drafts/<name>-dispatch.md` with your Write tool, three lines: `term: <terminal>`,
+   `tab: <tab or none>`, `started: <time>`, the time from `date -u +%Y-%m-%dT%H:%M:%SZ`. It is how you
    recover after a `/clear`. If you are not in Herdr (no `$HC_TERMINAL_ID`), follow `drafter.md`
    in a fresh subagent where your CLI has one, and skip step 9 and the `hc` parts of 10 and 11.
 9. **Wait for the drafter's message** as in hc-wait.md, with a `--timeout` of 1800 seconds. The
@@ -81,7 +93,8 @@ the wait, dialog and close rules.
    feedback to the same drafter and go back to step 9. Keep the tab open until approval.
 11. **Approve.** Set `status: approved` in the spec's frontmatter (the only edit you make to it),
     close the drafter's tab in the order of hc-wait.md step 5 (`herdr-app do tab.close --id <tab>
-    --confirmed true` first), and delete `specs/.drafts/`, dispatch file included.
+    --confirmed true` first), and delete `specs/.drafts/`, dispatch file included. With `tab: none`
+    there is no tab: end the drafter with `hc kill`, `hc wait --timeout 10`, `hc rm`, as in hc-wait.md step 5.
 12. **Next step.** Tell the user the next skill is `plan`.
 
 ## Keep it alive

@@ -24,6 +24,7 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `review.argv` | Command that starts the reviewer (the prompt is appended last) | `["claude","--model","sonnet","--effort","medium"]`, Sonnet 5.5 at medium; use Opus for a hard or high-stakes spec (or `["agent","--model","gpt-5.6-sol-medium"]` for the Cursor agent CLI) |
 | `profiles.dirs` | Folders searched (recursively) for domain profile files. Unset means `~/.config/herdr-spec-kit/profiles/` and `profiles/` in the current working folder; setting it replaces both; relative entries resolve against the current working folder | unset |
 | `workers.extra_args` | Extra `claude` arguments appended to every worker the `run` skill starts (after `--model`/`--effort`, before the prompt) | `[]` |
+| `layout.agent_tabs` | Whether the spec drafter and plan planner get a tab in your space, with each reviewer a pane beside its agent (`true`). `false` starts them with no tab, so the spaces list stays clean; open them from the agents list. Interview and idea-refine always get a tab | `true` |
 | `agent_timeout_minutes` | How long one attempt may run before it fails (then triage); also the wait timeout | `60` |
 | `gates.pr.timeout_minutes` | How long the `run` skill waits for a `pr` gate rule to report | `120` |
 
@@ -107,6 +108,9 @@ argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 
 [workers]
 extra_args = []
+
+[layout]
+agent_tabs = true
 
 [gates.pr]
 timeout_minutes = 120

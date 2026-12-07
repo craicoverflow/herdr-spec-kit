@@ -55,17 +55,20 @@ writes an empty file.
    and never edits. **Round two runs only if round one had blockers.** A failed round counts toward
    the cap. The prompt names the round number: round 1 includes the sizing check (are each task's
    sizing card facts right), later rounds skip it.
-   Start the reviewer as a split pane beside your own with `herdr-app do pane.split`, in your
-   own tab (reviewer command is `[review] argv` in
+   With `Agent tabs: true` in your brief, start the reviewer as a split pane beside your own with
+   `herdr-app do pane.split`, in your own tab. With `Agent tabs: false` you have no pane: start it
+   with `hc run --bg --json --keep --parent "$HC_TERMINAL_ID" --cwd <spec folder> --name review-<n>-<prefix>`,
+   followed by `--` and the same argv items, each one quoted (the prompt is the last). The name is at most
+   32 characters of `a-z`, `0-9`, `-` and `_`. The reviewer command is `[review] argv` in
    `~/.config/herdr-spec-kit/config.toml` with the prompt appended, or `["claude", "--model", "sonnet", "--effort", "medium"]` (Sonnet 5.5 at medium; use Opus for a hard or high-stakes spec) when there is no config; plan review does not use `[[review.rounds]]` or the
    reviewer script; wait and close rules in
-   `../run/hc-wait.md`). Find your own pane with `herdr-app ls`. The prompt is:
+   `../run/hc-wait.md`). With tabs on, find your own pane with `herdr-app ls`. The prompt is:
 
    ```text
    Follow <absolute path>/skills/review/SKILL.md in plan mode on plans/<prefix>-plan.md. Round: <n>. Read-only. Write the review to plans/.drafts/<prefix>-plan-review-<n>.md, then hc send <your address> "review: <that path>". Message nobody else. Planner: $HC_TERMINAL_ID.
    ```
 
-   Start it with the prompt as the last item of the argv, a JSON array in single quotes. Escape the
+   With tabs on, start it with the prompt as the last item of the argv, a JSON array in single quotes. Escape the
    prompt's double quotes, and write your real terminal ID, which single quotes would not expand:
 
    ```sh
@@ -73,11 +76,13 @@ writes an empty file.
      --argv '[<configured argv items...>, "<the prompt>"]'
    ```
 
-   The reply is `{"pane": "...", "terminal": "t7h"}`. Don't pass `--focus`.
+   With tabs on, the reply is `{"pane": "...", "terminal": "t7h"}`; don't pass `--focus`. With tabs off, the reply
+   is JSON with the reviewer's `address`.
    Wait with `--timeout` of 1200 seconds. The reviewer's `review: <path>` ends the round; it counts
    only if its `from` is the reviewer's terminal. A timeout, a dialog, an exit or a second silent
    `done` fails the round. Read the review file, then close the reviewer's pane in the order of
-   hc-wait.md step 5 (`herdr-app do pane.close --pane <reviewer pane>` first). Do the same after a
+   hc-wait.md step 5 (`herdr-app do pane.close --pane <reviewer pane>` first). With `Agent tabs: false`,
+   end the reviewer with `hc kill`, `hc wait --timeout 10`, `hc rm` instead. Do the same after a
    failed round. Fix every blocker. A sizing finding is a suggestion: change the tier when the
    reason holds, or keep it and say why in the tier reason. If blockers remain after round two,
    list them as open questions in the result file. You are the only agent that starts a reviewer.

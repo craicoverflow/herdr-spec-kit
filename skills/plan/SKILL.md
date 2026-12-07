@@ -14,7 +14,7 @@ and approves, then runs `run`.
 ## Who does what
 
 You are the coordinator: stay thin. You talk to the person, dispatch and relay. A **planner agent**,
-in its own tab in your Herdr space, follows `<skill dir>/planner.md`. It writes the plan, the tasks
+in its own tab in your Herdr space (or with no tab, when `[layout] agent_tabs` is `false`), follows `<skill dir>/planner.md`. It writes the plan, the tasks
 file and the briefs, starts the reviewer, fixes blockers, and messages you when it is done. You
 never write the plan body and never read the planner's review or transcript. (`<skill dir>` is the
 folder that holds this SKILL.md.)
@@ -153,21 +153,33 @@ The planner agent does the planning, following `planner.md`. The coordinator doe
 3. **Write the drafting brief** to `plans/.drafts/<prefix>-brief.md` with your Write tool: the
    absolute spec path, the prefix, the repos the spec touches (absolute paths, from the spec), the
    planner model (`[planner] model` from the config, default `sonnet`), the planner effort (`[planner] effort`, default `high`), the config's tier table if one exists, and
-   `Coordinator: <your $HC_TERMINAL_ID>` (omit it outside Herdr). Nothing else.
-4. **Dispatch the planner** in a new tab of your own space, with one call. Never create a space.
-   Your space ID is the `herdr.space` label of `hc get $HC_TERMINAL_ID --json`:
+   `Coordinator: <your $HC_TERMINAL_ID>` (omit it outside Herdr), and `Agent tabs: <true or false>`
+   from `[layout] agent_tabs` in the config (default `true`). Nothing else.
+4. **Dispatch the planner.** Read `[layout] agent_tabs` from the config (default `true`).
+   - **`true`:** in a new tab of your own space, with one call. Never create a space.
+     Your space ID is the `herdr.space` label of `hc get $HC_TERMINAL_ID --json`:
 
-   ```sh
-   herdr-app do tab.new --space <your space id> --name plan-<short-name> --folder <spec folder> \
-     --focus false --argv '["env","CLAUDE_CODE_PROMPT_CACHE_TTL=1h","claude","--model","<planner model>","--effort","<planner effort>"]' \
-     --task "Read <absolute path>/skills/plan/planner.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID."
-   ```
+     ```sh
+     herdr-app do tab.new --space <your space id> --name plan-<short-name> --folder <spec folder> \
+       --focus false --argv '["env","CLAUDE_CODE_PROMPT_CACHE_TTL=1h","claude","--model","<planner model>","--effort","<planner effort>"]' \
+       --task "Read <absolute path>/skills/plan/planner.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID."
+     ```
+
+     The reply is `{"space": "...", "tab": "...", "terminal": "t7"}`. Write `tab: <tab>` in the dispatch file.
+   - **`false`:** with no tab, as a sub-agent of you, with one call:
+
+     ```sh
+     hc run --bg --json --keep --cwd <spec folder> --name plan-<short-name> --parent "$HC_TERMINAL_ID" --outlive-parent \
+       -- env CLAUDE_CODE_PROMPT_CACHE_TTL=1h claude --model <planner model> --effort <planner effort> \
+       "Read <absolute path>/skills/plan/planner.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID."
+     ```
+
+     The reply is JSON with the new terminal's `address`. Confirm it started with `hc read <address>`, as in `run` step 2. Write `tab: none` in the dispatch file.
 
    `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` keeps the prompt cache alive across the planner's long waits.
-   The reply is `{"space": "...", "tab": "...", "terminal": "t7"}`. Right after it, write
-   `plans/.drafts/<prefix>-dispatch.md` with three lines: `term: <terminal>`, `tab: <tab>`,
-   `started: <time>`, the time from `date -u +%Y-%m-%dT%H:%M:%SZ`. It is how you recover after a
-   `/clear`.
+   Right after the dispatch, write `plans/.drafts/<prefix>-dispatch.md` with three lines: `term: <terminal>`,
+   `tab: <tab or none>`, `started: <time>`, the time from `date -u +%Y-%m-%dT%H:%M:%SZ`. It is how you
+   recover after a `/clear`.
 5. **Wait** for the planner's message as in hc-wait.md, with a `--timeout` of 1800 seconds. The
    planner sends `done: <result path>` or `blocked: <why>`; it counts only if its `from` is the
    dispatch file's `term`. The expected result file is `plans/.drafts/<prefix>-result.md`.
@@ -191,7 +203,8 @@ The planner agent does the planning, following `planner.md`. The coordinator doe
    covers: the plan, and the tasks file only if they approved it too (the only edits you make). Then
    close the planner's tab in the order of
    hc-wait.md step 5 (`herdr-app do tab.close --id <tab> --confirmed true` first), and delete
-   `plans/.drafts/`, dispatch file included. "Looks fine" about one part is not approval of the
+   `plans/.drafts/`, dispatch file included. With `tab: none` there is no tab: end the planner with
+   `hc kill`, `hc wait --timeout 10`, `hc rm`, as in hc-wait.md step 5. "Looks fine" about one part is not approval of the
    whole; ask once more if unsure.
 8. **Next step.** Tell the person the next skill is `run`, and that the untrusted repos (if any)
    must be trusted first.
@@ -230,8 +243,8 @@ stay with the rest of this skill.
    - **Outside Herdr** (no `$HC_TERMINAL_ID`): run `review` in plan mode in a fresh subagent on Sonnet 5.5
      at medium, Opus only for a hard or high-stakes spec (see `<skill dir>/../run/cost-guidance.md`). Pass the plan, tasks and briefs paths, the config's tier
      table and the round number.
-   - **In Herdr**, start the reviewer as a split pane beside yours, as `planner.md` step 8
-     shows (reviewer command from `[review] argv` in the config with the prompt appended, not
+   - **In Herdr**, start the reviewer as `planner.md` step 8 shows: a split pane beside yours with
+     `[layout] agent_tabs` `true`, `hc run` with no pane when it is `false` (reviewer command from `[review] argv` in the config with the prompt appended, not
      `[[review.rounds]]`; wait and close rules in `../run/hc-wait.md`). The prompt is:
 
      ```text

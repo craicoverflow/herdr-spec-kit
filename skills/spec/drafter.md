@@ -60,8 +60,9 @@ Write the spec, the result file and any other file with your Write tool, never a
         Exit 2 means the config is wrong: report `blocked:` with its message. Exit 3 means this
         Python cannot read TOML: if the file has no `[[review.rounds]]`, take `[review] argv`
         yourself (default `["claude", "--model", "sonnet", "--effort", "medium"]`), append the prompt
-        as the last item and start the pane with the literal `--argv` form in `../plan/planner.md`
-        step 8 (label and program are the first argv item); otherwise report `blocked:`.
+        as the last item and start the reviewer as step 4 says for your `Agent tabs` setting, with the
+        literal `--argv` form in `../plan/planner.md` step 8 (label and program are the first argv item);
+        otherwise report `blocked:`.
      2. **Write the prompt**, one line, to `specs/.drafts/<name>-prompt.md`, with real paths and
         your real terminal ID in place of every placeholder and variable:
 
@@ -72,27 +73,38 @@ Write the spec, the result file and any other file with your Write tool, never a
         In round two, if you edited the spec after round one, add this sentence before `Drafter:`,
         naming headings only, never a finding: `Changed since the last round: <headings>. Check
         these closely for regressions, and still review the whole spec.`
-     3. **Find your own pane:** the pane whose terminal is `$HC_TERMINAL_ID` in `herdr-app ls`.
-     4. **Start the reviewer as a split pane** beside yours, in your own tab:
+     3. **Find your own pane** (only with `Agent tabs: true` in your brief): the pane whose terminal
+        is `$HC_TERMINAL_ID` in `herdr-app ls`. With `Agent tabs: false` you have no pane: skip this step.
+     4. **Start the reviewer.** With `Agent tabs: true`, as a split pane beside yours, in your own tab:
 
         ```sh
         argv=$(<reviewers> argv --round <round> --prompt-file specs/.drafts/<name>-prompt.md) &&
           herdr-app do pane.split --direction right --pane <your pane> --argv "$argv"
         ```
 
-        Keep the `&&`: if the script fails, no pane must start. Fix what its `reviewers:` message
-        names, or report `blocked:` with it if the config is at fault.
+        With `Agent tabs: false`, as a sub-agent of yours with no pane, using the same `argv`
+        (a JSON array; `hc run` takes its items as separate arguments, so quote each one):
 
-        The reply is `{"pane": "...", "terminal": "t7h"}`. Keep the reviewer's pane and terminal
-        in your context. Don't pass `--focus` or move the person's view; if focus moves anyway,
+        ```sh
+        argv=$(<reviewers> argv --round <round> --prompt-file specs/.drafts/<name>-prompt.md) &&
+          eval "hc run --bg --json --keep --cwd <spec folder> --name review-<round>-<short-name> --parent $HC_TERMINAL_ID -- $(printf '%s' "$argv" | python3 -c 'import json,shlex,sys; print(" ".join(shlex.quote(a) for a in json.load(sys.stdin)))')"
+        ```
+
+        Keep the `&&`: if the script fails, no reviewer must start. Fix what its `reviewers:` message
+        names, or report `blocked:` with it if the config is at fault. The name is at most 32
+        characters of `a-z`, `0-9`, `-` and `_`.
+
+        With tabs on, the reply is `{"pane": "...", "terminal": "t7h"}`; with tabs off, JSON with the
+        reviewer's `address`. Keep the reviewer's pane (if any) and terminal in your context. Don't pass `--focus` or move the person's view; if focus moves anyway,
         say so in the result.
      5. **Wait** as in hc-wait.md, with a `--timeout` of 1200 seconds. The reviewer's
         `review: <path>` ends the round; it counts only if its `from` is the reviewer's terminal.
         A timeout, a dialog, an exit or a second silent `done` fails the round. Note a failed
         round in the result.
      6. **End the round.** Read the review file. Close the reviewer's pane in the order of
-        hc-wait.md step 5 (`herdr-app do pane.close --pane <reviewer pane>` first). Do the same
-        after a failed round.
+        hc-wait.md step 5 (`herdr-app do pane.close --pane <reviewer pane>` first). With
+        `Agent tabs: false`, end the reviewer with `hc kill`, `hc wait --timeout 10`, `hc rm` instead.
+        Do the same after a failed round.
 
    After each round, in this order:
 
@@ -143,7 +155,7 @@ Write the spec, the result file and any other file with your Write tool, never a
 - Editing the spec before the triage file is written.
 - Starting a reviewer while an earlier review, triage or result file is still in `specs/.drafts/`.
 - Telling a reviewer what an earlier round found.
-- A reviewer started any way but `pane.split` in your own tab.
+- A reviewer started any way but step 4's forms: `pane.split` in your own tab, or `hc run` with no tab when `Agent tabs: false`.
 - Accepting a `review:` message whose `from` is not the reviewer's terminal.
 - Answering a reviewer's dialog.
 - Leaving a reviewer's pane open, or its terminal listed, after its round.
