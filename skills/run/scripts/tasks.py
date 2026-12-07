@@ -20,6 +20,7 @@ The only code that parses or writes task lines. Standard library only, Python 3.
     tasks.py reset   <tasks-file> T<n>
     tasks.py gate    <tasks-file> T<n>
     tasks.py cost    <tasks-file> T<n> --result pass|fail|timeout|exit
+    tasks.py stats   [--kind <k>]
 
 JSON goes to stdout, errors to stderr. Exit codes: 0 ok, 1 usage error or unknown task,
 2 grammar or lint errors, 3 tasks file not approved (next only), 4 git refused (branch, restore, reset),
@@ -32,10 +33,12 @@ import argparse
 import datetime
 import glob
 import json
+import math
 import os
 import re
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -1294,6 +1297,49 @@ def cmd_cost(tf, tid, result):
     return 0
 
 
+def cmd_stats(kind):
+    """Print one text line per (kind, tier:effort) group of the ledger, largest first, at most 30."""
+    path = ledger_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read().splitlines()
+    except OSError:
+        print("no ledger")
+        return 0
+    groups = {}
+    for ln in raw:
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(e, dict):
+            continue
+        k = e.get("kind") or "none"
+        if kind is not None and k != kind:
+            continue
+        te = "%s:%s" % (e.get("tier"), e["effort"]) if e.get("effort") else str(e.get("tier"))
+        groups.setdefault((k, te), []).append(e)
+
+    def nums(rows, key):
+        return [r[key] for r in rows if isinstance(r.get(key), (int, float)) and not isinstance(r.get(key), bool)]
+
+    out = []
+    for (k, te), rows in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:30]:
+        first = [r for r in rows if r.get("attempt") == 1]
+        passed = ("%d%%" % round(100.0 * sum(r.get("result") == "pass" for r in first) / len(first))) if first else "-"
+        dollars = nums(rows, "dollars")
+        reqs = sorted(nums(rows, "requests"))
+        budgets = nums(rows, "budget")
+        p75 = str(reqs[max(0, math.ceil(0.75 * len(reqs)) - 1)]) if reqs else "-"
+        out.append("%s  %s  n=%d  first-try pass=%s  median $%s  p75 requests=%s  budget $%s" % (
+            k, te, len(rows), passed,
+            "%.4f" % statistics.median(dollars) if dollars else "-", p75,
+            "%g" % statistics.median(budgets) if budgets else "-"))
+    if out:
+        print("\n".join(out))
+    return 0
+
+
 def cmd_repos(tf):
     if tf.errors:
         return fail_grammar(tf)
@@ -1348,10 +1394,14 @@ def main(argv=None):
     s.add_argument("file")
     s.add_argument("id")
     s.add_argument("--result", required=True, choices=("pass", "fail", "timeout", "exit"))
+    s = sub.add_parser("stats", help="summarise the cost ledger per kind and tier:effort")
+    s.add_argument("--kind", default=None)
     try:
         a = p.parse_args(argv)
         if not a.cmd:
-            raise Usage("a command is required: next, get, set, lint, repos, branch, restore, reset, gate or cost")
+            raise Usage("a command is required: next, get, set, lint, repos, branch, restore, reset, gate, cost or stats")
+        if a.cmd == "stats":
+            return cmd_stats(a.kind)
         tf = TasksFile(a.file)
         if a.cmd == "next":
             merged = {m.strip() for m in a.merged.split(",") if m.strip()}

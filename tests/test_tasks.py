@@ -1287,5 +1287,55 @@ class Sizing(unittest.TestCase):
         self.assertEqual((out["kind"], out["advisor"], out["budget"]), ("refactor", "opus", 0.07))
 
 
+class Stats(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="stats-test-")
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.env = dict(os.environ, XDG_STATE_HOME=self.dir)
+        self.ledger = os.path.join(self.dir, "herdr-spec-kit", "ledger.jsonl")
+
+    def write(self, rows, extra=""):
+        os.makedirs(os.path.dirname(self.ledger), exist_ok=True)
+        with open(self.ledger, "w") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows) + extra)
+
+    def stats(self, *args):
+        p = subprocess.run([sys.executable, SCRIPT, "stats"] + list(args), capture_output=True, text=True, env=self.env)
+        return p.returncode, p.stdout.splitlines()
+
+    def row(self, kind, tier, effort, attempt=1, result="pass", dollars=0.1, requests=10, budget=None):
+        return {"kind": kind, "tier": tier, "effort": effort, "attempt": attempt, "result": result,
+                "dollars": dollars, "requests": requests, "budget": budget}
+
+    def test_missing_ledger(self):
+        self.assertEqual(self.stats(), (0, ["no ledger"]))
+
+    def test_lines_and_numbers(self):
+        rows = [self.row("docs", "sonnet", "medium", dollars=0.10, requests=4, budget=0.05),
+                self.row("docs", "sonnet", "medium", result="fail", dollars=0.30, requests=8, budget=0.07),
+                self.row("docs", "sonnet", "medium", attempt=2, dollars=None, requests=12),
+                self.row("docs", "sonnet", "medium", dollars=0.20, requests=None),
+                self.row(None, "haiku", None, attempt=2)]
+        self.write(rows, "\nnot json\n")
+        code, lines = self.stats()
+        self.assertEqual(code, 0)
+        self.assertEqual(lines, [
+            "docs  sonnet:medium  n=4  first-try pass=67%  median $0.2000  p75 requests=12  budget $0.06",
+            "none  haiku  n=1  first-try pass=-  median $0.1000  p75 requests=10  budget $-"])
+
+    def test_at_most_30_lines(self):
+        self.write([self.row("k%d" % i, "sonnet", "low") for i in range(40)])
+        _, lines = self.stats()
+        self.assertEqual(len(lines), 30)
+
+    def test_kind_filter(self):
+        self.write([self.row("a", "sonnet", "low"), self.row("b", "sonnet", "low"), self.row(None, "opus", "high")])
+        _, lines = self.stats("--kind", "b")
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("b  sonnet:low  n=1"))
+        _, lines = self.stats("--kind", "none")
+        self.assertTrue(lines[0].startswith("none  opus:high"))
+
+
 if __name__ == "__main__":
     unittest.main()
