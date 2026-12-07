@@ -20,6 +20,7 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `spec.model` | Model the `spec` skill starts its drafter on (`--model`) | `opus` |
 | `spec.effort` | Effort the drafter starts with (`--effort`; `[spec] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `medium` |
 | `review.argv` | Command that starts the reviewer (the prompt is appended last) | `["claude","--model","sonnet","--effort","medium"]`, Sonnet 5.5 at medium; use Opus for a hard or high-stakes spec (or `["agent","--model","gpt-5.6-sol-medium"]` for the Cursor agent CLI) |
+| `workers.extra_args` | Extra `claude` arguments appended to every worker the `run` skill starts (after `--model`/`--effort`, before the prompt) | `[]` |
 | `agent_timeout_minutes` | How long one attempt may run before it fails and escalates; also the wait timeout | `60` |
 | `gates.pr.timeout_minutes` | How long the `run` skill waits for a `pr` gate rule to report | `120` |
 
@@ -58,6 +59,7 @@ you write the file.
    - a model: any non-empty string;
    - `review.argv`: a non-empty TOML array of strings, and the first item must start an interactive agent.
      `{prompt}` is refused here: plan and code reviews append the prompt and would pass it through as text.
+   - `workers.extra_args`: a TOML array of strings (may be empty). Refuse `--disable-slash-commands`: it breaks `/clear` and `/effort`.
    - `review.rounds`: refused; tell the person to edit the file.
    - `planner.effort` and `spec.effort`: one of `low`, `medium`, `high`, `xhigh`, `max`. Per-task effort is
      not config: refuse any other key ending in `effort` and say `plan` sets it on each task.
@@ -95,6 +97,9 @@ effort = "medium"
 argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 
 # Existing [[review.rounds]] blocks go here, copied unchanged.
+
+[workers]
+extra_args = []
 
 [gates.pr]
 timeout_minutes = 120

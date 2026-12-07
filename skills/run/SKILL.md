@@ -86,7 +86,7 @@ exits 4, tell the person and carry on only if the next task is in another repo.
 **Hand-over:** if `worker_term` is set, `hc get` shows it alive and `worker_owner` is your own
 terminal, do not start an agent. (Alive but owned by another coordinator terminal: end it and
 start a new one.) Send
-`hc send <worker_term> "Next task: read <brief> and do exactly what it says. Same branch.
+`hc send <worker_term> "Follow <kit>/skills/build/SKILL.md. Next task: read <brief> and do exactly what it says. Same branch.
 Coordinator: $HC_TERMINAL_ID."`, confirm with `hc read` that it
 has started on the new brief (as in step 2), then record it as in step 3 with `term=<worker_term>`,
 and wait. A `done` status from before it started is not a finish. If that agent is gone, start a
@@ -102,8 +102,8 @@ agent nests that agent under it.
    ```sh
    hc run --bg --json --keep --cwd <repo_abs> --name t<n>-<short-title> \
      --parent "$HC_TERMINAL_ID" --outlive-parent \
-     -- claude --model <model> [--effort <level>] \
-     "Read <brief> and do exactly what it says. Branch: <branch>. Spec: <spec>. Plan: <plan>. Tasks: <tasks>. Coordinator: $HC_TERMINAL_ID. <ask rules line>"
+     -- claude --model <model> [--effort <level>] [<extra_args>...] \
+     "Follow <kit>/skills/build/SKILL.md. Read <brief> and do exactly what it says. Branch: <branch>. Spec: <spec>. Plan: <plan>. Tasks: <tasks>. Coordinator: $HC_TERMINAL_ID. <ask rules line>"
    ```
 
    - `--parent "$HC_TERMINAL_ID"` names you as the parent explicitly. `hc run` already defaults to
@@ -118,6 +118,12 @@ agent nests that agent under it.
      how the builder learns them. Write `none` for a path that is null (a task with no spec). Put
      the same three lines in every message you send a builder that starts or restarts work,
      including the retry and escalation messages below, and in any review request you send.
+   - `<kit>` is the absolute path of the folder that holds `skills/` (your own skill dir,
+     `<skill dir>/../..`). Every message that starts or restarts work (dispatch, hand-over, retry,
+     escalation) starts with `Follow <kit>/skills/build/SKILL.md.` so the worker loads the build
+     skill, then the text shown.
+   - `<extra_args>` is `[workers] extra_args` from the config (a list of strings, default empty),
+     appended to the `claude` argv after `--model` and `--effort`, before the prompt.
    - The name is `t<n>-<short-title>` (the attempt goes in `attempts`, not the name).
    - The model is `[tiers.<tier>] model` from the config (default: the tier name). Effort is
      `worker_effort` (the highest effort in the task's group, so a lone task's own `effort`),
@@ -227,7 +233,7 @@ attempt, one same-agent retry, one effort raise, then the next tier. An attempt 
 
 - **Gate failed and this tier has had only one attempt:** retry the same agent, same tier and
   effort, with a sharper brief. Send
-  `hc send <term> "gate: fail. <command> exited <code>. Output: <log>. Read the whole log and
+  `hc send <term> "Follow <kit>/skills/build/SKILL.md. gate: fail. <command> exited <code>. Output: <log>. Read the whole log and
   find the actual cause before you change anything. Fix it on the same branch, update the handoff,
   then report done: again."` (You pass the log path; you never read it yourself.), then `tasks set <file> T<n> attempts=+<same token> started=now` and wait.
 - **Otherwise, if the task has an effort below `max` and no attempt of this tier has been at a
@@ -241,7 +247,7 @@ attempt, one same-agent retry, one effort raise, then the next tier. An attempt 
   status=blocked`, keep the agent running, tell the person, stop.
 
 To start a new agent: end the agent (see "Ending an agent"), run `tasks reset <file> T<n>`, then
-dispatch with the Dispatch command. Put the retry context in its first message: the gate log path,
+dispatch with the Dispatch command. Put the retry context in its first message (after the `Follow <kit>/skills/build/SKILL.md.` opener): the gate log path,
 the previous handoff path if one exists, and what `reset` did:
 - `reset: true`: "`<branch>` is back at the last passed commit." Add, if `backup` is not null,
   "The failed attempt is on branch <backup> (its last commit holds the uncommitted changes if

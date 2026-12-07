@@ -79,6 +79,13 @@ The `pr` gate rule is a separate local file, `~/.config/herdr-spec-kit/gates/pr.
 The config skill can change one key directly: `/herdr-spec-kit:config timeout_minutes = 120` sets
 `gates.pr.timeout_minutes`, and `/herdr-spec-kit:config agent_timeout_minutes = 90` sets the attempt timeout.
 
+### Worker arguments
+
+`[workers] extra_args` (default `[]`) appends extra arguments to the `claude` command of every worker
+the `run` skill starts. A lean preset: `extra_args = ["--exclude-dynamic-system-prompt-sections"]`.
+Do not add `--disable-slash-commands`: probe V2 showed it breaks `/clear` and `/effort`
+([docs/spike-results.md](docs/spike-results.md)).
+
 ### Reviewer
 
 The `[review]` table sets `argv`, the command that starts the reviewer in Herdr. The review prompt

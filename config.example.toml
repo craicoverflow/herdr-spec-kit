@@ -19,6 +19,13 @@ model = "sonnet"
 [tiers.opus]
 model = "opus"
 
+# Extra arguments appended to the `claude` command of every worker the run skill starts (after
+# --model and --effort, before the prompt). A list of strings. Default when unset: []
+# Lean preset: ["--exclude-dynamic-system-prompt-sections"]. Do not add --disable-slash-commands:
+# it breaks /clear and /effort sent with `hc send`.
+[workers]
+extra_args = []
+
 # Model and effort for the planner agent that the plan skill starts. Passed as `--model` and `--effort`.
 # effort is one of low, medium, high, xhigh, max. Default when unset: "high"
 [planner]
