@@ -4,6 +4,10 @@
 A task line may carry an optional `effort <level>` segment (planner-written, any tier). `attempts` records
 each attempt as `<tier>` or `<tier>:<effort>`, so cost can be reviewed afterwards.
 
+A task line may also carry `advisor <model>` and `kind <label>`. `lint` reads each brief's `## Sizing` card
+(`D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02`, optional `override: <reason>`) and checks the
+line against the card and the card against a fixed mapping; a missing card only warns.
+
 The only code that parses or writes task lines. Standard library only, Python 3.9+.
 
     tasks.py next <tasks-file> [--merged T4,T7]
@@ -38,7 +42,7 @@ import tempfile
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
-KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage")
+KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind")
 RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage")
 TRIAGE_CLASSES = ("brief", "environment", "flaky", "capability")
 STATUSES = ("pending", "running", "waiting", "done", "accepted", "blocked")
@@ -52,6 +56,10 @@ ID_RE = re.compile(r"^T(\d+)$")
 WORKER_RE = re.compile(r"^W\d+$")
 NEED_RE = re.compile(r"^T(\d+)(?:@(pr-ready|merged))?$")
 LINK_RES = (re.compile(r"^\[\[.+-briefs/T(\d+)\]\]$"), re.compile(r"^\[\[.+-plan#Task (\d+)\]\]$"))
+SIZING_RE = re.compile(r"^## Sizing\s*$", re.M)
+CARD_RE = re.compile(
+    r"D([0-2])\s+S([0-2])\s+V([0-2])\s+R([0-2])\s+N([0-2])\s+C([0-2])\s*(?:→|->)\s*"
+    r"(\w+):(\w+)\s*·\s*advisor\s+(\w+)\s*·\s*budget\s*\$\s*([0-9]+(?:\.[0-9]+)?)")
 HANDOFF_RE = re.compile(r"^## Handoff\s*$", re.M)
 
 
@@ -265,6 +273,8 @@ class TasksFile:
             "repo_abs": self.repo_abs(t.get("repo")),
             "tier": t.get("tier"),
             "effort": t.get("effort"),
+            "advisor": t.get("advisor"),
+            "kind": t.get("kind"),
             "worker": t.get("worker"),
             "group": [x.id for x in group],
             "last_in_group": group[-1].id == t.id,
@@ -499,6 +509,80 @@ def lint_groups(tf):
     return errors
 
 
+def read_card(text):
+    """The brief's sizing card: None (no `## Sizing` section), "bad" (unparsable) or a dict
+    with the factors, tier, effort, advisor, budget and whether an `override:` reason is given."""
+    m = SIZING_RE.search(text)
+    if m is None:
+        return None
+    body = text[m.end():]
+    nxt = re.search(r"^## ", body, re.M)
+    if nxt:
+        body = body[:nxt.start()]
+    card = None
+    override = False
+    for ln in body.splitlines():
+        ln = ln.strip()
+        if ln.lower().startswith("override:"):
+            override = bool(ln[len("override:"):].strip())
+            continue
+        c = CARD_RE.search(ln)
+        if c and card is None:
+            card = c
+    if card is None:
+        return "bad"
+    d, sc, v, r_, n, c_ = (int(x) for x in card.groups()[:6])
+    return {"D": d, "S": sc, "V": v, "R": r_, "N": n, "C": c_, "tier": card.group(7),
+            "effort": card.group(8), "advisor": card.group(9), "budget": float(card.group(10)),
+            "override": override}
+
+
+def sizing_mapping(c):
+    """The fixed rubric: (tier, effort, advisor, low_ok) the factors imply. Effort is capped at
+    `high` unless the brief gives an `override:`; low_ok says `sonnet` may be at `low`."""
+    d, s, v, r_, n, ctx = c["D"], c["S"], c["V"], c["R"], c["N"], c["C"]
+    if d == 0 and s == 0 and n == 0 and ctx == 0 and v <= 1:
+        tier = "haiku"
+    elif d == 2 and (r_ >= 1 or s >= 1):
+        tier = "opus"
+    else:
+        tier = "sonnet"
+    level = 1 + (v == 2) + (r_ == 2) + (n == 2)
+    if d == 2 and r_ == 0 and s == 0:
+        level = max(level, 2)
+    effort = EFFORTS[min(level, 2)]
+    low_ok = tier == "sonnet" and d == s == v == r_ == ctx == 0 and n <= 1
+    if tier == "sonnet" and (d == 1 or (r_ == 2 and v >= 1) or (d == 2 and r_ == 0 and s == 0)):
+        advisor = "opus"
+    elif tier == "haiku" and r_ == 2:
+        advisor = "sonnet"
+    else:
+        advisor = "none"
+    return tier, effort, advisor, low_ok
+
+
+def lint_sizing(t, card, errors, warnings):
+    name = t.id
+    if card is None:
+        warnings.append("%s: brief has no '## Sizing' card" % name)
+        return
+    if card == "bad":
+        errors.append("%s: the '## Sizing' card is present but cannot be parsed" % name)
+        return
+    line_vals = (t.get("tier"), t.get("effort"), t.get("advisor") or "none")
+    card_vals = (card["tier"], card["effort"], card["advisor"])
+    if line_vals != card_vals:
+        errors.append("%s: task line (tier %s, effort %s, advisor %s) differs from the sizing card (%s, %s, %s)"
+                      % ((name,) + tuple(str(x) for x in line_vals) + card_vals))
+    tier, effort, advisor, low_ok = sizing_mapping(card)
+    ok_efforts = {effort} | ({"low"} if low_ok else set())
+    if not card["override"] and (card["tier"] != tier or card["effort"] not in ok_efforts
+                                 or card["advisor"] != advisor):
+        errors.append("%s: the sizing card (%s, %s, advisor %s) differs from the mapping (%s, %s, advisor %s); "
+                      "fix it or add an 'override: <reason>' line"
+                      % (name, card["tier"], card["effort"], card["advisor"], tier, effort, advisor))
+
+
 def lint_group_tiers(tf):
     """Warn when tasks that share a worker have different tiers: the group runs on its highest."""
     groups = {}
@@ -589,6 +673,7 @@ def lint(tf):
                 for word in ("-spec.md", "-plan.md"):
                     if word in text:
                         err("brief names a %s file; briefs must stand alone" % word)
+                lint_sizing(t, read_card(text), errors, warnings)
 
     errors.extend(lint_groups(tf))
     warnings.extend(lint_group_tiers(tf))
@@ -1170,15 +1255,23 @@ def cmd_cost(tf, tid, result):
     tokens = attempts.split(">") if attempts else []
     tier, _, effort = (tokens[-1] if tokens else "").partition(":")
     started = parse_time(t.get("started"))
+    budget = None
+    try:
+        with open(tf.brief_path(t), encoding="utf-8") as f:
+            card = read_card(f.read())
+        if isinstance(card, dict):
+            budget = card["budget"]
+    except OSError:
+        pass
     session = t.get("session")
     config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
     found = glob.glob(os.path.join(glob.escape(config), "projects", "*", glob.escape(session) + ".jsonl")) if session else []
-    entry = {"spec": spec, "tags": tags, "task": t.id, "kind": t.get("kind"), "repo": t.get("repo"),
+    entry = {"spec": spec, "tags": tags, "task": t.id, "kind": t.get("kind") or None, "repo": t.get("repo"),
              "attempt": len(tokens), "tier": tier or None, "effort": effort or None,
-             "advisor": t.get("advisor"), "requests": None, "input": None, "cache_write_5m": None,
+             "advisor": t.get("advisor") or None, "requests": None, "input": None, "cache_write_5m": None,
              "cache_write_1h": None, "cache_read": None, "output": None, "dollars": None,
              "minutes": round((now_utc() - started).total_seconds() / 60, 1) if started else None,
-             "result": result, "triage": t.get("triage") or None, "budget": None}
+             "result": result, "triage": t.get("triage") or None, "budget": budget}
     if not found:
         entry["note"] = "no transcript"
     else:

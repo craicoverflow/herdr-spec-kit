@@ -351,9 +351,12 @@ class Lint(unittest.TestCase):
         + line(3, "needs T1@merged, T2 · repo . · tier opus · gate pr · status done", checked=True)
     )
 
-    def lint(self, body, briefs=(1, 2, 3)):
+    def lint(self, body, briefs=(1, 2, 3), keep_sizing=False):
         fx = Fixture(self, body, status="draft", briefs=briefs)
         code, out, _ = run("lint", fx.path)
+        if not keep_sizing:
+            # Most lint tests are not about the sizing card, whose absence only warns.
+            out["warnings"] = [w for w in out["warnings"] if "'## Sizing' card" not in w]
         return code, out, fx
 
     def test_clean(self):
@@ -1176,6 +1179,112 @@ class Cost(unittest.TestCase):
         run("set", self.fx.path, "T1", "triage=flaky")
         _, out, _ = self.cost()
         self.assertEqual(out["triage"], "flaky")
+
+
+class Sizing(unittest.TestCase):
+    def check(self, factors, tier, effort, advisor="none", override=None, budget="$0.02",
+              line_tier=None, line_effort=None, line_advisor=None, card=True):
+        d, sc, v, r, n, c = factors
+        text = GOOD_BRIEF.format(n=1)
+        if card:
+            text += "\n## Sizing\n\nD%d S%d V%d R%d N%d C%d \u2192 %s:%s \u00b7 advisor %s \u00b7 budget %s\n" % (
+                d, sc, v, r, n, c, tier, effort, advisor, budget)
+            if override:
+                text += "override: %s\n" % override
+        lt, le, la = line_tier or tier, line_effort or effort, line_advisor or advisor
+        seg = "" if la == "none" and line_advisor is None else " \u00b7 advisor " + la
+        fx = Fixture(self, line(1, "repo . \u00b7 tier %s \u00b7 effort %s%s \u00b7 gate cmd:true \u00b7 status pending" % (lt, le, seg)),
+                     status="draft")
+        fx.write_brief(1, text)
+        code, out, _ = run("lint", fx.path)
+        return code, out
+
+    def ok(self, *a, **k):
+        code, out = self.check(*a, **k)
+        self.assertEqual((code, out["errors"]), (0, []))
+        return out
+
+    def bad(self, *a, **k):
+        code, out = self.check(*a, **k)
+        self.assertEqual(code, 2, out)
+        return out["errors"]
+
+    def test_tier_haiku(self):
+        self.ok((0, 0, 1, 0, 0, 0), "haiku", "medium")
+        self.bad((0, 0, 2, 0, 0, 0), "haiku", "high")
+
+    def test_tier_opus(self):
+        self.ok((2, 1, 0, 0, 0, 0), "opus", "medium")
+        self.ok((2, 0, 0, 1, 0, 0), "opus", "medium")
+
+    def test_tier_sonnet_default_and_mismatch(self):
+        self.ok((1, 1, 0, 0, 0, 0), "sonnet", "medium", "opus")
+        self.assertTrue(self.bad((1, 1, 0, 0, 0, 0), "opus", "medium", "opus"))
+
+    def test_effort_plus_one_each(self):
+        self.ok((0, 1, 2, 0, 0, 0), "sonnet", "high")
+        self.ok((0, 1, 0, 2, 0, 0), "sonnet", "high", "none")
+        self.ok((0, 1, 0, 0, 2, 0), "sonnet", "high")
+        self.assertTrue(self.bad((0, 1, 0, 0, 0, 0), "sonnet", "high"))
+
+    def test_effort_capped_at_high_without_override(self):
+        self.ok((0, 1, 2, 2, 0, 0), "sonnet", "high", "opus")
+        errs = self.bad((0, 1, 2, 2, 0, 0), "sonnet", "xhigh", "opus")
+        self.assertTrue(any("override" in e for e in errs))
+        self.ok((0, 1, 2, 2, 0, 0), "sonnet", "xhigh", "opus", override="long agentic run")
+
+    def test_narrow_open_design_at_least_high(self):
+        self.ok((2, 0, 0, 0, 0, 0), "sonnet", "high", "opus")
+        self.assertTrue(self.bad((2, 0, 0, 0, 0, 0), "sonnet", "medium", "opus"))
+
+    def test_sonnet_low_exemption(self):
+        self.ok((0, 0, 0, 0, 1, 0), "sonnet", "low")
+        self.ok((0, 0, 0, 0, 1, 0), "sonnet", "medium")
+        self.assertTrue(self.bad((0, 0, 0, 0, 1, 1), "sonnet", "low"))
+        self.assertTrue(self.bad((0, 0, 0, 0, 2, 0), "sonnet", "low"))
+
+    def test_advisor_rules(self):
+        self.ok((1, 0, 0, 0, 0, 0), "sonnet", "medium", "opus")
+        self.ok((0, 1, 1, 2, 0, 0), "sonnet", "high", "opus")
+        self.ok((0, 1, 0, 2, 0, 0), "sonnet", "high", "none")
+        self.ok((0, 0, 0, 2, 0, 0), "haiku", "high", "sonnet")
+        self.assertTrue(self.bad((0, 1, 0, 0, 0, 0), "sonnet", "medium", "opus"))
+
+    def test_card_and_line_mismatch_is_error_even_with_override(self):
+        errs = self.bad((0, 1, 0, 0, 0, 0), "sonnet", "medium", override="because", line_effort="high")
+        self.assertTrue(any("differs from the sizing card" in e for e in errs))
+        errs = self.bad((1, 0, 0, 0, 0, 0), "sonnet", "medium", "opus", line_advisor="none")
+        self.assertTrue(any("differs from the sizing card" in e for e in errs))
+
+    def test_off_mapping_needs_override(self):
+        errs = self.bad((0, 1, 0, 0, 0, 0), "opus", "high")
+        self.assertTrue(any("differs from the mapping" in e for e in errs))
+        self.ok((0, 1, 0, 0, 0, 0), "opus", "high", override="profile gitops: opus for Argo CD")
+
+    def test_no_card_warns_only(self):
+        code, out = self.check((0, 0, 0, 0, 0, 0), "haiku", "medium", card=False)
+        self.assertEqual((code, out["errors"]), (0, []))
+        self.assertTrue(any("Sizing" in w for w in out["warnings"]))
+
+    def test_unparsable_card_is_error(self):
+        fx = Fixture(self, line(1, "repo . \u00b7 tier haiku \u00b7 effort medium \u00b7 gate cmd:true \u00b7 status pending"), status="draft")
+        fx.write_brief(1, GOOD_BRIEF.format(n=1) + "\n## Sizing\n\nD9 nonsense\n")
+        code, out, _ = run("lint", fx.path)
+        self.assertEqual(code, 2)
+        self.assertTrue(any("cannot be parsed" in e for e in out["errors"]))
+
+    def test_kind_and_advisor_segments_parse_and_cost_records_them(self):
+        body = line(1, "repo . \u00b7 tier sonnet \u00b7 effort medium \u00b7 advisor opus \u00b7 kind refactor \u00b7 gate cmd:true \u00b7 status running \u00b7 attempts sonnet:medium")
+        fx = Fixture(self, body, status="approved")
+        fx.write_brief(1, GOOD_BRIEF.format(n=1) + "\n## Sizing\n\nD1 S0 V0 R0 N0 C0 \u2192 sonnet:medium \u00b7 advisor opus \u00b7 budget $0.07\n")
+        code, task, _ = run("get", fx.path, "T1")
+        self.assertEqual((code, task["advisor"], task["kind"]), (0, "opus", "refactor"))
+        state = os.path.join(fx.root, "state")
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=os.path.join(fx.root, "claude"), XDG_STATE_HOME=state)
+        p = subprocess.run([sys.executable, SCRIPT, "cost", fx.path, "T1", "--result", "pass"],
+                           capture_output=True, text=True, env=env)
+        out = json.loads(p.stdout)
+        self.assertEqual((out["kind"], out["advisor"], out["budget"]), ("refactor", "opus", 0.07))
 
 
 if __name__ == "__main__":
