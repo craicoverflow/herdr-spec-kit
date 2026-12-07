@@ -15,14 +15,17 @@ The only code that parses or writes task lines. Standard library only, Python 3.
     tasks.py restore <tasks-file> T<n>
     tasks.py reset   <tasks-file> T<n>
     tasks.py gate    <tasks-file> T<n>
+    tasks.py cost    <tasks-file> T<n> --result pass|fail|timeout|exit
 
 JSON goes to stdout, errors to stderr. Exit codes: 0 ok, 1 usage error or unknown task,
 2 grammar or lint errors, 3 tasks file not approved (next only), 4 git refused (branch, restore, reset),
-5 the gate command failed (gate).
+5 the gate command failed (gate). `cost` appends one line to the ledger
+($XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl) and exits 0, also when the transcript is missing.
 """
 
 import argparse
 import datetime
+import glob
 import json
 import os
 import re
@@ -34,8 +37,8 @@ import tempfile
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
-KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head")
-RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head")
+KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session")
+RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session")
 STATUSES = ("pending", "running", "waiting", "done", "accepted", "blocked")
 PASSED = ("done", "accepted")
 TIERS = ("haiku", "sonnet", "opus")
@@ -277,6 +280,7 @@ class TasksFile:
             "tab": t.get("tab") or None,
             "term": t.get("term") or None,
             "started": started or None,
+            "session": t.get("session") or None,
             "elapsed_seconds": int((now_utc() - st).total_seconds()) if st else None,
             "spec": self.doc_path("specs", "-spec.md"),
             "plan": self.doc_path("plans", "-plan.md"),
@@ -956,6 +960,166 @@ def cmd_gate(tf, tid, timeout):
     return 0 if code == 0 else 5
 
 
+# Dollars per 1M tokens (input, output), dated 2026-12-06. Matches skills/run/cost-guidance.md.
+# Longest prefix wins. Haiku 5.5 is dearer for a request whose prompt exceeds 100k tokens.
+PRICES_DATE = "2026-12-06"
+PRICES = (
+    ("claude-haiku-5-5", (0.10, 0.50), (0.50, 2.50)),
+    ("claude-sonnet-5-5", (2.0, 10.0), None),
+    ("claude-sonnet-5", (2.0, 10.0), None),
+    ("claude-sonnet-4-6", (3.0, 15.0), None),
+    ("claude-opus-5-5", (4.0, 20.0), None),
+    ("claude-opus-5", (5.0, 25.0), None),
+    ("claude-opus-4-8", (5.0, 25.0), None),
+    ("claude-opus-4-7", (5.0, 25.0), None),
+    ("claude-opus-4-6", (5.0, 25.0), None),
+    ("claude-fable-5-2", (8.0, 40.0), None),
+)
+LONG_PROMPT = 100000
+
+
+def price_of(model, prompt_tokens):
+    best = None
+    for prefix, base, long_rate in PRICES:
+        if (model or "").startswith(prefix) and (best is None or len(prefix) > len(best[0])):
+            best = (prefix, base, long_rate)
+    if best is None:
+        return None
+    _, base, long_rate = best
+    return long_rate if long_rate and prompt_tokens > LONG_PROMPT else base
+
+
+def parse_iso(value):
+    try:
+        d = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)
+
+
+def read_requests(path, since):
+    """One usage dict per unique requestId at or after `since`: the entry with the most output."""
+    best = {}
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for raw in f:
+            try:
+                e = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(e, dict) or e.get("type") != "assistant":
+                continue
+            rid = e.get("requestId")
+            msg = e.get("message")
+            usage = msg.get("usage") if isinstance(msg, dict) else None
+            if not rid or not isinstance(usage, dict):
+                continue
+            ts = parse_iso(e.get("timestamp"))
+            if since is not None and (ts is None or ts < since):
+                continue
+            cc = usage.get("cache_creation") or {}
+            w5 = cc.get("ephemeral_5m_input_tokens")
+            w1 = cc.get("ephemeral_1h_input_tokens")
+            total_w = usage.get("cache_creation_input_tokens") or 0
+            if w5 is None and w1 is None:
+                w5, w1 = total_w, 0
+            rec = {"model": msg.get("model"), "input": usage.get("input_tokens") or 0,
+                   "w5": w5 or 0, "w1": w1 or 0, "read": usage.get("cache_read_input_tokens") or 0,
+                   "output": usage.get("output_tokens") or 0}
+            if rid not in best or rec["output"] >= best[rid]["output"]:
+                best[rid] = rec
+    return list(best.values())
+
+
+def request_dollars(r):
+    rate = price_of(r["model"], r["input"] + r["read"] + r["w5"] + r["w1"])
+    if rate is None:
+        return None
+    pin, pout = rate
+    return (r["input"] * pin + r["w5"] * pin * 1.25 + r["w1"] * pin * 2 + r["read"] * pin * 0.05
+            + r["output"] * pout) / 1e6
+
+
+def spec_info(tf):
+    """(spec name without -spec, tags) from the tasks file's `spec:` wikilink."""
+    name = tf.prefix
+    for l in tf.raw[:20]:
+        m = re.match(r'^spec:\s*"?\[\[(.+?)\]\]"?\s*$', l.rstrip("\r"))
+        if m:
+            name = m.group(1)
+            break
+    tags = []
+    path = os.path.join(tf.spec_dir, "specs", name + ".md")
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        lines = []
+    if lines and lines[0].strip() == "---":
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), len(lines))
+        fm = lines[1:end]
+        for i, l in enumerate(fm):
+            m = re.match(r"^tags:\s*(.*)$", l)
+            if not m:
+                continue
+            rest = m.group(1).strip()
+            if rest.startswith("["):
+                tags = [x.strip().strip("'\"") for x in rest.strip("[]").split(",") if x.strip()]
+            elif rest:
+                tags = [rest.strip("'\"")]
+            else:
+                for l2 in fm[i + 1:]:
+                    m2 = re.match(r"^\s*-\s+(.*)$", l2)
+                    if not m2:
+                        break
+                    tags.append(m2.group(1).strip().strip("'\""))
+            break
+    return (name[:-5] if name.endswith("-spec") else name), tags
+
+
+def ledger_path():
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(base, "herdr-spec-kit", "ledger.jsonl")
+
+
+def cmd_cost(tf, tid, result):
+    if tf.errors:
+        return fail_grammar(tf)
+    t = tf.task(tid)
+    spec, tags = spec_info(tf)
+    attempts = t.get("attempts")
+    tokens = attempts.split(">") if attempts else []
+    tier, _, effort = (tokens[-1] if tokens else "").partition(":")
+    started = parse_time(t.get("started"))
+    session = t.get("session")
+    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    found = glob.glob(os.path.join(glob.escape(config), "projects", "*", glob.escape(session) + ".jsonl")) if session else []
+    entry = {"spec": spec, "tags": tags, "task": t.id, "kind": t.get("kind"), "repo": t.get("repo"),
+             "attempt": len(tokens), "tier": tier or None, "effort": effort or None,
+             "advisor": t.get("advisor"), "requests": None, "input": None, "cache_write_5m": None,
+             "cache_write_1h": None, "cache_read": None, "output": None, "dollars": None,
+             "minutes": round((now_utc() - started).total_seconds() / 60, 1) if started else None,
+             "result": result, "triage": None, "budget": None}
+    if not found:
+        entry["note"] = "no transcript"
+    else:
+        reqs = read_requests(found[0], started)
+        entry.update(requests=len(reqs), input=sum(r["input"] for r in reqs),
+                     cache_write_5m=sum(r["w5"] for r in reqs), cache_write_1h=sum(r["w1"] for r in reqs),
+                     cache_read=sum(r["read"] for r in reqs), output=sum(r["output"] for r in reqs))
+        costs = [request_dollars(r) for r in reqs]
+        if any(c is None for c in costs):
+            unknown = sorted({r["model"] or "?" for r, c in zip(reqs, costs) if c is None})
+            entry["note"] = "unknown model: " + ", ".join(unknown)
+        else:
+            entry["dollars"] = round(sum(costs), 6)
+    path = ledger_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    print(json.dumps(entry, ensure_ascii=False))
+    return 0
+
+
 def cmd_repos(tf):
     if tf.errors:
         return fail_grammar(tf)
@@ -1006,10 +1170,14 @@ def main(argv=None):
     s.add_argument("file")
     s.add_argument("id")
     s.add_argument("--timeout", type=int, default=1800)
+    s = sub.add_parser("cost", help="append one attempt's token and dollar cost to the ledger")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.add_argument("--result", required=True, choices=("pass", "fail", "timeout", "exit"))
     try:
         a = p.parse_args(argv)
         if not a.cmd:
-            raise Usage("a command is required: next, get, set, lint, repos, branch, restore, reset or gate")
+            raise Usage("a command is required: next, get, set, lint, repos, branch, restore, reset, gate or cost")
         tf = TasksFile(a.file)
         if a.cmd == "next":
             merged = {m.strip() for m in a.merged.split(",") if m.strip()}
@@ -1028,6 +1196,8 @@ def main(argv=None):
             return cmd_gate(tf, a.id, a.timeout)
         if a.cmd == "reset":
             return cmd_reset(tf, a.id)
+        if a.cmd == "cost":
+            return cmd_cost(tf, a.id, a.result)
         return lint(tf)
     except Usage as e:
         print("tasks.py: %s" % e, file=sys.stderr)

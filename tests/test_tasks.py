@@ -1008,5 +1008,108 @@ class GitAndGateTests(unittest.TestCase):
         self.assertEqual(out["repos"][0]["ask_rules"], ["Bash(rm -rf*)"])
 
 
+class Cost(unittest.TestCase):
+    SESSION = "11111111-2222-3333-4444-555555555555"
+
+    def setUp(self):
+        body = line(1, "repo . · tier sonnet · gate pr · status running · attempts sonnet:medium"
+                       " · started 2026-12-06T10:00:00Z · session " + self.SESSION)
+        self.fx = Fixture(self, body, prefix="demo")
+        specs = os.path.join(self.fx.root, "specs")
+        os.makedirs(specs)
+        with open(os.path.join(specs, "demo-spec.md"), "w") as f:
+            f.write("---\ntype: spec\ntags:\n  - gitops\n  - argocd\n---\n# x\n")
+        self.cfg = os.path.join(self.fx.root, "claude")
+        self.state = os.path.join(self.fx.root, "state")
+        os.makedirs(os.path.join(self.cfg, "projects", "-some-slug"))
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=self.cfg, XDG_STATE_HOME=self.state)
+        self.ledger = os.path.join(self.state, "herdr-spec-kit", "ledger.jsonl")
+
+    def entry(self, rid, ts, out, model="claude-sonnet-5-5", inp=10, read=1000, w5=100, w1=200):
+        e = {"type": "assistant", "timestamp": ts, "message": {"model": model, "usage": {
+            "input_tokens": inp, "output_tokens": out, "cache_read_input_tokens": read,
+            "cache_creation_input_tokens": w5 + w1,
+            "cache_creation": {"ephemeral_5m_input_tokens": w5, "ephemeral_1h_input_tokens": w1}}}}
+        if rid:
+            e["requestId"] = rid
+        return json.dumps(e)
+
+    def transcript(self, lines):
+        with open(os.path.join(self.cfg, "projects", "-some-slug", self.SESSION + ".jsonl"), "w") as f:
+            f.write("\n".join(lines) + "\n")
+
+    def cost(self):
+        p = subprocess.run([sys.executable, SCRIPT, "cost", self.fx.path, "T1", "--result", "pass"],
+                           capture_output=True, text=True, env=self.env)
+        return p.returncode, (json.loads(p.stdout) if p.stdout.strip() else None), p.stdout
+
+    def ledger_lines(self):
+        with open(self.ledger) as f:
+            return f.read().splitlines()
+
+    def test_149_entries_59_requests(self):
+        lines = []
+        for i in range(59):
+            parts = 3 if i < 31 else 2   # 31*3 + 28*2 = 149
+            for k in range(parts):
+                lines.append(self.entry("req%d" % i, "2026-12-06T10:%02d:00Z" % (i % 60), 5 * (k + 1)))
+        self.assertEqual(len(lines), 149)
+        lines.append(json.dumps({"type": "user", "timestamp": "2026-12-06T10:00:00Z"}))
+        lines.append(self.entry(None, "2026-12-06T10:00:00Z", 99))
+        self.transcript(lines)
+        code, out, stdout = self.cost()
+        self.assertEqual(code, 0)
+        self.assertEqual(out["requests"], 59)
+        total_out = 31 * 15 + 28 * 10
+        self.assertEqual((out["input"], out["cache_write_5m"], out["cache_write_1h"], out["cache_read"], out["output"]),
+                         (590, 5900, 11800, 59000, total_out))
+        per = (10 * 2 + 100 * 2 * 1.25 + 200 * 2 * 2 + 1000 * 2 * 0.05) / 1e6
+        want = 59 * per + total_out * 10 / 1e6
+        self.assertAlmostEqual(out["dollars"], want, places=4)
+        self.assertEqual(out["tags"], ["gitops", "argocd"])
+        self.assertEqual((out["spec"], out["task"], out["attempt"], out["tier"], out["effort"], out["result"]),
+                         ("demo", "T1", 1, "sonnet", "medium", "pass"))
+        self.assertIsNone(out["kind"])
+        self.assertIsNone(out["triage"])
+        ledger = self.ledger_lines()
+        self.assertEqual(len(ledger), 1)
+        self.assertEqual(json.loads(ledger[0]), out)
+        self.assertEqual(stdout.strip(), ledger[0])
+
+    def test_entries_before_started_left_out(self):
+        self.transcript([self.entry("old", "2026-12-06T09:59:59Z", 5), self.entry("new", "2026-12-06T10:00:00Z", 7)])
+        _, out, _ = self.cost()
+        self.assertEqual((out["requests"], out["output"]), (1, 7))
+
+    def test_missing_transcript(self):
+        code, out, _ = self.cost()
+        self.assertEqual(code, 0)
+        self.assertEqual(out["note"], "no transcript")
+        self.assertIsNone(out["dollars"])
+        self.assertIsNone(out["requests"])
+        self.assertEqual(len(self.ledger_lines()), 1)
+
+    def test_unknown_model_gives_null_dollars(self):
+        self.transcript([self.entry("a", "2026-12-06T10:05:00Z", 5, model="claude-mystery-9")])
+        _, out, _ = self.cost()
+        self.assertIsNone(out["dollars"])
+        self.assertIn("claude-mystery-9", out["note"])
+        self.assertEqual(out["requests"], 1)
+
+    def test_haiku_over_100k_uses_higher_rate(self):
+        self.transcript([
+            self.entry("small", "2026-12-06T10:05:00Z", 1000, model="claude-haiku-5-5", inp=0, read=1000, w5=0, w1=0),
+            self.entry("big", "2026-12-06T10:06:00Z", 1000, model="claude-haiku-5-5", inp=0, read=150000, w5=0, w1=0)])
+        _, out, _ = self.cost()
+        small = (1000 * 0.10 * 0.05 + 1000 * 0.50) / 1e6
+        big = (150000 * 0.50 * 0.05 + 1000 * 2.50) / 1e6
+        self.assertAlmostEqual(out["dollars"], small + big, places=6)
+
+    def test_session_can_be_set(self):
+        code, task, _ = run("set", self.fx.path, "T1", "session=aaaa")
+        self.assertEqual((code, task["session"]), (0, "aaaa"))
+        self.assertIn("session aaaa", self.fx.text())
+
+
 if __name__ == "__main__":
     unittest.main()
