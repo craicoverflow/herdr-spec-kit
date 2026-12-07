@@ -1,6 +1,6 @@
 ---
 name: run
-description: The coordinator. Use when plans/<name>-tasks.md is approved and the person wants it run. Runs each task serially as a sub-agent of the coordinator on its model tier, checks the gate, retries or escalates on failure, and records status. Needs hc, herdr-app and python3.
+description: The coordinator. Use when plans/<name>-tasks.md is approved and the person wants it run. Runs each task serially as a sub-agent of the coordinator on its model tier, checks the gate, retries or escalates on failure, and records status. Needs hc and python3.
 ---
 
 # run
@@ -16,8 +16,7 @@ You drive agents with the `hc` CLI (Herdr Core). Facts below come from `docs/spi
 
 ## Preconditions
 
-- `test -n "${HC_TERMINAL_SOCKET:-}"` and `command -v herdr-app`. If either fails, say you are not in
-  Herdr and stop.
+- `test -n "${HC_TERMINAL_SOCKET:-}"`. If it fails, say you are not in Herdr and stop.
 - `python3` is on PATH.
 - You are in a Herdr space: `hc get $HC_TERMINAL_ID --json` has a `herdr.space` label. That is the
   space you run in. Never create a space.
@@ -238,8 +237,9 @@ earlier coordinator terminal (`owner`) started it.
 An agent's own background processes (watchers, dev servers) can outlive it: if the worker reported
 any, tell the person.
 
-A task with a legacy `tab` (set before 0.4.0) closes that tab first, with
-`herdr-app do tab.close --id <tab> --confirmed true`, and the same `tasks set` call clears `tab=`.
+A task with a legacy `tab` (set before 0.4.0) closes that tab first, but only when
+`command -v herdr-app` succeeds: `herdr-app do tab.close --id <tab> --confirmed true`. Otherwise tell
+the person the tab ID so they can close it themselves. Either way the same `tasks set` call clears `tab=`.
 
 ## Fail: retry, then escalate
 

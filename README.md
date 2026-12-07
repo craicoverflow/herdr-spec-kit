@@ -19,7 +19,7 @@ As a Claude Code plugin:
 
 The skills are namespaced by the plugin: `/herdr-spec-kit:interview`, `:spec`, `:review`, `:plan`,
 `:run`, `:build`, `:idea-refine` and `:config`. They refer to each other by short name (`plan`); Claude resolves them. The runner needs Herdr Core
-(`hc`), the Herdr app (`herdr-app`) and `python3` (3.9+) on your PATH, which a plugin cannot install
+(`hc`) and `python3` (3.9+) on your PATH (`herdr-app` too for `spec`, `plan` and `interview`), which a plugin cannot install
 for you.
 
 ### Prompt cache
