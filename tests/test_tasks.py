@@ -374,11 +374,32 @@ class Lint(unittest.TestCase):
         _, task, _ = run("get", fx.path, "T1")
         self.assertEqual(task["spec"], spec)
 
-    def test_missing_effort_warns_but_passes_except_haiku(self):
+    def test_missing_effort_warns_on_every_tier_but_passes(self):
         code, out, _ = self.lint(self.CLEAN)
         self.assertEqual(code, 0)
-        self.assertEqual(len(out["warnings"]), 2)
-        self.assertTrue(all(w.startswith(("T2: ", "T3: ")) for w in out["warnings"]))
+        self.assertEqual(len(out["warnings"]), 3)
+        self.assertTrue(all("no effort segment; the task will run with no --effort flag" in w
+                            for w in out["warnings"]))
+        self.assertTrue(any(w.startswith("T1: ") for w in out["warnings"]))
+
+    def test_haiku_with_effort_is_accepted(self):
+        body = line(1, "repo . · tier haiku · effort medium · gate pr · status pending")
+        code, out, fx = self.lint(body, briefs=(1,))
+        self.assertEqual((code, out), (0, {"ok": True, "errors": [], "warnings": []}))
+        _, task, _ = run("get", fx.path, "T1")
+        self.assertEqual(task["effort"], "medium")
+
+    def test_haiku_low_warns(self):
+        body = line(1, "repo . · tier haiku · effort low · gate pr · status pending")
+        code, out, _ = self.lint(body, briefs=(1,))
+        self.assertEqual(code, 0)
+        self.assertEqual(out["warnings"], ["T1: Haiku at low may skip checks"])
+
+    def test_haiku_attempt_with_effort_lints_clean(self):
+        body = line(1, "repo . · tier haiku · effort medium · gate pr · status running"
+                       " · attempts haiku:high>sonnet:medium")
+        code, out, _ = self.lint(body, briefs=(1,))
+        self.assertEqual((code, out["errors"]), (0, []))
 
     def test_effort_segment_valid_and_exposed(self):
         body = line(1, "repo . · tier opus · effort low · gate pr · status pending")
@@ -387,9 +408,9 @@ class Lint(unittest.TestCase):
         _, task, _ = run("get", fx.path, "T1")
         self.assertEqual(task["effort"], "low")
 
-    def test_bad_effort_and_haiku_effort_fail(self):
+    def test_bad_effort_fails(self):
         body = (line(1, "repo . · tier opus · effort huge · gate pr · status pending")
-                + line(2, "repo . · tier haiku · effort low · gate pr · status pending"))
+                + line(2, "repo . · tier haiku · effort huge · gate pr · status pending"))
         code, out, _ = self.lint(body, briefs=(1, 2))
         self.assertEqual(code, 2)
         self.assertEqual(len(out["errors"]), 2)
@@ -604,10 +625,12 @@ class WorkerTests(unittest.TestCase):
         _, out = self.run_cli("get", f.path, "T2")
         self.assertEqual(out["worker_effort"], "high")
 
-    def test_haiku_attempt_with_effort_is_rejected(self):
+    def test_haiku_attempt_with_effort_is_accepted(self):
         f = self.grouped()
-        code, _ = self.run_cli("set", f.path, "T1", "attempts=+haiku:low")
-        self.assertNotEqual(code, 0)
+        code, _ = self.run_cli("set", f.path, "T1", "attempts=+haiku:high")
+        self.assertEqual(code, 0)
+        _, out = self.run_cli("get", f.path, "T1")
+        self.assertEqual(out["attempts"], ["haiku:high"])
 
     def test_next_task_follows_the_escalated_agent(self):
         f = self.grouped()

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read and update a herdr-spec-kit tasks file (plans/<prefix>-tasks.md).
 
-A task line may carry an optional `effort <level>` segment (planner-written). `attempts` records
+A task line may carry an optional `effort <level>` segment (planner-written, any tier). `attempts` records
 each attempt as `<tier>` or `<tier>:<effort>`, so cost can be reviewed afterwards.
 
 The only code that parses or writes task lines. Standard library only, Python 3.9+.
@@ -382,8 +382,6 @@ def check_tiers(value):
             raise Usage("bad tier %r in attempts (one of %s)" % (tier, ", ".join(TIERS)))
         if ":" in attempt and effort not in EFFORTS:
             raise Usage("bad effort %r in attempts (one of %s)" % (effort, ", ".join(EFFORTS)))
-        if tier == "haiku" and effort:
-            raise Usage("haiku has no effort setting (attempt %r)" % attempt)
 
 
 def cmd_set(tf, tid, pairs):
@@ -522,9 +520,9 @@ def lint(tf):
         if effort is not None:
             if effort not in EFFORTS:
                 err("bad effort %r (one of %s)" % (effort, ", ".join(EFFORTS)))
-            elif tier == "haiku":
-                err("haiku has no effort setting")
-        elif tier in TIERS and tier != "haiku":
+            elif tier == "haiku" and effort == "low":
+                warnings.append("%s: Haiku at low may skip checks" % name)
+        elif tier in TIERS:
             warnings.append("%s: no effort segment; the task will run with no --effort flag" % name)
         status = t.get("status")
         if status is not None and status not in STATUSES:
