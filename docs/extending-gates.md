@@ -51,6 +51,8 @@ When the PR is ready, reply with exactly:  gate: pass
 If you cannot get there, reply with:       gate: fail <one line why>
 ```
 
+A fuller example for GitHub's `gh`, to copy as is, is [examples/gates/pr.md](../examples/gates/pr.md). The kit never loads it.
+
 ## Rules for writing one
 
 - Keep `{pr}` in the text. The run skill fills it in. Leave it out and the agent has no PR to check.
