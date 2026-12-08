@@ -94,7 +94,7 @@ def new_term(s, name, argv, cwd, parent, notify):
     t = "f%d" % s["n"]
     s["terminals"][t] = {"name": name, "argv": argv, "cwd": cwd, "parent": parent, "notify": notify,
                          "state": "live", "status": "idle", "kind": None, "msg": None, "turn": 0}
-    apply(s, t, "run")
+    apply(s, t, "run", " ".join(argv))  # "match" on a run rule: the argv
     return t
 
 

@@ -226,6 +226,28 @@ class Run(unittest.TestCase):
             results = [json.loads(x)["result"] for x in f.read().splitlines()]
         self.assertEqual(results, ["fail", "fail"])
 
+    def test_resume_that_does_not_start_falls_back_to_a_fresh_agent(self):
+        # F: `claude --resume` fails (no conversation found, say): once, a fresh agent at the old effort.
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:false · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "once": True, "write": self.report(1), "status": "done",
+                     "turn_add": 1},
+                    {"on": "run", "name": "^t1-", "match": "--resume"},  # never starts a turn
+                    {"on": "run", "name": "^t1-", "status": "working"}])
+        session = self.hsk("dispatch", self.tasks, "T1")["session"]
+        self.e.transcript(session, ['{"type": "user"}'])
+        self.hsk("wait", self.tasks, "T1")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual((out["event"], out["attempt"], out["term"]), ("retry", "haiku:low", "f3"))
+        self.assertIn("resume did not start", out["note"])
+        argv = self.state()["terminals"]["f3"]["argv"]
+        self.assertNotIn("--resume", argv)
+        self.assertEqual(argv[argv.index("--effort") + 1], "low")
+        self.assertIn("T1-gate.tail.log", argv[-1])
+        t = self.task(1)
+        self.assertEqual((t["status"], t["attempts"], t["term"]), ("running", ["haiku:low", "haiku:low"], "f3"))
+        self.assertNotEqual(t["session"], session)
+        self.assertEqual(self.state()["removed"], ["f1", "f2"])
+
     def test_workers_start_without_exit_notes(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
         self.rules([{"on": "run", "name": "^t1-", "status": "working"}])

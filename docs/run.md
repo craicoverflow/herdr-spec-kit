@@ -80,7 +80,7 @@ A task gets at most 3 worker attempts.
 | Step | Trigger | Action |
 |---|---|---|
 | 1 | dispatch | the task's `tier:effort` and advisor |
-| 2 | first gate failure | end the agent and resume its session (the last in its `/clear` chain) with `claude --resume <id> --effort <one level up>` (probe 8): same context, the gate-log tail and the debugging protocol. With no transcript to resume: the same agent at the same effort ("effort raise skipped") |
+| 2 | first gate failure | end the agent and resume its session (the last in its `/clear` chain) with `claude --resume <id> --effort <one level up>` (probe 8): same context, the gate-log tail and the debugging protocol. If the resume does not start: once, a fresh agent at the old effort with the same message, then the usual start rules. With no transcript to resume: the same agent at the same effort ("effort raise skipped") |
 | 3 | second gate failure, or a timeout, exit or silent end at any step | triage |
 | 4a | `brief` or `environment` | blocked with the triage reason |
 | 4b | `flaky` | the gate once more; a pass is a pass, a fail goes to 4c |

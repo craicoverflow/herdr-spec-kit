@@ -397,11 +397,12 @@ def blocked(path, tid, why, kept=True, **extra):
 
 
 def launch(path, tf, t, o, cfg, tier, effort, advisor, message, resume=None):
-    """Start a worker (fresh, or resuming a session at a new effort); a start that does not take is
-    retried once. Returns ("ok", term, session, start, res, info) or ("event", dict)."""
+    """Start a worker (fresh, or resuming a session at a new effort). A fresh start that does not take
+    is retried once, then blocks. Returns ("ok", term, session, start, res, info) or ("event", dict);
+    a resume that does not take returns ("no-start", res) for the caller to fall back."""
     key = run_key(tf)
     res = None
-    for attempt in (1, 2):
+    for attempt in ((1,) if resume else (1, 2)):
         start, start_ts = stamp(), time.time()
         r = make_argv(cfg, "worker", key, message, model=cfg.tier_model(tier), effort=effort, task=t.id,
                       settings=worker_settings(advisor), resume=resume)
@@ -422,8 +423,9 @@ def launch(path, tf, t, o, cfg, tier, effort, advisor, message, resume=None):
         if res in ("started", "dialog"):
             return ("ok", term, r["session"], start, start_ts, res, info)
         hcio.end(term)
-        if not resume:
-            ledger.update(key, r["session"], failed=True)
+        if resume:
+            return ("no-start", res)
+        ledger.update(key, r["session"], failed=True)
     tset(path, t.id, term="", owner="")
     return ("event", blocked(path, t.id, "the agent did not start twice (%s)" % res, kept=False))
 
@@ -633,15 +635,25 @@ def fail_task(path, tid, cfg, result, gate=None):
         # /clear chain's last) with --effort (probe 8). Never /effort: it rewrites settings.json.
         latest = tasks.session_chain(session)[-1]
         hcio.end(o["term"])
-        r = launch(path, tf, t, o, cfg, tier, nxt, o.get("attempt_advisor") or o["advisor"], msg, resume=latest)
+        advisor = o.get("attempt_advisor") or o["advisor"]
+        r = launch(path, tf, t, o, cfg, tier, nxt, advisor, msg, resume=latest)
+        extra = {"resumed": latest}
+        if r[0] == "no-start":
+            # The resume did not take (say "no conversation found"): once, a fresh agent at the old
+            # effort with the same message; its own failed starts then block.
+            extra = {"note": "resume did not start (%s): a fresh agent at %s" % (r[1], cur)}
+            nxt = cur
+            r = launch(path, tf, t, o, cfg, tier, cur, advisor, msg)
         if r[0] == "event":
             return r[1]
-        _, term, _, start, start_ts, res, info = r
-        tset(path, tid, attempts="+%s:%s" % (tier, nxt), term=term, owner=hcio.me(), started=start, triage="")
+        _, term, new_session, start, start_ts, res, info = r
+        token = "%s:%s" % (tier, nxt)
+        # The session the agent now runs (and keys its busy marker on).
+        tset(path, tid, attempts="+" + token, term=term, owner=hcio.me(), started=start, session=new_session,
+             triage="")
         # A new terminal: its turn count starts at 0, so 0 is the baseline.
         save_wait(tf, t, kind="report", turn=0, since_ts=start_ts)
-        return started_event(term, "%s:%s" % (tier, nxt), o["branch"], session, res, info, resumed=latest,
-                             event_="retry")
+        return started_event(term, token, o["branch"], new_session, res, info, event_="retry", **extra)
     return triage(path, tid, cfg, result, gate)
 
 
