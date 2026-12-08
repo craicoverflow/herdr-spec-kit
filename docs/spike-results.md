@@ -250,3 +250,89 @@ Workers started with no variable (V1) also wrote `ephemeral_1h_input_tokens` (21
 and the variable's visible effect here is only that `5m` switches writes to the 5-minute bucket.
 
 Result: pass (`=1h` shows `ephemeral_1h`), with the caveat that the default on this install is already 1h, so the setting is not shown to be needed.
+
+## Token-efficiency probes (2026-12-08)
+
+Date: 2026-12-08. Claude Code 2.1.339, hc 0.1.18, Haiku 5.5, on a Claude Pro login. Every child was started with
+`hc run --bg --json --no-notify --parent "$HC_TERMINAL_ID" --cwd <trusted folder> -- env ... <absolute claude path>
+--model haiku --session-id <uuid> ...`, with prompts that change nothing, then killed, waited and `hc rm`-ed. Probe
+spend: about $0.08 at API list price. Numbers are prompt tokens per request (input + cache read + cache write),
+from the transcripts.
+
+Findings that affect the kit, before the per-probe results:
+
+- `env claude ...` under `hc run` exits 127 when `claude` is not on the hc core's PATH. Use the absolute path.
+  `hsk argv` does.
+- An agent started by `hc run` may not have `hc` on its PATH either: in probe 2 the parent's own `hc read` failed
+  with `hc: command not found`. `hsk argv` passes the coordinator's `PATH` in the agent's env.
+- `/effort <level>` sent to a probe child is saved as the default for new sessions
+  (`modelSettings.<model>.effortLevel` in `~/.claude/settings.json`), as V1 found. Probe 1 moved the Haiku entry
+  from `high` to `low`, and later probes then started at `low`. The person has to restore it by hand.
+
+### Probe 1: interactive starting context per lean setting
+
+Two requests per child (`one`, then `two`):
+
+| Setting | Request 1 | Request 2 |
+|---|---|---|
+| default | 40.8k | 54.6k |
+| connectors off (`ENABLE_CLAUDEAI_MCP_SERVERS=false`, `"disableClaudeAiConnectors": true`) | 40.8k | 52.2k |
+| … plus `SLASH_COMMAND_TOOL_CHAR_BUDGET=1500` | 35.0k | 44.6k |
+| … plus `--exclude-dynamic-system-prompt-sections` | 35.0k | 44.6k |
+| connectors off, exclude, `--disable-slash-commands` | 34.4k | 43.3k |
+
+Then, on the fourth child (budget and exclude), `env -u HC_TERMINAL_ID hc send <t> "/effort low"` and `"/clear"`,
+then a prompt: the next request had `effort: low` and went to a new transcript with a `derived-from` record
+(`via: clear`), 30.5k tokens.
+
+Result: pass. Connectors off saves 2.4k from request 2 on, here (the report's "up to 15k" was not seen on this
+login); the skill-list budget saves 5.8k on request 1 and 7.6k more on request 2: together −10k per request. The
+exclude flag does not change the size (it moves per-user sections, as documented). `/clear` and `/effort` still
+work under the budget. Request 2 still grows by about 9.6k: plugin and user MCP servers registering late, which
+only `--strict-mcp-config` (opt-in) drops.
+
+### Probe 2: exit notes on `hc kill`
+
+A Haiku parent (`p2-parent`) with two children, `sleep 300` with notes and `sleep 300` with `--no-notify`. After
+`hc kill` of the first, the parent's next input was `<hc>t20 p2-notify exited (signal 1). Read: hc read t20</hc>`,
+and the parent took a turn on it (it went looking for `hc`: tokens spent for nothing). After `hc kill` of the
+`--no-notify` child, nothing arrived.
+
+Result: `hc kill` types an exit note into a Claude parent; `--no-notify` stops it. Reviewers and triage, which are
+always waited on, start with `--no-notify`.
+
+### Probe 3: `hc wait` on a Claude child and a file report
+
+A child told to write a file with its Write tool and end its turn, with no `hc send`. `hc wait <t> --json` returned
+at once with `status: idle`, turn 0, while the child was starting (the prompt given in argv is not a "launch task"
+to hc), and kept doing so; once the turn ran, it returned `status: done`, turn 1, and the file was already there.
+
+Result: pass. File reports work: a wait returns at the turn end with the file written. A wait loop must treat
+startup `idle` at turn 0 as "not yet", and pause before waiting again (it does not block).
+
+### Probe 5: `enabledPlugins` in `--settings`
+
+`--settings '{"enabledPlugins":{"agent-skills@addy-agent-skills":false}}'`: asked whether any `agent-skills:` skill
+was listed, the child said no (default: yes), and request 1 fell from 40.9k to 38.3k.
+
+Result: pass. A plugin can be turned off for one session from `--settings`. Not used by default: the kit cannot
+know which of the person's plugins an agent needs.
+
+### Probe 6: `bashOutputMaxChars`
+
+`--settings '{"bashOutputMaxChars":8000}'`. A failing command printing 30k characters, then its marker line: the
+tool result was 8,012 characters, `Exit code 1` and the head only. The marker at the end was cut, and the child said
+it could not see the last line. A passing command with 30k of output went to a file with a 2 KB preview (head).
+
+Result: fail for the kit's purpose. With the cap set, a failing suite's summary at the end is not shown, which is
+what a worker needs most. The kit does not set `bashOutputMaxChars` (report §5.4 departs here).
+
+### Probe 7: a `Stop` hook through `--settings`
+
+`--settings` with a `Stop` hook that writes its input to a file. The hook ran at the turn end. Its input has
+`session_id`, `transcript_path`, `permission_mode`, `effort`, `last_assistant_message`, `background_tasks: []` and
+`session_crons: []`.
+
+Result: pass. A hook could check `background_tasks` at a report. Not used yet: the spec agent and the planner end
+turns with a legitimate background wait on their reviewer, so a blanket check would block them. The no-timers rule
+is in every agent file and in the output of `hsk done` and `hsk finish`.

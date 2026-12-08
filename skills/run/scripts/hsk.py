@@ -79,6 +79,9 @@ def stdin_text():
 def kit_env(role, key, drafts=None):
     """The variables every agent the kit starts carries, so its own hsk calls know their run."""
     env = ["HSK_RUN=%s" % key, "HSK_ROLE=%s" % role, "HSK=%s" % HSK]
+    if os.environ.get("PATH"):
+        # An agent started by the hc core may lack hc and claude on its PATH (probe 2): pass ours.
+        env.append("PATH=%s" % os.environ["PATH"])
     cs = ledger.coordinator_session()
     if cs:
         env.append("HSK_COORDINATOR_SESSION=%s" % cs)

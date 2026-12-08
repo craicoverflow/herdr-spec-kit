@@ -104,6 +104,7 @@ class Argv(unittest.TestCase):
         self.assertIn("--exclude-dynamic-system-prompt-sections", argv)
         self.assertNotIn("--disable-slash-commands", argv)
         self.assertEqual(argv[-1], "Read agent.md")
+        self.assertIn("PATH=" + self.e.env["PATH"], argv)
         reg = self.e.registry("clean-home")
         self.assertEqual([x["role"] for x in reg], ["coordinator", "spec"])
         self.assertEqual(reg[0]["session"], COORD)
