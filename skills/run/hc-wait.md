@@ -1,7 +1,8 @@
 # Waiting on another terminal
 
-For you, the agent waiting on another terminal (a task agent, a drafter or a reviewer). What to do
-on each outcome (fail, escalate, tell the person) is in your own skill; these are the mechanics.
+For you, the agent waiting on another terminal (a task agent, a spec agent, a planner or a
+reviewer). What to do on each outcome (fail, escalate, tell the person, relay a question) is in your
+own skill; these are the mechanics.
 
 1. After you start or message a terminal, start **one** background
    `hc wait <terminal> --json --timeout <seconds>` and end your turn. No loop, no sleep, no second

@@ -19,16 +19,16 @@ As a Claude Code plugin:
 
 The skills are namespaced by the plugin: `/herdr-spec-kit:interview`, `:spec`, `:review`, `:plan`,
 `:run`, `:build`, `:idea-refine` and `:config`. They refer to each other by short name (`plan`); Claude resolves them. The runner needs Herdr Core
-(`hc`) and `python3` (3.9+) on your PATH (`herdr-app` too for `spec`, `plan` and `interview`), which a plugin cannot install
-for you.
+(`hc`) and `python3` (3.9+) on your PATH (`herdr-app` too for the tabs of `spec` and `plan`, unless `[layout] agent_tabs`
+is `false`), which a plugin cannot install for you.
 
 ### Prompt cache
 
-Agents wait a long time between turns, so a 5-minute prompt cache expires. The drafter, the planner and
-the delegated interview agent start with `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`. On API-key billing, start
+Agents wait a long time between turns, so a 5-minute prompt cache expires. The spec agent and the
+planner start with `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`. On API-key billing, start
 your own coordinator session the same way: `CLAUDE_CODE_PROMPT_CACHE_TTL=1h claude` (Claude Code 2.1.242
-or later). A subscription already gets a 1-hour cache in the main session, but the role agents run in
-their own tabs, so they get the variable explicitly. On the installed 2.1.337 the setting was
+or later). A subscription already gets a 1-hour cache in the main session, but the role agents are
+sessions of their own, so they get the variable explicitly. On the installed 2.1.337 the setting was
 confirmed to give 1-hour cache writes (see `docs/spike-results.md`, V5).
 
 After you change the skills, reinstall the plugin or bump its version first.
@@ -37,8 +37,8 @@ After you change the skills, reinstall the plugin or bump its version first.
 
 | Step | Skill | What it does |
 |---|---|---|
-| 1 | `interview` | Asks one question at a time until the intent is clear, then hands off to `spec`. |
-| 1 | `spec` | Dispatches a drafter agent (model from `[spec]` in your config) that writes and reviews the spec (at most two rounds, optionally a different reviewer model each); the coordinator relays the result and gets your approval. |
+| 1 | `interview` | The front door: hands your ask to `spec`, whose spec agent asks you one question at a time, through your own session, until the intent is clear. |
+| 1 | `spec` | Dispatches one spec agent (model and effort from `[spec]` in your config, default Opus at medium) that interviews you, then writes and reviews the spec (at most two rounds, optionally a different reviewer model each). The coordinator relays its questions, your answers and its result word for word, and gets your approval. |
 | 1 | `review` | Fresh-context spec review, or plan review in plan mode (round 1 also checks each task's tier is right sized). Blockers and suggestions; never edits. |
 | 2 | `plan` | Writes a thin plan (task index and spec coverage), the tasks file (repo, tier, gate, needs per task) and one stand-alone brief per task that carries the detail. Lints the tasks file with `tasks.py lint`, has a fresh reviewer check the plan (round 1 also checks the tier of each task is right sized) and sets `status: approved` only on your explicit yes. Dispatches one Sonnet medium planner agent in its own Herdr tab, which reads the code read-only (and, when gates need a build, records a test baseline built outside the repo), writes the files and starts the reviewer; the coordinator relays the result and gets your approval. Dispatches no task. |
 | 3 | `run` | The coordinator. Runs each task as an ephemeral sub-agent of itself (recorded as the task's owner) and checks its gate. On a failed gate it raises the same agent one effort level, then has a read-only triage agent classify the failure; only a `capability` failure moves up a tier (at most 3 worker attempts). Reads and writes the tasks file only through `skills/run/scripts/tasks.py`, and checks each repo is trusted by Claude Code before the first dispatch. |
@@ -47,12 +47,23 @@ After you change the skills, reinstall the plugin or bump its version first.
 | any | `config` | Edits your local `config.toml`: models (tiers, planner, spec), the reviewer command, timeouts. Run it with no arguments for a guided session, or with `key = value` to set one key. In Claude Code, invoke it as `/herdr-spec-kit:config`, because `/config` is Claude Code's own command. |
 
 Tasks that ship as one PR share a worker: one agent runs them in order, each with its own gate and
-commit. Coordinators only coordinate, so you can run them from Haiku; on Haiku, `interview` and
-`idea-refine` open a Sonnet agent in a tab for you to talk to. A finished task is `done`, and
-`accepted` once you sign it off.
+commit. A finished task is `done`, and `accepted` once you sign it off.
+
+### One place to talk
+
+You talk in one place: your own session, the coordinator. Agents never ask you anything directly.
+For the spec agent and the planner, the coordinator shows you their questions and results word for
+word, with at most one line of its own on what it needs, and sends your answers back word for word.
+It never answers an agent's question for you, and it sets `status: approved` only on your explicit
+yes. With `[layout] agent_tabs` on you can watch an agent in its tab, but you answer only the
+coordinator.
+
+Coordinators only coordinate, so Haiku is the target model for them. On a Haiku coordinator, a
+stand-alone `idea-refine` also runs in an agent whose questions the coordinator relays. A live run
+with a Haiku coordinator has not been tested yet.
 
 Tiers are `haiku`, `sonnet`, `opus`. Each tier's model is set in your local config (use the
-`config` skill), as are the planner's and the spec drafter's models and efforts (`[planner] effort`, default `high`;
+`config` skill), as are the planner's and the spec agent's models and efforts (`[planner] effort`, default `high`;
 `[spec] effort`, default `medium`), and the triage agent (`[triage] model`, default `sonnet`; `[triage] effort`, default `low`). Task effort is not in config: the `plan` skill sets
 an `effort` per task, and a task with none runs with no `--effort` flag. Planning favors low effort to save cost (see [skills/run/cost-guidance.md](skills/run/cost-guidance.md); its pricing
 is cached and must be re-verified). Gates are `cmd:<command>`, `pr` or `manual`. The `pr` gate's rule is not
@@ -73,24 +84,25 @@ Run live in [docs/e2e-review-report.md](docs/e2e-review-report.md) (2026-12-07, 
 no `herdr-app`): a 5.5 minute wait, the retry ladder (effort raise, triage, a tier-up with an advisor setting), the `pr`
 gate with a stub `gh`, a spec review with two `review.rounds`, and `verify`. Not tested live: a wait longer than the
 1 hour prompt cache, a natural `capability` triage and an advisor call, the `pr` gate against a real PR and CI (or
-a rule that runs for an hour), `/clear` recovery, a non-Claude reviewer, and anything that needs `herdr-app`
-(the spec drafter's `pane.split` reviewers and tabs). Design notes:
+a rule that runs for an hour), `/clear` recovery, a non-Claude reviewer, a coordinator on Haiku, the spec agent's
+interview relayed through `ask:` messages, and anything that needs `herdr-app` (the spec agent's `pane.split`
+reviewers and tabs). Design notes:
 [docs/ideas/herdr-task-runner.md](docs/ideas/herdr-task-runner.md).
 
 ## Config
 
 Run the `config` skill, or copy `config.example.toml` to `~/.config/herdr-spec-kit/config.toml`. It
-holds machine-specific settings: each tier's model (plus the planner and spec drafter models and efforts), the reviewer commands, and the timeouts.
+holds machine-specific settings: each tier's model (plus the planner's and the spec agent's models and efforts), the reviewer commands, and the timeouts.
 The `pr` gate rule is a separate local file, `~/.config/herdr-spec-kit/gates/pr.md`, described in
 [docs/extending-gates.md](docs/extending-gates.md). Never commit your copies.
 
 The config skill can change one key directly: `/herdr-spec-kit:config timeout_minutes = 120` sets
 `gates.pr.timeout_minutes`, and `/herdr-spec-kit:config agent_timeout_minutes = 90` sets the attempt timeout.
 
-`[layout] agent_tabs` (default `true`) controls the tabs the kit opens for the spec drafter and the plan
-planner. Set it to `false` to start them with no tab, which keeps the spaces list clean. Open one from the
-agents list when you need it. Each reviewer then runs with no pane. Interview and idea-refine still get a tab, since you talk
-to them. Run workers never had a tab.
+`[layout] agent_tabs` (default `true`) controls the tabs the kit opens for the spec agent and the
+planner (and for the idea-refine agent of a Haiku coordinator). Set it to `false` to start them with no tab, which keeps the spaces list clean. Open one from the
+agents list when you need it. Each reviewer then runs with no pane. Either way you talk only to your
+coordinator. Run workers never had a tab.
 
 ### Cost ledger
 
@@ -120,7 +132,7 @@ in a spare terminal. It is read-only and prints one line per task: status, `tier
 ### Domain profiles
 
 A profile is a markdown file you write, with frontmatter `type: profile` and `tags: [..]`, and four
-`##` sections: `Spec` (sections the drafter adds), `Review` (checks the reviewer runs), `Plan`
+`##` sections: `Spec` (sections the spec agent adds), `Review` (checks the reviewer runs), `Plan`
 (rules for the planner) and `Build` (rules copied into briefs). A spec lists its own `tags`, and
 `skills/review/scripts/profiles.py` matches them to profiles. The kit ships no profiles; an example
 is under `examples/profiles/`.
@@ -175,7 +187,7 @@ the full 20 minutes to fail, because its dialogs are not detected.
 
 - At most two rounds. Round two runs only if round one had blockers or failed, so a clean first
   round means the second reviewer never runs. Numbering restarts when you send the spec back for changes.
-- The drafter marks each finding accept or reject, with a reason, before it edits. Rejected blockers
+- The spec agent marks each finding accept or reject, with a reason, before it edits. Rejected blockers
   are shown to you as disputed.
 - Round two does not see round one's findings. It gets the spec and the headings changed since.
 - If a round-two blocker is fixed, the round-two reviewer checks just the changed sections once.

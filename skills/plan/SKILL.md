@@ -13,11 +13,22 @@ and approves, then runs `run`.
 
 ## Who does what
 
-You are the coordinator: stay thin. You talk to the person, dispatch and relay. A **planner agent**,
+You are the coordinator, and the one place the person talks: stay thin. You dispatch, relay and
+approve. A **planner agent**,
 in its own tab in your Herdr space (or with no tab, when `[layout] agent_tabs` is `false`), follows `<skill dir>/planner.md`. It writes the plan, the tasks
 file and the briefs, starts the reviewer, fixes blockers, and messages you when it is done. You
 never write the plan body and never read the planner's review or transcript. (`<skill dir>` is the
 folder that holds this SKILL.md.)
+
+**Relay rules:**
+
+- Show the planner's result file, or the `<why>` of its `blocked:`, **unedited**: its full text as
+  it is, with no summary and no paraphrase. You may add one line saying what you need from the
+  person.
+- Send the person's reply **unedited** (step 5).
+- Never answer the planner's question yourself, even an easy one. Never send the person to its
+  tab: they answer only you.
+- Approval stays with you: set `status: approved` only on the person's explicit yes.
 
 Agents talk with `hc send <address> "<text>"`. Every address is a terminal ID such as `t7`, and your
 own is `$HC_TERMINAL_ID`. Read `<skill dir>/../run/hc-wait.md` once before you dispatch: it holds the
@@ -184,21 +195,29 @@ The planner agent does the planning, following `planner.md`. The coordinator doe
    planner sends `done: <result path>` or `blocked: <why>`; it counts only if its `from` is the
    dispatch file's `term`. The expected result file is `plans/.drafts/<prefix>-result.md`.
    - `done: <path>`: read **only** the result file. Go to step 6.
-   - `blocked: <why>`: tell the person why. Send their answer with `hc send <terminal> "<answer>"`,
-     then start one new wait.
+   - `blocked: <why>`: show the person `<why>` unedited. Send their reply (below), then start one
+     new wait.
    - Timeout: tell the person, keep the tab open, and start a new wait.
    - A dialog, or an exit with no result file: tell the person.
 
+   **Sending the person's words.** Write them, exactly as they gave them, to
+   `plans/.drafts/<prefix>-reply.md` with your Write tool, then send them in one call:
+
+   ```sh
+   hc send <terminal> -- "$(< plans/.drafts/<prefix>-reply.md)" && rm -f plans/.drafts/<prefix>-reply.md
+   ```
+
+   The file keeps quotes, `$`, backticks and line breaks as they are, and `--` lets a reply that
+   starts with `-` through. The planner gets the words, not the path.
+
    **After a `/clear`:** a `done:` with no context names a result path. Read the dispatch file,
    check the sender's `from` is its `term`, then read the result and go on from step 6.
-6. **Relay to the person.** Show the task count, the worker groups (agents and PRs), the tier and
-   gate per task, the reviewer's
-   result (blockers fixed and left, sizing suggestions), the lint result, and the repos that are
-   not trusted. Name the untrusted repos and ask the person to run `claude` in each once and accept
-   the prompt, before `run`. Ask them to review the grouping, tier and gate
-   columns. Ask whether to approve the plan and the tasks file, or the plan only. To revise,
-   `hc send <terminal>` their feedback to the same planner and go back to step 5. Keep the tab open
-   until approval.
+6. **Relay to the person.** Show the result file, as the relay rules say. It holds the task count,
+   the worker groups, the tier and gate per task, the lint and review results and the untrusted
+   repos. Add one line: check each task's worker, tier and gate, run `claude` once in each
+   untrusted repo and accept the prompt before `run`, and approve the plan and the tasks file, the
+   plan only, or say what to change. To revise, send the person's words to the same planner and
+   go back to step 5. Keep the tab open until approval.
 7. **Approve.** On an explicit yes, set `status: approved` in the frontmatter of the files the yes
    covers: the plan, and the tasks file only if they approved it too (the only edits you make). Then
    close the planner's tab in the order of
@@ -219,7 +238,8 @@ stay with the rest of this skill.
    the closest existing example of the pattern, find how the repo builds and runs its tests (and
    that a failing test exits non-zero), and, when a gate depends on a build or a test suite, run it
    once on the base branch in a folder outside the repo as the baseline. Change nothing in a code
-   repo. Write no code. If an open question blocks the slicing, ask the user.
+   repo. Write no code. If an open question blocks the slicing, list it in the result for the
+   coordinator to relay.
 2. **Map dependencies.** Foundations first: schema before API, contract before consumers.
 3. **Slice vertically.** One complete working path per task, not one layer. Each slice leaves the
    system working. Riskiest first. Size XS (1 file) to XL (8+); break up anything L or bigger, with
@@ -413,6 +433,8 @@ The runner reads and writes these lines only through `tasks.py`; `tasks.py lint`
 - A brief that names the spec or plan file.
 - A path, pattern or gate command in a brief that the planner did not check in the repo.
 - Setting `status: approved` without an explicit yes.
+- Summing up, paraphrasing or trimming the planner's result, or the person's reply.
+- Answering the planner's question yourself, or sending the person to its tab.
 - The coordinator writing the plan body, or reading the planner's review or transcript.
 - Starting an agent other than the planner (which starts the plan reviewer). Planning never dispatches a task.
 - Creating a Herdr space (`space.new`), or answering a planner's dialog.

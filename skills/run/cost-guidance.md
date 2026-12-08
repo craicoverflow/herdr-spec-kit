@@ -64,7 +64,7 @@ Task effort is chosen per task by the planner, never by config. A task with no e
 
 - `high`, `xhigh` and `max` only for tasks that earned them (hard debugging, multi-file refactors,
   long agentic runs), each with a one-line reason in the brief.
-- Role agents (planner, spec drafter, reviewers) take a model and an effort, set in config
+- Role agents (planner, spec agent, reviewers) take a model and an effort, set in config
   (`[planner] effort`, `[spec] effort`; reviewers take the effort in their argv).
 - Failure ladder, at most 3 worker attempts: after the first failure, the same agent gets the debugging
   protocol and one effort level up in place; after the second, a cheap read-only triage agent
