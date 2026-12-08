@@ -58,29 +58,38 @@ need judgment.
    whether to use tabs and panes for its reviewer; and `Coordinator: <your $HC_TERMINAL_ID>`.
    Nothing of your own.
 5. **Dispatch the spec agent.** Read `[layout] agent_tabs` from the config (default `true`).
+   Build its command with `hsk argv` (`<hsk>` is `python3 <skill dir>/../run/scripts/hsk.py`). It
+   reads the config, gives the agent a session id, the kit's variables and the lean start, and
+   registers it for `hsk cost`. Add `--model <model> --effort <effort>` only when the person named
+   them:
+
+   ```sh
+   argv=$(<hsk> argv --role spec --run <short-name> --drafts specs/.drafts --print argv \
+     --prompt "Read <absolute path>/skills/spec/agent.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID.")
+   ```
+
    - **`true`:** in a new tab of your own space (needs Herdr Core and `herdr-app`, as
      in `run`), with one call. Never create a space. Your space ID is the `herdr.space` label of
      `hc get $HC_TERMINAL_ID --json`:
 
      ```sh
      herdr-app do tab.new --space <your space id> --name spec-<short-name> --folder <spec folder> \
-       --focus false --argv '["env","CLAUDE_CODE_PROMPT_CACHE_TTL=1h","claude","--model","<model>","--effort","<effort>"]' \
-       --task "Read <absolute path>/skills/spec/agent.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID."
+       --focus false --argv "$argv"
      ```
 
      The reply is `{"space": "...", "tab": "...", "terminal": "t7"}`. Write `tab: <tab>` in the dispatch file.
    - **`false`:** with no tab, as a sub-agent of you, with one call. Herdr is not needed beyond `hc`:
 
      ```sh
-     hc run --bg --json --keep --cwd <spec folder> --name spec-<short-name> --parent "$HC_TERMINAL_ID" --outlive-parent \
-       -- env CLAUDE_CODE_PROMPT_CACHE_TTL=1h claude --model <model> --effort <effort> \
-       "Read <absolute path>/skills/spec/agent.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID."
+     eval "hc run --bg --json --keep --cwd <spec folder> --name spec-<short-name> --parent $HC_TERMINAL_ID --outlive-parent -- $(<hsk> argv ... --print sh)"
      ```
+
+     with the same `hsk argv` arguments as above.
 
      The reply is JSON with the new terminal's `address`. Confirm it started with `hc read <address>`, as in `run` step 2. Write `tab: none` in the dispatch file.
 
-   `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` keeps the prompt cache alive while the agent waits on the
-   person and on its reviewers. Right after the dispatch, write
+   The argv carries `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`, which keeps the prompt cache alive while the
+   agent waits on the person and on its reviewers. Right after the dispatch, write
    `specs/.drafts/<short-name>-dispatch.md` with your Write tool, three lines: `term: <terminal>`,
    `tab: <tab or none>`, `started: <time>`, the time from `date -u +%Y-%m-%dT%H:%M:%SZ`. It is how
    you recover after a `/clear`.
@@ -118,8 +127,11 @@ need judgment.
    only edit you make to it; the path is in the result file), close the agent's tab in the order of
    hc-wait.md step 5 (`herdr-app do tab.close --id <tab> --confirmed true` first), and delete
    `specs/.drafts/`, dispatch file included. With `tab: none` there is no tab: end the agent with
-   `hc kill`, `hc wait --timeout 10`, `hc rm`, as in hc-wait.md step 5.
-9. **Next step.** Tell the person the next skill is `plan`.
+   `hc kill`, `hc wait --timeout 10`, `hc rm`, as in hc-wait.md step 5. Then freeze the phase's
+   cost: `<hsk> link <short-name> <prefix> && <hsk> cost <prefix> --freeze --phase spec`, where
+   `<prefix>` is the spec's file name without `-spec.md`.
+9. **Next step.** Tell the person: "Type `/clear`, then run `/herdr-spec-kit:plan`." The spec relay
+   is dead weight in the next phase, and every file the next skill needs is on disk.
 
 ## Keep it alive
 

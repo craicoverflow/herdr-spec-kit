@@ -167,27 +167,35 @@ The planner agent does the planning, following `planner.md`. The coordinator doe
    `Coordinator: <your $HC_TERMINAL_ID>` (omit it outside Herdr), and `Agent tabs: <true or false>`
    from `[layout] agent_tabs` in the config (default `true`). Nothing else.
 4. **Dispatch the planner.** Read `[layout] agent_tabs` from the config (default `true`).
+   Build its command with `hsk argv` (`<hsk>` is `python3 <skill dir>/../run/scripts/hsk.py`); it reads
+   the planner model and effort from the config, adds the session id, the kit's variables and the
+   lean start, and registers the planner for `hsk cost`:
+
+   ```sh
+   argv=$(<hsk> argv --role planner --run <prefix> --drafts plans/.drafts --print argv \
+     --prompt "Read <absolute path>/skills/plan/planner.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID.")
+   ```
+
    - **`true`:** in a new tab of your own space, with one call. Never create a space.
      Your space ID is the `herdr.space` label of `hc get $HC_TERMINAL_ID --json`:
 
      ```sh
      herdr-app do tab.new --space <your space id> --name plan-<short-name> --folder <spec folder> \
-       --focus false --argv '["env","CLAUDE_CODE_PROMPT_CACHE_TTL=1h","claude","--model","<planner model>","--effort","<planner effort>"]' \
-       --task "Read <absolute path>/skills/plan/planner.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID."
+       --focus false --argv "$argv"
      ```
 
      The reply is `{"space": "...", "tab": "...", "terminal": "t7"}`. Write `tab: <tab>` in the dispatch file.
    - **`false`:** with no tab, as a sub-agent of you, with one call:
 
      ```sh
-     hc run --bg --json --keep --cwd <spec folder> --name plan-<short-name> --parent "$HC_TERMINAL_ID" --outlive-parent \
-       -- env CLAUDE_CODE_PROMPT_CACHE_TTL=1h claude --model <planner model> --effort <planner effort> \
-       "Read <absolute path>/skills/plan/planner.md and follow it. Brief: <absolute brief path>. Coordinator: $HC_TERMINAL_ID."
+     eval "hc run --bg --json --keep --cwd <spec folder> --name plan-<short-name> --parent $HC_TERMINAL_ID --outlive-parent -- $(<hsk> argv ... --print sh)"
      ```
+
+     with the same `hsk argv` arguments as above.
 
      The reply is JSON with the new terminal's `address`. Confirm it started with `hc read <address>`, as in `run` step 2. Write `tab: none` in the dispatch file.
 
-   `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` keeps the prompt cache alive across the planner's long waits.
+   The argv carries `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`, which keeps the prompt cache alive across the planner's long waits.
    Right after the dispatch, write `plans/.drafts/<prefix>-dispatch.md` with three lines: `term: <terminal>`,
    `tab: <tab or none>`, `started: <time>`, the time from `date -u +%Y-%m-%dT%H:%M:%SZ`. It is how you
    recover after a `/clear`.
@@ -224,9 +232,11 @@ The planner agent does the planning, following `planner.md`. The coordinator doe
    hc-wait.md step 5 (`herdr-app do tab.close --id <tab> --confirmed true` first), and delete
    `plans/.drafts/`, dispatch file included. With `tab: none` there is no tab: end the planner with
    `hc kill`, `hc wait --timeout 10`, `hc rm`, as in hc-wait.md step 5. "Looks fine" about one part is not approval of the
-   whole; ask once more if unsure.
-8. **Next step.** Tell the person the next skill is `run`, and that the untrusted repos (if any)
-   must be trusted first.
+   whole; ask once more if unsure. Then freeze the phase's cost: `<hsk> cost <prefix> --freeze --phase plan`.
+8. **Next step.** Tell the person that the untrusted repos (if any) must be trusted first, and:
+   "Type `/clear`, then run `/herdr-spec-kit:run`. Better still, run it in a new session started
+   with `claude --model haiku` (and `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` on API-key billing): the run
+   coordinator only runs commands and relays."
 
 ## Planner process (in planner.md)
 

@@ -120,12 +120,8 @@ Find out what the person wants, not what they think they should want.
    - **In Herdr**, each round:
      1. **Pick the reviewer.** `<reviewers> info --round <round>` reads
         `~/.config/herdr-spec-kit/config.toml` and prints its `label` and `program`. Keep both.
-        Exit 2 means the config is wrong: report `blocked:` with its message. Exit 3 means this
-        Python cannot read TOML: if the file has no `[[review.rounds]]`, take `[review] argv`
-        yourself (default `["claude", "--model", "sonnet", "--effort", "medium"]`), append the prompt
-        as the last item and start the reviewer as step 4 says for your `Agent tabs` setting, with the
-        literal `--argv` form in `../plan/planner.md` step 8 (label and program are the first argv item);
-        otherwise report `blocked:`.
+        Exit 2 means the config is wrong, and exit 3 that this Python cannot read TOML (it needs
+        3.11+ or `tomli`): report `blocked:` with its message.
      2. **Write the prompt**, one line, to `specs/.drafts/<short-name>-prompt.md`, with real paths and
         your real terminal ID in place of every placeholder and variable:
 
@@ -141,17 +137,25 @@ Find out what the person wants, not what they think they should want.
      4. **Start the reviewer.** With `Agent tabs: true`, as a split pane beside yours, in your own tab:
 
         ```sh
-        argv=$(<reviewers> argv --round <round> --prompt-file specs/.drafts/<short-name>-prompt.md) &&
+        argv=$(python3 "$HSK" argv --role spec-review --run "$HSK_RUN" --round <round> --print argv \
+            --prompt-file specs/.drafts/<short-name>-prompt.md) &&
           herdr-app do pane.split --direction right --pane <your pane> --argv "$argv"
         ```
+
+        `$HSK` and `$HSK_RUN` are set in your environment by the coordinator's start. `hsk argv`
+        picks the round's reviewer as `reviewers.py` does, gives a Claude reviewer a session id and
+        the lean start, and registers it for the run's cost.
 
         With `Agent tabs: false`, as a sub-agent of yours with no pane, using the same `argv`
         (a JSON array; `hc run` takes its items as separate arguments, so quote each one):
 
         ```sh
-        argv=$(<reviewers> argv --round <round> --prompt-file specs/.drafts/<short-name>-prompt.md) &&
-          eval "hc run --bg --json --keep --cwd <spec folder> --name review-<round>-<short-name> --parent $HC_TERMINAL_ID -- $(printf '%s' "$argv" | python3 -c 'import json,shlex,sys; print(" ".join(shlex.quote(a) for a in json.load(sys.stdin)))')"
+        sh=$(python3 "$HSK" argv --role spec-review --run "$HSK_RUN" --round <round> --print sh \
+            --prompt-file specs/.drafts/<short-name>-prompt.md) &&
+          eval "hc run --bg --json --keep --no-notify --cwd <spec folder> --name review-<round>-<short-name> --parent $HC_TERMINAL_ID -- $sh"
         ```
+
+        `--no-notify`: you wait on the reviewer anyway, so its exit note would only wake you again.
 
         Keep the `&&`: if the script fails, no reviewer must start. Fix what its `reviewers:` message
         names, or report `blocked:` with it if the config is at fault. The name is at most 32
@@ -210,6 +214,13 @@ Find out what the person wants, not what they think they should want.
    review again (two more rounds at most), rewrite the result and send `done:` again. If you must
    ask about the feedback, ask as above. Without a coordinator address, just stop after the result.
 
+## No timers
+
+Never start a background command, `sleep` or timer of your own, and have none pending when you
+report or end your turn. A leftover timer wakes you later and re-writes your whole context (0.10.0
+run: a `sleep 900` after the report cost $0.85). The only background command you run is the wait
+on your own reviewer.
+
 ## Red flags
 
 - A question to the person any way but an `ask:` file.
@@ -230,4 +241,5 @@ Find out what the person wants, not what they think they should want.
   `from` is not the coordinator's.
 - Answering a reviewer's dialog.
 - Leaving a reviewer's pane open, or its terminal listed, after its round.
+- A background command or timer still pending when you report.
 - Setting `status: approved`: only the coordinator does that, on the person's explicit yes.

@@ -16,6 +16,10 @@ You drive agents with the `hc` CLI (Herdr Core). Facts below come from `docs/spi
 
 ## Preconditions
 
+- **A dedicated session.** The coordinator only runs commands and relays, so it needs no strong
+  model. If this session carries a spec or plan relay, or runs on Sonnet or Opus, suggest once that
+  the person starts a new session with `claude --model haiku` (add `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`
+  on API-key billing) and runs `/herdr-spec-kit:run` there. Switching with `/model` drops the cache.
 - `test -n "${HC_TERMINAL_SOCKET:-}"`. If it fails, say you are not in Herdr and stop.
 - `python3` is on PATH.
 - You are in a Herdr space: `hc get $HC_TERMINAL_ID --json` has a `herdr.space` label. That is the
@@ -60,7 +64,9 @@ Each pass starts with `tasks next <file>`. Act on `state`:
   Nothing is reverted, synced or rolled back. When the person says it is fixed, run `tasks verify`
   again; on a pass, `tasks set <file> T<n> status=done`. If nothing was merged, stop: the person
   re-runs you after they act.
-- `complete`: no `verify_pending` is left, so every post-merge check has passed. Report the result (tasks done, `attempts` per task, PR URLs). If `unaccepted` is not
+- `complete`: no `verify_pending` is left, so every post-merge check has passed. Freeze the run's
+  cost with `python3 <skill dir>/scripts/hsk.py cost <prefix> --freeze --phase run --text` and show its
+  output. Report the result (tasks done, `attempts` per task, PR URLs). If `unaccepted` is not
   empty, ask the person whether they accept those tasks. On an explicit yes for a task,
   `tasks set <file> T<n> status=accepted`. Then stop.
 
@@ -118,23 +124,27 @@ ended when the task passes or the attempt is abandoned. It has no tab of its own
 is your terminal, so it shows in your trail in the agents list, and a worker that starts its own
 agent nests that agent under it.
 
-0. Make a session ID: `python3 -c 'import uuid;print(uuid.uuid4())'`. It names the worker's transcript, so `tasks cost` can find it later.
+0. Make a session ID: `python3 -c 'import uuid;print(uuid.uuid4())'`. It names the worker's transcript, so `tasks cost` and `hsk cost` can find it later.
    Also take the start time now: `START=$(date -u +%Y-%m-%dT%H:%M:%SZ)`. You record it as `started` in step 3. Do not use
    `started=now` there: the worker is already making requests by the time you have confirmed it started (T29 live run:
    5 of 10 requests fell before `started` and were missing from the ledger line), and `tasks cost` counts only requests at or after `started`.
 1. Start the agent with its first message in one call. Use the model of `worker_tier` and the task's own `effort` (a hand-over later changes it with `/effort`):
 
    ```sh
-   hc run --bg --json --keep --cwd <repo_abs> --name t<n>-<short-title> \
-     --parent "$HC_TERMINAL_ID" --outlive-parent \
-     -- claude --model <model> [--effort <level>] --settings '<settings json>' [<extra_args>...] --session-id <uuid> \
-     "Follow <kit>/skills/build/SKILL.md. Read <brief> and do exactly what it says. Branch: <branch>. Spec: <spec>. Plan: <plan>. Tasks: <tasks>. Coordinator: $HC_TERMINAL_ID. <ask rules line>"
+   sh=$(python3 <skill dir>/scripts/hsk.py argv --role worker --run <prefix> --task T<n> --session <uuid> \
+       --model <model> [--effort <level>] --settings '<settings json>' --print sh \
+       --prompt "Follow <kit>/skills/build/SKILL.md. Read <brief> and do exactly what it says. Branch: <branch>. Spec: <spec>. Plan: <plan>. Tasks: <tasks>. Coordinator: $HC_TERMINAL_ID. <ask rules line>") &&
+   eval "hc run --bg --json --keep --cwd <repo_abs> --name t<n>-<short-title> --parent $HC_TERMINAL_ID --outlive-parent -- $sh"
    ```
 
-   - **One `--settings` JSON.** Build a single JSON string and pass `--settings '<json>'` once on the command line
-     (never twice). It always holds
+   - `hsk argv` builds the whole command: the absolute `claude` path, `--session-id`, the lean start
+     (connectors off, the skill-list budget, `--exclude-dynamic-system-prompt-sections`; see `[lean]` in
+     `config.example.toml`), `[workers] extra_args`, the kit's variables (`HSK_RUN`, `HSK_ROLE`,
+     `HSK_COORDINATOR_SESSION`) and one `--settings` JSON with yours merged in. It also registers the
+     worker for `hsk cost`. `<prefix>` is the tasks file's name without `-tasks.md`.
+   - **Your `--settings` JSON** always holds
      `"statusLine": {"type": "command", "command": "python3 <kit>/skills/run/scripts/statusline.py"}`. When the task has an
-     `advisor <model>` segment, it also holds `"advisorModel": "<model>"` (probe V4: the advisor runs with this setting and
+     `advisor <model>` segment, or `attempt_advisor` is set (a tier-up from haiku), it also holds `"advisorModel": "<model>"` (probe V4: the advisor runs with this setting and
      its usage is in the transcript; there is no `--advisor` flag). If an advisor cannot be set on the installed Claude Code,
      pass no advisor and say in the dispatch text to the person that advisors are unavailable on this version. Example:
      `--settings '{"statusLine":{"type":"command","command":"python3 /kit/skills/run/scripts/statusline.py"},"advisorModel":"opus"}'`.
@@ -154,15 +164,11 @@ agent nests that agent under it.
      `<skill dir>/../..`). Every message that starts or restarts work (dispatch, hand-over, retry,
      escalation) starts with `Follow <kit>/skills/build/SKILL.md.` so the worker loads the build
      skill, then the text shown.
-   - `<extra_args>` is `[workers] extra_args` from the config (a list of strings, default empty),
-     appended to the `claude` argv after `--model` and `--effort`, before the prompt.
    - The name is `t<n>-<short-title>` (the attempt goes in `attempts`, not the name).
    - The model is `[tiers.<tier>] model` from the config (default: the tier name). Effort is
      the task's own `effort`,
      passed as `--effort <level>`. When it is null, pass no `--effort`
      flag. When escalating (step 4c), use the same effort as the last attempt. Cost rules: `cost-guidance.md` in this folder.
-   - `claude` must be on the PATH of the `hc` core, which may not be your shell's PATH. If `hc run` fails with
-     `spawn_failed` ("cannot start claude"), use the absolute path from `command -v claude` (seen in the T29 live run).
    - The reply is JSON with the new terminal's `address`. The prompt names your address, so its
      reports reach you (`hc wait` and `hc send` work by terminal address, with no pane needed).
    - A sub-agent has no pane, so the person can't see it in a tab. They can open it from the
@@ -306,7 +312,7 @@ at most 3 worker attempts.
 - **Step 2 message:** `hc send <term> "Follow <kit>/skills/build/SKILL.md. gate: fail. <command> exited <code>. Output: <log>. Debugging protocol: reproduce, localise, rank at most three hypotheses, test the cheapest, fix, re-run the full gate; after two failed hypotheses report blocked: with the evidence. Fix it on the same branch, update the handoff, then report done: again."` You pass the log path; you never read it. Take `START=$(date -u +%Y-%m-%dT%H:%M:%SZ)` before you send the `/effort` and the message, then `tasks set <file> T<n> attempts=+<tier>:<effort> started=$START triage=` and wait. The `/effort` is sent with `env -u HC_TERMINAL_ID` because plain `hc send` wraps the text so the slash command would not run, and `--if idle` is refused after a `done` (probe V1).
 - **Timeout or exit at step 1** skips step 2 (the agent is gone or stuck) and goes to triage. A `capability` class then gives attempt 2 at 4c, and any failure of that attempt blocks (step 5).
 - **4c to `sonnet` with an Opus advisor:** start the worker with the one `--settings` JSON above, with `"advisorModel":"opus"` added to it (probe V4), in its argv before the prompt. Never add a second `--settings`.
-- **Triage:** start a read-only `hc` child with `hc run --bg --json --keep --parent "$HC_TERMINAL_ID" ...` on `[triage] model` (default `sonnet`) and `[triage] effort` (default `low`) from config, following `<skill dir>/triage.md`. Give it the task id, the brief, handoff and gate log paths, the repo, and (after a timeout or exit with no gate log) the worker's terminal address. Wait for its `triage: <path>` report. You read only that file, `plans/<prefix>-handoffs/T<n>-triage.md`, never the gate log or code. Order on a failure that goes to triage: triage, `tasks set <file> T<n> triage=<class>`, `tasks cost <file> T<n> --result <r>` (the ledger line carries the class), then the step 4 action. End the triage agent when done (see "Ending an agent").
+- **Triage:** start a read-only `hc` child with `hc run --bg --json --keep --no-notify --parent "$HC_TERMINAL_ID" -- $sh`, where `sh=$(python3 <skill dir>/scripts/hsk.py argv --role triage --run <prefix> --task T<n> --print sh --prompt "<its first message>")` (model and effort from `[triage]` in the config; `--no-notify`: you wait on it anyway, so its exit note would only wake you again), following `<skill dir>/triage.md`. Give it the task id, the brief, handoff and gate log paths, the repo, and (after a timeout or exit with no gate log) the worker's terminal address. Wait for its `triage: <path>` report. You read only that file, `plans/<prefix>-handoffs/T<n>-triage.md`, never the gate log or code. Order on a failure that goes to triage: triage, `tasks set <file> T<n> triage=<class>`, `tasks cost <file> T<n> --result <r>` (the ledger line carries the class), then the step 4 action. End the triage agent when done (see "Ending an agent").
 - If triage does not report within 10 minutes, or the file's first line is not a valid `class: brief|environment|flaky|capability`, set `status=blocked` and tell the person.
 - A flaky re-run (4b) that passes leaves the failed attempt's ledger line as `fail`; that is intended.
 - Every new attempt clears `triage=` in the same `tasks set` that sets `started=$START`.
@@ -329,6 +335,8 @@ git's message, any `<branch>-failed-<k>` branch, and the tier you were about to 
 
 The longest path is 3 worker attempts, for example `sonnet:medium>sonnet:high>opus:high` (step 2
 raises effort in place, then 4c moves up a tier at that effort). A further failure blocks.
+
+Whenever you stop for good (the person ends the run), freeze the cost the same way.
 
 ## Context
 

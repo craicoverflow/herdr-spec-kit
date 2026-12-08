@@ -24,7 +24,7 @@ class: capability
 ```
 
 Then at most one paragraph of reasons. Then run `hc send <coordinator> "triage: <path>"` and stop.
-Send nothing else and message nobody else.
+Send nothing else and message nobody else. Leave no background command or timer running.
 
 ## Classes
 

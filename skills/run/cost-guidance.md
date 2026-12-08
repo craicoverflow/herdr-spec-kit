@@ -27,7 +27,20 @@ Cache writes cost 1.25x input for 5 minutes and 2x input for 1 hour. Cache reads
   calls at low effort) and preamble. Thinking tokens bill as output, the expensive side. Levels:
   `low`, `medium`, `high`, `xhigh`, `max`. Model defaults: Opus 5.5 and Haiku 5.5 `medium`, Sonnet
   5.5 `high`. This kit does not use those: the `plan` skill sets an effort on every task.
-- **Where to see what a run cost.** `attempts` in the tasks file shows the tier and effort of each attempt; the ledger (`$XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl`) shows tokens and dollars.
+- **Where to see what a run cost.** `attempts` in the tasks file shows the tier and effort of each attempt.
+  `python3 skills/run/scripts/hsk.py cost <spec prefix> --text` prices the whole run by role: your
+  coordinator session (in windows), the spec agent, reviewers, the planner, workers and triage, with their
+  subagents and `/clear` successors, the 5-minute and 1-hour cache writes apart, and agents on other CLIs
+  shown as unpriced. `--session` gives one coordinator session across runs. The ledger
+  (`$XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl`) keeps one line per worker attempt and, from each phase-end
+  freeze, one per role session. Dollars are list prices: real on an API key, notional on a subscription
+  (`[ledger] billing`).
+- **Lean starts.** Every Claude agent the kit launches starts with claude.ai connectors off and the skills
+  list capped (`[lean]` in the config): about 10k fewer tokens on every request (probe 1).
+- **No timers.** An agent must leave no background command or timer pending when it reports: a timer that
+  fires later re-writes the agent's whole context (0.10.0 run: $0.85 for one `sleep 900`).
+- **One phase per session.** End `spec` and `plan` with `/clear`, and run `run` in a dedicated session on
+  Haiku: the coordinator only runs commands and relays.
 - **Judge cost per completed task, not per request.** If low effort needs extra turns or retries to
   finish, it is not cheaper.
 - **Gains flatten out.** Coding and long-horizon agentic work respond to `high` or `xhigh`. Simple

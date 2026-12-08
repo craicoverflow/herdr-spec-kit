@@ -31,6 +31,9 @@ or later). A subscription already gets a 1-hour cache in the main session, but t
 sessions of their own, so they get the variable explicitly. On the installed 2.1.337 the setting was
 confirmed to give 1-hour cache writes (see `docs/spike-results.md`, V5).
 
+One phase per session: `spec` and `plan` end by telling you to `/clear` before the next skill, and `run` is best
+in a dedicated session started with `claude --model haiku`, because its coordinator only runs commands and relays.
+
 After you change the skills, reinstall the plugin or bump its version first.
 
 ## Skills
@@ -106,14 +109,36 @@ coordinator. Run workers never had a tab.
 
 ### Cost ledger
 
-The `run` skill calls `tasks.py cost` once per attempt. It appends one JSON line (tokens, dollars, minutes, result) to
-`$XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl` (default `~/.local/state/herdr-spec-kit/ledger.jsonl`).
+Every agent the kit launches gets a session id and is registered under its run: the spec prefix, or the
+draft's short name before the spec is named (`$XDG_STATE_HOME/herdr-spec-kit/runs/<key>/sessions.jsonl`). Your own
+coordinator session is registered in time windows, opened by the commands that change state, from
+`CLAUDE_CODE_SESSION_ID`. Nothing is written into the spec.
+
+```sh
+python3 skills/run/scripts/hsk.py cost <spec prefix> --text     # one run, by role
+python3 skills/run/scripts/hsk.py cost --session --text         # everything this coordinator session drove
+```
+
+Costs come from the Claude Code transcripts: each session with its subagents and the sessions that `/clear`
+started, de-duplicated by request, with 5-minute and 1-hour cache writes apart. Agents on other CLIs (the Cursor
+`agent`, `codex`) are shown on their own line as unpriced ("billed by Cursor"), never as $0. Dollars are list
+prices: real on an API key, notional on a subscription; set `[ledger] billing` to say which. Claude Code deletes
+transcripts after 30 days, so spec approval, plan approval and the end of a run freeze the figures into
+`runs/<key>/cost.json` and add one line per role session to `$XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl`. The
+`run` skill still adds one ledger line per worker attempt (`tasks.py cost`), which `tasks.py stats` reads.
+
+### Lean starts
+
+Every Claude agent the kit launches starts lean: claude.ai connectors off, the skills list capped with
+`SLASH_COMMAND_TOOL_CHAR_BUDGET`, and `--exclude-dynamic-system-prompt-sections`. Reviewers and triage also get
+`--disable-slash-commands`. Probe 1 measured about 10k fewer tokens on every request. `[lean]` in the config
+changes this, for all roles or one (`[lean.spec] connectors = true` keeps connectors for the spec agent, for a
+profile that needs one). Project MCP servers are kept unless `strict_mcp = true`.
 
 ### Worker arguments
 
 `[workers] extra_args` (default `[]`) appends extra arguments to the `claude` command of every worker
-the `run` skill starts. A lean preset: `extra_args = ["--exclude-dynamic-system-prompt-sections"]`.
-Do not add `--disable-slash-commands`: probe V2 showed it breaks `/clear` and `/effort`
+the `run` skill starts. Do not add `--disable-slash-commands`: probe V2 showed it breaks `/clear` and `/effort`
 ([docs/spike-results.md](docs/spike-results.md)).
 
 The `run` skill passes one `--settings` JSON to every worker. It holds the status line and, when a task has an

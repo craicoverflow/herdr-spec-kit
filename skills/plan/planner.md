@@ -76,25 +76,20 @@ writes an empty file.
    and never edits. **Round two runs only if round one had blockers.** A failed round counts toward
    the cap. The prompt names the round number: round 1 includes the sizing check (are each task's
    sizing card facts right), later rounds skip it.
-   With `Agent tabs: true` in your brief, start the reviewer as a split pane beside your own with
-   `herdr-app do pane.split`, in your own tab. With `Agent tabs: false` you have no pane: start it
-   with `hc run --bg --json --keep --parent "$HC_TERMINAL_ID" --cwd <spec folder> --name review-<n>-<prefix>`,
-   followed by `--` and the same argv items, each one quoted (the prompt is the last). The name is at most
-   32 characters of `a-z`, `0-9`, `-` and `_`. The reviewer command is `[review] argv` in
-   `~/.config/herdr-spec-kit/config.toml` with the prompt appended, or `["claude", "--model", "sonnet", "--effort", "medium"]` (Sonnet 5.5 at medium; use Opus for a hard or high-stakes spec) when there is no config; plan review does not use `[[review.rounds]]` or the
-   reviewer script; wait and close rules in
-   `../run/hc-wait.md`). With tabs on, find your own pane with `herdr-app ls`. The prompt is:
+   Write the prompt below to `plans/.drafts/<prefix>-prompt.md`, then build the reviewer's command
+   with `python3 "$HSK" argv --role plan-review --run "$HSK_RUN" --prompt-file plans/.drafts/<prefix>-prompt.md`
+   and `--print argv` (a JSON array) or `--print sh` (a shell string). It reads `[review] argv` from the
+   config (default Sonnet 5.5 at medium), adds a Claude reviewer's session id and lean start, and
+   registers it for the run's cost (`$HSK` and `$HSK_RUN` are set in your environment).
+   With `Agent tabs: true` in your brief, start the reviewer as a split pane beside your own:
+   `herdr-app do pane.split --direction right --pane <your pane> --argv "$argv"`, in your own tab.
+   With `Agent tabs: false` you have no pane: `eval "hc run --bg --json --keep --no-notify --parent $HC_TERMINAL_ID --cwd <spec folder> --name review-<n>-<prefix> -- $sh"`
+   (`--no-notify`: you wait on it anyway). The name is at most
+   32 characters of `a-z`, `0-9`, `-` and `_`. Wait and close rules are in
+   `../run/hc-wait.md`. With tabs on, find your own pane with `herdr-app ls`. The prompt is:
 
    ```text
    Follow <absolute path>/skills/review/SKILL.md in plan mode on plans/<prefix>-plan.md. Round: <n>. Read-only. Write the review to plans/.drafts/<prefix>-plan-review-<n>.md, then hc send <your address> "review: <that path>". Message nobody else. Planner: $HC_TERMINAL_ID.
-   ```
-
-   With tabs on, start it with the prompt as the last item of the argv, a JSON array in single quotes. Escape the
-   prompt's double quotes, and write your real terminal ID, which single quotes would not expand:
-
-   ```sh
-   herdr-app do pane.split --direction right --pane <your pane> \
-     --argv '[<configured argv items...>, "<the prompt>"]'
    ```
 
    With tabs on, the reply is `{"pane": "...", "terminal": "t7h"}`; don't pass `--focus`. With tabs off, the reply
@@ -117,6 +112,12 @@ writes an empty file.
     more rounds at most), rewrite the result file and send `done:` again. Never set
     `status: approved`: only the coordinator does that, on the person's explicit yes.
 
+## No timers
+
+Never start a background command, `sleep` or timer of your own, and have none pending when you
+report or end your turn: a leftover timer wakes you later and re-writes your whole context. The
+only background commands you run are your reviewer's wait and the baseline build.
+
 ## Red flags
 
 - Writing a file with `cat >` or another shell redirect.
@@ -127,3 +128,4 @@ writes an empty file.
 - A path, pattern or gate command in a brief that you did not see in the repo.
 - Leaving a lint error in place and reporting `done:`.
 - More than two review rounds per revision.
+- A background command or timer still pending when you report.

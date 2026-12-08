@@ -11,11 +11,11 @@ you: you relay its questions and their answers word for word, by the relay rules
    with your Write tool: the person's idea in their own words, unedited, and
    `Coordinator: $HC_TERMINAL_ID`. Add nothing of your own.
 3. Start the agent as `../spec/SKILL.md` step 5 does, in the form your `[layout] agent_tabs` setting
-   picks, with the model `sonnet`, the effort `high`, the name `idea-<short-name>` and this first
+   picks, with `hsk argv --role idea` (Sonnet at high), the name `idea-<short-name>` and this first
    message in place of the spec one:
 
    ```text
-   Follow the herdr-spec-kit:idea-refine skill on the idea in <absolute brief path>. Coordinator: $HC_TERMINAL_ID. You never talk to the person directly. For each question, write it to specs/.drafts/<short-name>-ask.md with your Write tool, run hc send $HC_TERMINAL_ID 'ask: <that path>' and end your turn: the reply comes back as the coordinator's next message. After the skill's last step, write the one-pager to specs/.drafts/<short-name>-result.md as well, run hc send $HC_TERMINAL_ID 'done: <that path>' and stop.
+   Follow the herdr-spec-kit:idea-refine skill on the idea in <absolute brief path>. Coordinator: $HC_TERMINAL_ID. You never talk to the person directly. For each question, write it to specs/.drafts/<short-name>-ask.md with your Write tool, run hc send $HC_TERMINAL_ID 'ask: <that path>' and end your turn: the reply comes back as the coordinator's next message. After the skill's last step, write the one-pager to specs/.drafts/<short-name>-result.md as well, run hc send $HC_TERMINAL_ID 'done: <that path>' and stop. Skip examples.md. Leave no background command or timer running.
    ```
 
    Then write the dispatch file as in that step.
