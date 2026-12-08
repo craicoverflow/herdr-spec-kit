@@ -1389,33 +1389,47 @@ def cmd_verify(tf, tid, timeout):
     return 0
 
 
-# Dollars per 1M tokens (input, output), dated 2026-12-06. Matches skills/run/cost-guidance.md.
-# Longest prefix wins. Haiku 5.5 is dearer for a request whose prompt exceeds 100k tokens.
-PRICES_DATE = "2026-12-06"
+# Dollars per 1M tokens (input, output), the long-prompt rate where there is one, and the cache-read
+# multiplier of the input price. Checked against platform.claude.com/docs/en/about-claude/pricing on
+# 2026-12-08; matches skills/run/cost-guidance.md. Longest prefix wins. Writes cost 1.25x input (5 min)
+# and 2x (1 hour) on every model. Reads cost 0.05x on Opus 5.5 and Sonnet 5.5, 0.025x on Fable and
+# Mythos 5.1 and 5.2, and 0.1x on every other model. Haiku 5.5 is dearer for a request whose prompt
+# exceeds 100k tokens, reads and writes included.
+PRICES_DATE = "2026-12-08"
 PRICES = (
-    ("claude-haiku-5-5", (0.10, 0.50), (0.50, 2.50)),
-    ("claude-sonnet-5-5", (2.0, 10.0), None),
-    ("claude-sonnet-5", (2.0, 10.0), None),
-    ("claude-sonnet-4-6", (3.0, 15.0), None),
-    ("claude-opus-5-5", (4.0, 20.0), None),
-    ("claude-opus-5", (5.0, 25.0), None),
-    ("claude-opus-4-8", (5.0, 25.0), None),
-    ("claude-opus-4-7", (5.0, 25.0), None),
-    ("claude-opus-4-6", (5.0, 25.0), None),
-    ("claude-fable-5-2", (8.0, 40.0), None),
+    ("claude-haiku-5-5", (0.10, 0.50), (0.50, 2.50), 0.1),
+    ("claude-haiku-4-5", (1.0, 5.0), None, 0.1),
+    ("claude-sonnet-5-5", (2.0, 10.0), None, 0.05),
+    ("claude-sonnet-5", (2.0, 10.0), None, 0.1),
+    ("claude-sonnet-4-6", (3.0, 15.0), None, 0.1),
+    ("claude-sonnet-4-5", (3.0, 15.0), None, 0.1),
+    ("claude-opus-5-5", (4.0, 20.0), None, 0.05),
+    ("claude-opus-5", (5.0, 25.0), None, 0.1),
+    ("claude-opus-4-8", (5.0, 25.0), None, 0.1),
+    ("claude-opus-4-7", (5.0, 25.0), None, 0.1),
+    ("claude-opus-4-6", (5.0, 25.0), None, 0.1),
+    ("claude-opus-4-5", (5.0, 25.0), None, 0.1),
+    ("claude-fable-5-2", (8.0, 40.0), None, 0.025),
+    ("claude-mythos-5-2", (8.0, 40.0), None, 0.025),
+    ("claude-fable-5-1", (10.0, 50.0), None, 0.025),
+    ("claude-mythos-5-1", (10.0, 50.0), None, 0.025),
+    ("claude-fable-5", (10.0, 50.0), None, 0.1),
+    ("claude-mythos-5", (10.0, 50.0), None, 0.1),
 )
 LONG_PROMPT = 100000
 
 
 def price_of(model, prompt_tokens):
+    """(input, output, cache-read multiplier) for a request, or None for an unknown model."""
     best = None
-    for prefix, base, long_rate in PRICES:
-        if (model or "").startswith(prefix) and (best is None or len(prefix) > len(best[0])):
-            best = (prefix, base, long_rate)
+    for row in PRICES:
+        if (model or "").startswith(row[0]) and (best is None or len(row[0]) > len(best[0])):
+            best = row
     if best is None:
         return None
-    _, base, long_rate = best
-    return long_rate if long_rate and prompt_tokens > LONG_PROMPT else base
+    _, base, long_rate, read = best
+    pin, pout = long_rate if long_rate and prompt_tokens > LONG_PROMPT else base
+    return pin, pout, read
 
 
 def parse_iso(value):
@@ -1539,8 +1553,8 @@ def call_dollars(r):
     rate = price_of(r["model"], r["input"] + r["read"] + r["w5"] + r["w1"])
     if rate is None:
         return None
-    pin, pout = rate
-    return (r["input"] * pin + r["w5"] * pin * 1.25 + r["w1"] * pin * 2 + r["read"] * pin * 0.05
+    pin, pout, read = rate
+    return (r["input"] * pin + r["w5"] * pin * 1.25 + r["w1"] * pin * 2 + r["read"] * pin * read
             + r["output"] * pout) / 1e6
 
 

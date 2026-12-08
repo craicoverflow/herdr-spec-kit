@@ -3,21 +3,25 @@
 Shared by `plan`, `run`, `build`, `review` and `config`. It lives in `skills/run/` beside `hc-wait.md`
 so a plugin install carries it. Link to it by relative path (`../run/cost-guidance.md`).
 
-**Pricing below was checked on 2026-12-06 and may be stale. Re-verify live rates before relying on an
-exact number.** The rules that follow do not depend on the exact figures.
+**Pricing below was checked on 2026-12-08 against platform.claude.com/docs/en/about-claude/pricing and may
+be stale. Re-verify live rates before relying on an exact number.** The rules that follow do not depend on
+the exact figures.
 
 ## Rates (USD per 1M tokens, input / output)
 
 | Model | Input / output | Cache write 5-minute | Cache write 1-hour | Cache read | Notes |
 |---|---|---|---|---|---|
-| Haiku 5.5 | $0.10 / $0.50 | $0.125 | $0.20 | $0.005 | a request over 100k prompt tokens is priced whole at $0.50 / $2.50 |
-| Sonnet 5.5, Sonnet 5 | $2 / $10 | $2.50 | $4 | $0.10 | |
+| Haiku 5.5 | $0.10 / $0.50 | $0.125 | $0.20 | $0.01 | a request over 100k prompt tokens is priced whole at $0.50 / $2.50, reads $0.05 |
+| Sonnet 5.5 | $2 / $10 | $2.50 | $4 | $0.10 | |
+| Sonnet 5 | $2 / $10 | $2.50 | $4 | $0.20 | |
 | Sonnet 4.6 | $3 / $15 | $3.75 | $6 | $0.30 | |
 | Opus 5.5 | $4 / $20 | $5 | $8 | $0.20 | |
-| Opus 5, 4.8, 4.7, 4.6 | $5 / $25 | $6.25 | $10 | $0.25 | |
-| Fable 5.2 | $8 / $40 | $10 | $16 | $0.40 | |
+| Opus 5, 4.8, 4.7, 4.6 | $5 / $25 | $6.25 | $10 | $0.50 | |
+| Fable 5.2 | $8 / $40 | $10 | $16 | $0.20 | |
 
-Cache writes cost 1.25x input for 5 minutes and 2x input for 1 hour. Cache reads cost 0.05x input.
+Cache writes cost 1.25x input for 5 minutes and 2x input for 1 hour, on every model. Cache reads cost
+0.05x input on Opus 5.5 and Sonnet 5.5, 0.025x on Fable and Mythos 5.1 and 5.2, and 0.1x on every other
+model, Haiku 5.5 included. `tasks.py` (`PRICES`) prices transcripts with these figures.
 
 ## Rules
 

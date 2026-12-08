@@ -1272,13 +1272,23 @@ class Cost(unittest.TestCase):
         self.assertIn("claude-mystery-9", out["note"])
         self.assertEqual(out["requests"], 1)
 
+    def test_cache_read_rate_per_model(self):
+        sys.path.insert(0, os.path.dirname(SCRIPT))
+        import tasks
+        self.assertEqual(tasks.price_of("claude-haiku-5-5", 10), (0.10, 0.50, 0.1))
+        self.assertEqual(tasks.price_of("claude-sonnet-5-5", 10)[2], 0.05)
+        self.assertEqual(tasks.price_of("claude-sonnet-5", 10)[2], 0.1)
+        self.assertEqual(tasks.price_of("claude-opus-5-5-20261201", 10)[2], 0.05)
+        self.assertEqual(tasks.price_of("claude-fable-5-2", 10)[2], 0.025)
+        self.assertEqual(tasks.price_of("claude-fable-5", 10)[2], 0.1)
+
     def test_haiku_over_100k_uses_higher_rate(self):
         self.transcript([
             self.entry("small", "2026-12-06T10:05:00Z", 1000, model="claude-haiku-5-5", inp=0, read=1000, w5=0, w1=0),
             self.entry("big", "2026-12-06T10:06:00Z", 1000, model="claude-haiku-5-5", inp=0, read=150000, w5=0, w1=0)])
         _, out, _ = self.cost()
-        small = (1000 * 0.10 * 0.05 + 1000 * 0.50) / 1e6
-        big = (150000 * 0.50 * 0.05 + 1000 * 2.50) / 1e6
+        small = (1000 * 0.10 * 0.1 + 1000 * 0.50) / 1e6  # Haiku 5.5 reads: $0.01, $0.05 over 100k
+        big = (150000 * 0.50 * 0.1 + 1000 * 2.50) / 1e6
         self.assertAlmostEqual(out["dollars"], small + big, places=6)
 
     def test_follows_clear_to_the_derived_transcript(self):
