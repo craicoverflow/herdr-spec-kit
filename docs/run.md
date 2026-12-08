@@ -1,0 +1,83 @@
+# How run works
+
+The `run` coordinator only reads `event` fields and relays. The mechanics below live in
+`skills/run/scripts/hsk.py` (on `hcio.py` for `hc` and `herdr-app`, and `tasks.py` for the tasks
+file). This page is for people and for anyone changing the kit; no agent reads it at run time.
+
+## Workers and groups
+
+Tasks with the same `worker` run on one agent, in order, on one branch with one PR. A task without
+`worker` is a group of one. The group's model is the highest tier in it (`worker_tier`); each task
+runs at its own effort.
+
+Every worker is an `hc` child of the coordinator (`--parent`, `--keep`, `--outlive-parent`), so it
+shows in the coordinator's trail and survives a restarted coordinator. It has no tab.
+
+## hsk dispatch
+
+1. `tasks branch` with the base from the brief's Branch line. Git refusing (usually uncommitted
+   changes) blocks the task. Nothing is stashed or reset.
+2. **Hand-over** when the group's agent is alive and owned by this coordinator: `/clear` (unless the
+   task has `carry`), `/effort <level>` when the effort differs, then the "Next task" message. Slash
+   commands go without `HC_TERMINAL_ID`, so `hc send` does not wrap them (probe V1). The session id
+   is the group's. An agent owned by another coordinator terminal is ended and a new one started.
+3. **Fresh start** otherwise: a new session id, the start time taken before the start (so the cost
+   window holds every request), `hsk argv --role worker` (lean start, `--session-id`, one
+   `--settings` with the status line and `advisorModel` when the task or a tier-up from Haiku has an
+   advisor), `hc run`, then a start check. A "trust this folder" dialog ends the agent, undoes the
+   attempt (`attempts=-`) and restores the branch. A start that does not take is retried once; a
+   second failure blocks.
+4. One `tasks set`: `status=running attempts=+<tier>:<effort> owner term started session triage=`.
+
+The first message names the build skill, the brief, the branch, the task id, the spec, plan and
+tasks paths, the coordinator and, if the repo has `ask` rules, "Avoid commands matching: ...".
+
+## hsk wait
+
+The worker reports by file: `hsk finish <tasks> T<n> --status done|blocked` writes the handoff (at
+most 15 lines, a Status line, a clean tree for `done`). `hsk wait` returns when the handoff is newer
+than the attempt and the agent's turn has ended, so the coordinator wakes once per event (probe 3:
+`hc wait` returns at the turn end with the file written). Startup idle, `working` and early returns
+are looped over inside `hsk`, not in the coordinator's context.
+
+- A turn end with no report: one nudge, then `failed` (`silent`).
+- A dialog: `dialog` with the screen's last lines. A question dialog blocks the task.
+- The cap (`agent_timeout_minutes`, or `[gates.pr] timeout_minutes` for a gate rule): `failed`.
+- The live budget check: `over_budget` at 3x the brief's budget, again at 6x, and so on.
+
+## hsk settle and the ladder
+
+`settle` records the PR URL from the handoff and runs the gate. A pass runs `tasks cost --result
+pass`, `status=done` (with the commit), and ends the agent and restores the branch if the task is the
+last of its group. A `pr` gate sends the rule (`tasks gate-rule`) to the same agent; it answers with
+`hsk finish --gate pass|fail`. No rule, or no PR: `waiting`. A `manual` gate: `waiting`.
+
+A task gets at most 3 worker attempts.
+
+| Step | Trigger | Action |
+|---|---|---|
+| 1 | dispatch | the task's `tier:effort` and advisor |
+| 2 | first gate failure | same agent: effort up one level, the gate-log tail and the debugging protocol |
+| 3 | second gate failure, or a timeout, exit or silent end at any step | triage |
+| 4a | `brief` or `environment` | blocked with the triage reason |
+| 4b | `flaky` | the gate once more; a pass is a pass, a fail goes to 4c |
+| 4c | `capability` | end the agent, `tasks reset`, a new agent one tier up at the same effort (from haiku: sonnet with an Opus advisor; from opus: blocked) |
+| 5 | any further failure | blocked |
+
+Triage is a read-only `hc` child (`--no-notify`, `--disable-slash-commands`) that reads the brief,
+handoff and gate-log tail and writes `T<n>-triage.md` with `hsk submit`. Its first line is the class.
+No valid class in 10 minutes blocks the task. Each attempt gets one `tasks cost` line, before the
+next attempt starts; the triage class is on it.
+
+`tasks reset` puts the branch back at the last passed commit and keeps the failed attempt on a
+backup branch. If it refuses, the task blocks and the coordinator says what git said.
+
+## Gate-log tails
+
+`tasks gate` writes the full log to `T<n>-gate.log` and a tail to `T<n>-gate.tail.log`: the
+error-looking lines and the last 80 lines. Retries and triage get the tail first.
+
+## Ending an agent
+
+`hcio.end`: close its tab or pane if it has one, `hc kill`, `hc wait --timeout 10`, `hc rm` (retried
+once on "still running"). Only agents the kit started are ended.

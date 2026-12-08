@@ -1,7 +1,7 @@
 """How each agent CLI is started: one table instead of rules in prose.
 
 Facts for `claude` come from probes (docs/spike-results.md). Facts for the Cursor CLI (`agent`) come
-only from what review/SKILL.md already says (effort is the model-ID suffix, never --effort); nothing
+only from what review/code.md (once review/SKILL.md) says (effort is the model-ID suffix, never --effort); nothing
 else about it is verified, so every other cell for it is None (unknown) and nothing is added to its
 argv. Codex: the README's `--no-daemon` rule; everything else unknown. Standard library only.
 """
