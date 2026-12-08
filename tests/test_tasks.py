@@ -1024,6 +1024,90 @@ class GitAndGateTests(unittest.TestCase):
         self.assertEqual(out["repos"][0]["ask_rules"], ["Bash(rm -rf*)"])
 
 
+class GateRule(unittest.TestCase):
+    """The `pr` gate rule lookup: session beats folder beats machine default; none when nothing exists."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="gate-home-")
+        self.addCleanup(shutil.rmtree, self.home)
+        self.cfg = os.path.join(self.home, ".config")
+        self.gates = os.path.join(self.cfg, "herdr-spec-kit", "gates")
+        self.env = dict(os.environ, HOME=self.home, XDG_CONFIG_HOME=self.cfg)
+        self.repo = os.path.join(self.home, "code", "example.com", "org", "app")
+        os.makedirs(self.repo)
+
+    def tasks(self, header_extra="", repo=None):
+        raw = header().replace("status: approved\n", "status: approved\n" + header_extra)
+        raw += line(1, "repo %s · tier sonnet · gate pr · status pending" % (repo or self.repo))
+        return Fixture(self, "", raw=raw, briefs=[1])
+
+    def rule(self, *parts):
+        p = os.path.join(self.gates, *parts)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write("example rule {pr}\n")
+        return p
+
+    def resolve(self, fx, *extra):
+        code, out, err = run("gate-rule", fx.path, "T1", *extra, env=self.env)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def test_none_when_no_file_exists(self):
+        self.assertEqual(self.resolve(self.tasks()), {"source": "none", "path": None})
+
+    def test_machine_default(self):
+        p = self.rule("pr.md")
+        self.assertEqual(self.resolve(self.tasks()), {"source": "machine", "path": p})
+
+    def test_folder_beats_machine(self):
+        self.rule("pr.md")
+        p = self.rule("folders", "code", "example.com", "org", "app", "pr.md")
+        self.assertEqual(self.resolve(self.tasks()), {"source": "folder", "path": p})
+
+    def test_folder_rule_on_a_parent_folder_applies(self):
+        p = self.rule("folders", "code", "example.com", "org", "pr.md")
+        self.assertEqual(self.resolve(self.tasks()), {"source": "folder", "path": p})
+
+    def test_nearest_folder_wins(self):
+        self.rule("folders", "code", "example.com", "org", "pr.md")
+        p = self.rule("folders", "code", "example.com", "org", "app", "pr.md")
+        self.assertEqual(self.resolve(self.tasks())["path"], p)
+
+    def test_other_repo_does_not_match_folder_rule(self):
+        self.rule("folders", "code", "example.com", "org", "app", "pr.md")
+        other = os.path.join(self.home, "code", "example.com", "org", "other")
+        os.makedirs(other)
+        self.assertEqual(self.resolve(self.tasks(repo=other))["source"], "none")
+
+    def test_header_override_beats_folder_and_machine(self):
+        self.rule("pr.md")
+        self.rule("folders", "code", "example.com", "org", "app", "pr.md")
+        mine = os.path.join(self.home, "mine.md")
+        open(mine, "w").write("x")
+        out = self.resolve(self.tasks("gate_override: %s\n" % mine))
+        self.assertEqual(out, {"source": "session", "path": mine})
+
+    def test_header_override_relative_to_tasks_file(self):
+        fx = self.tasks("gate_override: gate.md\n")
+        mine = os.path.join(fx.plans, "gate.md")
+        open(mine, "w").write("x")
+        self.assertEqual(self.resolve(fx), {"source": "session", "path": mine})
+
+    def test_flag_beats_header(self):
+        a, b = (os.path.join(self.home, n) for n in ("a.md", "b.md"))
+        for p in (a, b):
+            open(p, "w").write("x")
+        out = self.resolve(self.tasks("gate_override: %s\n" % a), "--gate-file", b)
+        self.assertEqual(out, {"source": "session", "path": b})
+
+    def test_missing_session_file_does_not_fall_back(self):
+        self.rule("pr.md")
+        out = self.resolve(self.tasks("gate_override: nope.md\n"))
+        self.assertEqual((out["source"], out["path"]), ("session", None))
+        self.assertTrue(out["missing"].endswith("nope.md"))
+
+
 class Verify(unittest.TestCase):
     def test_next_waits_on_verify_pending(self):
         body = (
