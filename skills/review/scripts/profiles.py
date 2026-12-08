@@ -26,7 +26,18 @@ class Error(Exception):
     pass
 
 
-def load_config(path):
+def load_config(path, explicit=False):
+    """The parsed config, or {} when there is none. Without an explicit --config, the coordinator's
+    config in HSK_CONFIG_JSON (every agent the kit starts has it) comes first: no TOML reader needed."""
+    raw = None if explicit else os.environ.get("HSK_CONFIG_JSON")
+    if raw:
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            raise Error("HSK_CONFIG_JSON is not JSON")
+        if not isinstance(data, dict):
+            raise Error("HSK_CONFIG_JSON is not a JSON object")
+        return data
     if not os.path.exists(path):
         return {}
     try:
@@ -173,7 +184,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         cwd = os.path.abspath(args.cwd or os.getcwd())
-        config = load_config(os.path.expanduser(args.config or DEFAULT_CONFIG))
+        config = load_config(os.path.expanduser(args.config or DEFAULT_CONFIG), bool(args.config))
         profiles = discover(profile_dirs(config, cwd))
         if args.cmd == "list":
             out = [public(p, ("file", "path", "tags", "description")) for p in profiles]

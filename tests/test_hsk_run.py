@@ -694,10 +694,11 @@ class NoToml(unittest.TestCase):
         self.e = Env(self)
         self.e.config('[review]\nargv = ["claude", "--model", "sonnet"]\n')
 
-    def hsk(self, *args, env=None, stdin=None):
+    def hsk(self, *args, env=None, stdin=None, script=None):
+        script = script or os.path.join(SCRIPTS, "hsk.py")
         code = ("import sys, runpy; sys.modules['tomllib'] = None; sys.modules['tomli'] = None; "
-                "sys.argv = ['hsk.py'] + sys.argv[1:]; runpy.run_path(%r, run_name='__main__')"
-                % os.path.join(SCRIPTS, "hsk.py"))
+                "sys.path.insert(0, %r); sys.argv = [%r] + sys.argv[1:]; runpy.run_path(%r, run_name='__main__')"
+                % (os.path.dirname(script), script, script))
         e = dict(self.e.env, **(env or {}))
         p = subprocess.run([sys.executable, "-c", code] + list(args), capture_output=True, text=True, env=e,
                            input=stdin)
@@ -719,6 +720,20 @@ class NoToml(unittest.TestCase):
                                   env={"HSK_ROLE": "spec", "HSK_CONFIG_JSON": js})
         self.assertEqual(code, 0, err)
         self.assertIn("sonnet", json.loads(out)["argv"])
+
+    def test_review_scripts_read_the_config_from_json(self):
+        # G: profiles.py and reviewers.py run inside the spec agent and the planner.
+        review_scripts = os.path.join(os.path.dirname(os.path.dirname(SCRIPTS)), "review", "scripts")
+        profiles = os.path.join(self.e.root, "profiles")
+        write(os.path.join(profiles, "k8s.md"), "---\ntype: profile\ntags: [k8s]\n---\n## Spec\nx\n")
+        js = json.dumps({"review": {"argv": ["agent", "-p"]}, "profiles": {"dirs": [profiles]}})
+        env = {"HSK_CONFIG_JSON": js}
+        code, out, err = self.hsk("list", env=env, script=os.path.join(review_scripts, "profiles.py"))
+        self.assertEqual(code, 0, err)
+        self.assertEqual([p["file"] for p in json.loads(out)], ["k8s.md"])
+        code, out, err = self.hsk("info", "--round", "1", env=env, script=os.path.join(review_scripts, "reviewers.py"))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["program"], "agent")
 
     def test_coordinator_commands_say_what_is_missing(self):
         code, out, err = self.hsk("cost", "k")
