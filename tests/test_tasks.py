@@ -91,6 +91,15 @@ def run(*args, env=None):
     return p.returncode, out, p.stderr
 
 
+def setget(*args, env=None):
+    """`set`, then the whole task from `get` (set prints only what changed)."""
+    code, out, err = run("set", *args, env=env)
+    if code != 0:
+        return code, out, err
+    code, task, err2 = run("get", args[0], args[1], env=env)
+    return code, task, err + err2
+
+
 class RealFixture(unittest.TestCase):
     def setUp(self):
         self.fx = Fixture(
@@ -128,7 +137,7 @@ class RealFixture(unittest.TestCase):
 
     def test_set_on_one_task_preserves_every_other_byte(self):
         before = self.fx.text().split("\n")
-        code, task, err = run("set", self.fx.path, "T3", "status=running")
+        code, task, err = setget(self.fx.path, "T3", "status=running")
         self.assertEqual(code, 0, err)
         self.assertFalse(task["checked"])
         after = self.fx.text().split("\n")
@@ -265,15 +274,15 @@ class Set(unittest.TestCase):
         self.fx = Fixture(self, body)
 
     def test_done_ticks_and_other_unticks(self):
-        _, task, _ = run("set", self.fx.path, "T1", "status=done")
+        _, task, _ = setget(self.fx.path, "T1", "status=done")
         self.assertTrue(task["checked"])
         self.assertIn("- [x] [[x-briefs/T1]] · T1 ·", self.fx.text())
-        _, task, _ = run("set", self.fx.path, "T1", "status=blocked")
+        _, task, _ = setget(self.fx.path, "T1", "status=blocked")
         self.assertFalse(task["checked"])
         self.assertIn("- [ ] [[x-briefs/T1]] · T1 ·", self.fx.text())
 
     def test_dispatch_record_order_and_started_now(self):
-        code, task, err = run("set", self.fx.path, "T1", "started=now", "term=t6w", "tab=tb9",
+        code, task, err = setget(self.fx.path, "T1", "started=now", "term=t6w", "tab=tb9",
                               "attempts=+haiku", "status=running")
         self.assertEqual(code, 0, err)
         self.assertRegex(task["started"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
@@ -287,21 +296,21 @@ class Set(unittest.TestCase):
         )
 
     def test_attempts_append_and_replace(self):
-        _, task, _ = run("set", self.fx.path, "T2", "attempts=+sonnet")
+        _, task, _ = setget(self.fx.path, "T2", "attempts=+sonnet")
         self.assertEqual(task["attempts"], ["sonnet", "sonnet"])
         self.assertIn("attempts sonnet>sonnet", self.fx.text())
-        _, task, _ = run("set", self.fx.path, "T2", "attempts=opus")
+        _, task, _ = setget(self.fx.path, "T2", "attempts=opus")
         self.assertEqual(task["attempts"], ["opus"])
 
     def test_empty_value_removes_segment(self):
-        _, task, _ = run("set", self.fx.path, "T2", "tab=")
+        _, task, _ = setget(self.fx.path, "T2", "tab=")
         self.assertIsNone(task["tab"])
         self.assertNotIn("tab tb1", self.fx.text())
         self.assertIn("[[x-plan#Task 2]] · T2 · repo . · tier sonnet · gate pr · status running"
                       " · attempts sonnet\n", self.fx.text())
 
     def test_owner_is_recorded_after_attempts_and_before_term(self):
-        code, task, err = run("set", self.fx.path, "T1", "owner=t5", "term=t6w",
+        code, task, err = setget(self.fx.path, "T1", "owner=t5", "term=t6w",
                               "status=running", "attempts=+haiku")
         self.assertEqual(code, 0, err)
         self.assertEqual(task["owner"], "t5")
@@ -310,27 +319,27 @@ class Set(unittest.TestCase):
     def test_refuses_plan_owned_keys(self):
         before = self.fx.text()
         for kv in ("tier=opus", "gate=manual", "repo=../b", "needs=T2", "tier="):
-            code, _, _ = run("set", self.fx.path, "T1", "status=done", kv)
+            code, _, _ = setget(self.fx.path, "T1", "status=done", kv)
             self.assertEqual(code, 1, kv)
         self.assertEqual(self.fx.text(), before)
 
     def test_refuses_bad_values(self):
         before = self.fx.text()
         for kv in ("status=finished", "attempts=+gpt", "attempts=haiku>big", "started=yesterday"):
-            code, _, _ = run("set", self.fx.path, "T1", kv)
+            code, _, _ = setget(self.fx.path, "T1", kv)
             self.assertEqual(code, 1, kv)
         self.assertEqual(self.fx.text(), before)
 
     def test_unknown_task(self):
-        code, _, err = run("set", self.fx.path, "T7", "status=done")
+        code, _, err = setget(self.fx.path, "T7", "status=done")
         self.assertEqual(code, 1)
         self.assertIn("T7", err)
         code, _, _ = run("get", self.fx.path, "T7")
         self.assertEqual(code, 1)
 
     def test_unknown_segment_and_links_preserved(self):
-        run("set", self.fx.path, "T1", "status=running")
-        run("set", self.fx.path, "T2", "status=done", "pr=https://f/2")
+        setget(self.fx.path, "T1", "status=running")
+        setget(self.fx.path, "T2", "status=done", "pr=https://f/2")
         text = self.fx.text()
         self.assertIn("· status running · color blue\n", text)
         self.assertIn("- [x] [[x-plan#Task 2]] · T2 ·", text)
@@ -340,7 +349,7 @@ class Set(unittest.TestCase):
         raw = header().replace("\n", "\r\n") + line(
             1, "repo . · tier haiku · gate pr · status pending").replace("\n", "\r\n")
         fx = Fixture(self, None, raw=raw)
-        run("set", fx.path, "T1", "status=done")
+        setget(fx.path, "T1", "status=done")
         self.assertEqual(fx.text(), raw.replace("- [ ]", "- [x]").replace("pending", "done"))
 
 
@@ -437,10 +446,10 @@ class Lint(unittest.TestCase):
         self.assertEqual(code, 0, out)
         _, task, _ = run("get", fx.path, "T1")
         self.assertEqual(task["attempts"], ["opus:low", "opus:medium"])
-        code, _, err = run("set", fx.path, "T1", "attempts=+opus:high")
+        code, _, err = setget(fx.path, "T1", "attempts=+opus:high")
         self.assertEqual(code, 0, err)
         self.assertIn("attempts opus:low>opus:medium>opus:high", fx.text())
-        code, _, _ = run("set", fx.path, "T1", "attempts=+opus:turbo")
+        code, _, _ = setget(fx.path, "T1", "attempts=+opus:turbo")
         self.assertEqual(code, 1)
 
     def test_brief_naming_spec_fails(self):
@@ -516,7 +525,7 @@ class Recovery(unittest.TestCase):
         self.fx = Fixture(self, body)
 
     def test_attempts_minus_drops_last(self):
-        code, task, err = run("set", self.fx.path, "T1", "status=blocked", "attempts=-",
+        code, task, err = setget(self.fx.path, "T1", "status=blocked", "attempts=-",
                               "tab=", "term=", "started=")
         self.assertEqual(code, 0, err)
         self.assertEqual(task["attempts"], ["haiku"])
@@ -525,19 +534,19 @@ class Recovery(unittest.TestCase):
             "T1 · repo . · tier sonnet · gate pr · status blocked · attempts haiku\n"))
 
     def test_attempts_minus_on_last_entry_removes_segment(self):
-        run("set", self.fx.path, "T1", "attempts=haiku")
-        _, task, _ = run("set", self.fx.path, "T1", "attempts=-")
+        setget(self.fx.path, "T1", "attempts=haiku")
+        _, task, _ = setget(self.fx.path, "T1", "attempts=-")
         self.assertEqual(task["attempts"], [])
         self.assertNotIn("attempts", self.fx.text())
 
     def test_pending_clears_owner(self):
-        run("set", self.fx.path, "T1", "owner=t5")
-        _, task, _ = run("set", self.fx.path, "T1", "status=pending")
+        setget(self.fx.path, "T1", "owner=t5")
+        _, task, _ = setget(self.fx.path, "T1", "status=pending")
         self.assertIsNone(task["owner"])
         self.assertNotIn("owner", self.fx.text())
 
     def test_pending_clears_tab_term_started(self):
-        _, task, _ = run("set", self.fx.path, "T1", "status=pending")
+        _, task, _ = setget(self.fx.path, "T1", "status=pending")
         self.assertEqual((task["tab"], task["term"], task["started"]), (None, None, None))
         self.assertEqual(task["attempts"], ["haiku", "sonnet"])
         self.assertTrue(self.fx.text().endswith(
@@ -547,7 +556,7 @@ class Recovery(unittest.TestCase):
         fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · status pending"))
         folder = os.path.join(fx.plans, "x-handoffs")
         self.assertFalse(os.path.isdir(folder))
-        run("set", fx.path, "T1", "status=running")
+        setget(fx.path, "T1", "status=running")
         self.assertTrue(os.path.isdir(folder))
 
 
@@ -997,7 +1006,7 @@ class GitAndGateTests(unittest.TestCase):
     def test_done_records_the_commit(self):
         self.run_cli("branch", self.f.path, "T1")
         out = self.run_cli("set", self.f.path, "T1", "status=done")[1]
-        self.assertEqual(out["head"], self.git("rev-parse", "HEAD"))
+        self.assertEqual(out["changed"]["head"], self.git("rev-parse", "HEAD"))
 
     def test_gate_timeout_and_missing_repo(self):
         f = Fixture(self, line(1, "repo . · tier haiku · gate cmd:sleep 30 · status pending"))
@@ -1120,7 +1129,7 @@ class Verify(unittest.TestCase):
         self.assertEqual(out["state"], "wait")
         self.assertEqual(out["verify_pending"], [{"id": "T1", "pr": "https://x/2"}, {"id": "T3", "pr": None}])
         for tid in ("T1", "T3"):
-            run("set", fx.path, tid, "verified=now")
+            setget(fx.path, tid, "verified=now")
         _, out, _ = run("next", fx.path)
         self.assertEqual((out["state"], out["verify_pending"]), ("complete", []))
 
@@ -1128,7 +1137,7 @@ class Verify(unittest.TestCase):
         fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · verify cmd:true · status pending"))
         _, out, _ = run("next", fx.path)
         self.assertEqual(out["verify_pending"], [])
-        run("set", fx.path, "T1", "verified=now")
+        setget(fx.path, "T1", "verified=now")
         _, t, _ = run("get", fx.path, "T1")
         self.assertEqual(t["verify"], "cmd:true")
         self.assertRegex(t["verified"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
@@ -1183,7 +1192,8 @@ class Cost(unittest.TestCase):
         self.cfg = os.path.join(self.fx.root, "claude")
         self.state = os.path.join(self.fx.root, "state")
         os.makedirs(os.path.join(self.cfg, "projects", "-some-slug"))
-        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=self.cfg, XDG_STATE_HOME=self.state)
+        self.conf = os.path.join(self.fx.root, "config.toml")
+        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=self.cfg, XDG_STATE_HOME=self.state, HSK_CONFIG=self.conf)
         self.ledger = os.path.join(self.state, "herdr-spec-kit", "ledger.jsonl")
 
     def entry(self, rid, ts, out, model="claude-sonnet-5-5", inp=10, read=1000, w5=100, w1=200):
@@ -1202,7 +1212,8 @@ class Cost(unittest.TestCase):
     def cost(self):
         p = subprocess.run([sys.executable, SCRIPT, "cost", self.fx.path, "T1", "--result", "pass"],
                            capture_output=True, text=True, env=self.env)
-        return p.returncode, (json.loads(p.stdout) if p.stdout.strip() else None), p.stdout
+        lines = self.ledger_lines() if os.path.exists(self.ledger) else []
+        return p.returncode, (json.loads(lines[-1]) if lines else None), p.stdout
 
     def ledger_lines(self):
         with open(self.ledger) as f:
@@ -1235,7 +1246,9 @@ class Cost(unittest.TestCase):
         ledger = self.ledger_lines()
         self.assertEqual(len(ledger), 1)
         self.assertEqual(json.loads(ledger[0]), out)
-        self.assertEqual(stdout.strip(), ledger[0])
+        self.assertEqual(json.loads(stdout), {"task": "T1", "attempt": 1, "result": "pass", "requests": 59,
+                                              "dollars": out["dollars"]})
+        self.assertEqual((out["role"], out["run"], out["session"]), ("worker", "demo", self.SESSION))
 
     def test_entries_before_started_left_out(self):
         self.transcript([self.entry("old", "2026-12-06T09:59:59Z", 5), self.entry("new", "2026-12-06T10:00:00Z", 7)])
@@ -1301,27 +1314,53 @@ class Cost(unittest.TestCase):
         self.assertIn("claude-x-1", out["note"])
 
     def test_session_can_be_set(self):
-        code, task, _ = run("set", self.fx.path, "T1", "session=aaaa")
+        code, task, _ = setget(self.fx.path, "T1", "session=aaaa")
         self.assertEqual((code, task["session"]), (0, "aaaa"))
         self.assertIn("session aaaa", self.fx.text())
 
     def test_triage_accepts_four_classes_only_and_clears(self):
         for c in ("brief", "environment", "flaky", "capability"):
-            code, task, _ = run("set", self.fx.path, "T1", "triage=" + c)
+            code, task, _ = setget(self.fx.path, "T1", "triage=" + c)
             self.assertEqual((code, task["triage"]), (0, c))
             self.assertIn("triage " + c, self.fx.text())
-        code, _, err = run("set", self.fx.path, "T1", "triage=bogus")
+        code, _, err = setget(self.fx.path, "T1", "triage=bogus")
         self.assertEqual(code, 1)
         for c in ("brief", "environment", "flaky", "capability"):
             self.assertIn(c, err)
-        code, task, _ = run("set", self.fx.path, "T1", "triage=")
+        code, task, _ = setget(self.fx.path, "T1", "triage=")
         self.assertEqual(code, 0)
         self.assertNotIn("triage", self.fx.text())
+
+    def test_subagent_transcripts_are_counted(self):
+        self.transcript([self.entry("a", "2026-12-06T10:05:00Z", 5)])
+        sub = os.path.join(self.cfg, "projects", "-some-slug", self.SESSION, "subagents")
+        os.makedirs(sub)
+        with open(os.path.join(sub, "agent-x.jsonl"), "w") as f:
+            f.write(self.entry("s1", "2026-12-06T10:06:00Z", 11) + "\n" + self.entry("a", "2026-12-06T10:05:00Z", 1) + "\n")
+        _, out, _ = self.cost()
+        self.assertEqual((out["requests"], out["output"]), (2, 16))
+
+    def test_billing_comes_from_config(self):
+        _, out, _ = self.cost()
+        self.assertEqual(out["billing"], "api")
+        with open(self.conf, "w") as f:
+            f.write('[ledger]\nbilling = "subscription"\n')
+        _, out, _ = self.cost()
+        self.assertEqual(out["billing"], "subscription")
+
+    def test_tier_up_from_haiku_records_the_opus_advisor(self):
+        run("set", self.fx.path, "T1", "attempts=haiku:medium>haiku:high>sonnet:high")
+        _, out, _ = self.cost()
+        self.assertEqual(out["advisor"], "opus")
+        self.assertEqual(run("get", self.fx.path, "T1")[1]["attempt_advisor"], "opus")
+        run("set", self.fx.path, "T1", "attempts=sonnet:medium>sonnet:high")
+        _, out, _ = self.cost()
+        self.assertIsNone(out["advisor"])
 
     def test_cost_carries_triage_class(self):
         _, out, _ = self.cost()
         self.assertIsNone(out["triage"])
-        run("set", self.fx.path, "T1", "triage=flaky")
+        setget(self.fx.path, "T1", "triage=flaky")
         _, out, _ = self.cost()
         self.assertEqual(out["triage"], "flaky")
 
@@ -1428,7 +1467,9 @@ class Sizing(unittest.TestCase):
         env = dict(os.environ, CLAUDE_CONFIG_DIR=os.path.join(fx.root, "claude"), XDG_STATE_HOME=state)
         p = subprocess.run([sys.executable, SCRIPT, "cost", fx.path, "T1", "--result", "pass"],
                            capture_output=True, text=True, env=env)
-        out = json.loads(p.stdout)
+        self.assertEqual(json.loads(p.stdout)["budget"], 0.07)
+        with open(os.path.join(env["XDG_STATE_HOME"], "herdr-spec-kit", "ledger.jsonl")) as f:
+            out = json.loads(f.read().splitlines()[-1])
         self.assertEqual((out["kind"], out["advisor"], out["budget"]), ("refactor", "opus", 0.07))
 
 

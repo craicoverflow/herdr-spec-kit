@@ -295,6 +295,7 @@ class TasksFile:
             "tier": t.get("tier"),
             "effort": t.get("effort"),
             "advisor": t.get("advisor"),
+            "attempt_advisor": attempt_advisor(t),
             "kind": t.get("kind"),
             "worker": t.get("worker"),
             "group": [x.id for x in group],
@@ -342,7 +343,7 @@ class TasksFile:
 
 
 def emit(obj):
-    print(json.dumps(obj, indent=2, ensure_ascii=False))
+    print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
 
 
 def fail_grammar(tf):
@@ -491,7 +492,10 @@ def cmd_set(tf, tid, pairs):
     if t.get("status") == "running":
         os.makedirs(os.path.dirname(tf.handoff_path(t)), exist_ok=True)
     tf.write_line(t)
-    emit(tf.obj(t))
+    # Only what changed: the whole task object is `get`.
+    keys = [k for k in RUNNER_KEYS if k in given] + (["head"] if ("status", "done") in changes and t.get("head") else [])
+    keys += [k for k in ("owner", "tab", "term", "started") if ("status", "pending") in changes and k not in keys]
+    emit({"ok": True, "id": t.id, "checked": t.checked, "changed": {k: t.get(k) for k in keys}})
     return 0
 
 
@@ -1282,6 +1286,30 @@ def follow_clear(first):
         seen.add(nxt)
 
 
+def subagent_files(path):
+    """The transcripts of a session's Claude Code subagents: <project>/<session>/subagents/*.jsonl."""
+    folder = os.path.join(path[:-len(".jsonl")], "subagents")
+    return sorted(glob.glob(os.path.join(glob.escape(folder), "**", "*.jsonl"), recursive=True))
+
+
+def transcript_files(first):
+    """Every transcript of a session: the /clear chain, each with its subagents' files."""
+    out = []
+    for path in follow_clear(first):
+        out.append(path)
+        out.extend(subagent_files(path))
+    return out
+
+
+def find_transcript(session):
+    """The first transcript file of a session id, or None."""
+    if not session:
+        return None
+    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    found = glob.glob(os.path.join(glob.escape(config), "projects", "*", glob.escape(session) + ".jsonl"))
+    return found[0] if found else None
+
+
 def read_file_requests(path, since, best):
     with open(path, encoding="utf-8", errors="replace") as f:
         for raw in f:
@@ -1387,18 +1415,18 @@ def cmd_cost(tf, tid, result):
     except OSError:
         pass
     session = t.get("session")
-    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-    found = glob.glob(os.path.join(glob.escape(config), "projects", "*", glob.escape(session) + ".jsonl")) if session else []
-    entry = {"spec": spec, "tags": tags, "task": t.id, "kind": t.get("kind") or None, "repo": t.get("repo"),
+    found = find_transcript(session)
+    entry = {"spec": spec, "tags": tags, "role": "worker", "run": tf.prefix, "session": session or None,
+             "billing": billing(), "task": t.id, "kind": t.get("kind") or None, "repo": t.get("repo"),
              "attempt": len(tokens), "tier": tier or None, "effort": effort or None,
-             "advisor": t.get("advisor") or None, "requests": None, "input": None, "cache_write_5m": None,
+             "advisor": attempt_advisor(t), "requests": None, "input": None, "cache_write_5m": None,
              "cache_write_1h": None, "cache_read": None, "output": None, "dollars": None,
              "minutes": round((now_utc() - started).total_seconds() / 60, 1) if started else None,
              "result": result, "triage": t.get("triage") or None, "budget": budget}
     if not found:
         entry["note"] = "no transcript"
     else:
-        reqs = read_requests(follow_clear(found[0]), started)
+        reqs = read_requests(transcript_files(found), started)
         entry.update(requests=len(reqs), input=sum(r["input"] for r in reqs),
                      cache_write_5m=sum(r["w5"] for r in reqs), cache_write_1h=sum(r["w1"] for r in reqs),
                      cache_read=sum(r["read"] for r in reqs), output=sum(r["output"] for r in reqs))
@@ -1413,17 +1441,38 @@ def cmd_cost(tf, tid, result):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    print(json.dumps(entry, ensure_ascii=False))
+    # The ledger has the whole entry; the caller needs only this.
+    emit({k: entry.get(k) for k in ("task", "attempt", "result", "requests", "dollars", "budget")
+          if entry.get(k) is not None or k == "dollars"} | ({"note": entry["note"]} if "note" in entry else {}))
     return 0
+
+
+def billing():
+    """`[ledger] billing` from the config: subscription, api or cursor; None if unreadable."""
+    try:
+        import kitconfig
+        return kitconfig.Config().billing()
+    except Exception:
+        return None
+
+
+def attempt_advisor(t):
+    """The advisor of the task's latest attempt: its own `advisor` segment, else Opus when the ladder
+    moved it from haiku to sonnet (step 4c adds an Opus advisor), else None."""
+    if t.get("advisor"):
+        return t.get("advisor")
+    tiers = [a.split(":")[0] for a in (t.get("attempts") or "").split(">") if a]
+    if len(tiers) >= 2 and tiers[-1] == "sonnet" and "haiku" in tiers[:-1]:
+        return "opus"
+    return None
 
 
 def session_chain(session):
     """The session id and the ids of sessions that followed it through `/clear` (probe V3)."""
-    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-    found = glob.glob(os.path.join(glob.escape(config), "projects", "*", glob.escape(session) + ".jsonl"))
+    found = find_transcript(session)
     if not found:
         return [session]
-    return [os.path.basename(p)[:-len(".jsonl")] for p in follow_clear(found[0])]
+    return [os.path.basename(p)[:-len(".jsonl")] for p in follow_clear(found)]
 
 
 def read_json(path):
