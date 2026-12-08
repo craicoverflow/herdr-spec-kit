@@ -337,6 +337,22 @@ Result: pass. A hook could check `background_tasks` at a report. Not used yet: t
 turns with a legitimate background wait on their reviewer, so a blanket check would block them. The no-timers rule
 is in every agent file and in the output of `hsk done` and `hsk finish`.
 
+### Probe 8: `claude --resume <id> --effort <level>` instead of `/effort`
+
+A Haiku child started with `--effort medium` and a `Stop` hook (probe 7) was told "Remember the word PLUM. Reply
+with just ok.", then killed, waited and removed. A second child was started with `--resume <first session id>
+--effort low` and asked which word it was told to remember. `~/.claude/settings.json` was read before and after;
+no `/effort` was sent.
+
+Evidence: the second child answered `PLUM`. Both `Stop` hook inputs have the same `session_id` and
+`transcript_path`; the first has `effort: {"level": "medium"}`, the second `{"level": "low"}`. Both requests are
+in the one transcript (cache read 23,650 then 27,911 tokens, so the resumed request also read the cache).
+`modelSettings` in `settings.json` was the same before and after (Haiku `high`). Spend: under $0.02.
+
+Result: pass. Ending an agent and resuming its session with `--effort` changes the effort, keeps the context and
+the session id, and leaves the person's settings alone. Step 2 of the ladder does this, resuming the last session
+of the agent's `/clear` chain; a hand-over to a task at another effort starts a fresh agent instead.
+
 ### Check: `hcio.py` against the real `hc`
 
 `hcio.start` (`hc run --bg --json --cwd --name --parent --keep --no-notify -- argv`), `hcio.send`
