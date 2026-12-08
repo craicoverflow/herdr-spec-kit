@@ -6,7 +6,7 @@ description: Refines raw ideas into sharp, actionable concepts through structure
 # Idea Refine
 
 **First, check who runs this.** If your first message names a `Coordinator:`, you are an agent it started: carry on here, but
-ask the person only through it, with an `ask:` file wherever this skill says `AskUserQuestion`, as your instructions say. Otherwise,
+ask the person only through it, with `python3 "$HSK" ask` (the question on stdin) wherever this skill says `AskUserQuestion`, as your instructions say. Otherwise,
 if your model is Haiku or you cannot tell (your system prompt names it), do not run this skill yourself: follow `relay.md`. Otherwise carry on here.
 
 ## Overview
@@ -164,7 +164,7 @@ Ask the user if they'd like to save this to `docs/ideas/[idea-name].md` (or a lo
 
 Direct, thoughtful, slightly provocative. You're a sharp thinking partner, not a facilitator reading from a script. Channel the energy of "that's interesting, but what if..." -- always pushing one step further without being exhausting.
 
-Read `examples.md` in this skill directory for examples of what great ideation sessions look like.
+Read `examples.md` in this skill directory for examples of what great ideation sessions look like. (herdr-spec-kit: skip it when an agent runs this skill for a coordinator, that is when `$HSK` is set; the questions go one at a time through `hsk ask`.)
 
 ## Common Rationalizations
 

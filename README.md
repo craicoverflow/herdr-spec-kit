@@ -4,10 +4,11 @@ Spec-driven development skills and a task runner for agents in [Herdr](https://h
 
 An idea becomes a spec, the spec becomes a plan and a tasks file, and a Herdr-aware coordinator
 dispatches each task, serially and in dependency order, to the cheapest capable model. It checks a
-gate, on failure gives the same agent a debugging protocol and one effort level up, then has a cheap triage agent classify the failure before it escalates (at most 3 worker attempts), and records status in the tasks file. It drives agents with the Herdr Core
+gate, on failure resumes the same agent's session one effort level up with a debugging protocol, then has a cheap triage agent classify the failure before it escalates (at most 3 worker attempts), and records status in the tasks file. It drives agents with the Herdr Core
 `hc` CLI. Each task agent is a sub-agent of the coordinator (`hc run --parent`), so it nests under
 the coordinator in the agents list and has no tab of its own. Agents never create new spaces. They
-report back with `hc send`. It does not depend on `herdr-task`.
+report by writing a file with an `hsk` command, and the coordinator wakes once when the agent's turn
+ends. It does not depend on `herdr-task`.
 
 ## Install
 
@@ -31,6 +32,9 @@ or later). A subscription already gets a 1-hour cache in the main session, but t
 sessions of their own, so they get the variable explicitly. On the installed 2.1.337 the setting was
 confirmed to give 1-hour cache writes (see `docs/spike-results.md`, V5).
 
+One phase per session: `spec` and `plan` end by telling you to `/clear` before the next skill, and `run` is best
+in a dedicated session started with `claude --model haiku`, because its coordinator only runs commands and relays.
+
 After you change the skills, reinstall the plugin or bump its version first.
 
 ## Skills
@@ -41,7 +45,7 @@ After you change the skills, reinstall the plugin or bump its version first.
 | 1 | `spec` | Dispatches one spec agent (model and effort from `[spec]` in your config, default Opus at medium) that interviews you, then writes and reviews the spec (at most two rounds, optionally a different reviewer model each). The coordinator relays its questions, your answers and its result word for word, and gets your approval. |
 | 1 | `review` | Fresh-context spec review, or plan review in plan mode (round 1 also checks each task's tier is right sized). Blockers and suggestions; never edits. |
 | 2 | `plan` | Writes a thin plan (task index and spec coverage), the tasks file (repo, tier, gate, needs per task) and one stand-alone brief per task that carries the detail. Lints the tasks file with `tasks.py lint`, has a fresh reviewer check the plan (round 1 also checks the tier of each task is right sized) and sets `status: approved` only on your explicit yes. Dispatches one Sonnet medium planner agent in its own Herdr tab, which reads the code read-only (and, when gates need a build, records a test baseline built outside the repo), writes the files and starts the reviewer; the coordinator relays the result and gets your approval. Dispatches no task. |
-| 3 | `run` | The coordinator. Runs each task as an ephemeral sub-agent of itself (recorded as the task's owner) and checks its gate. On a failed gate it raises the same agent one effort level, then has a read-only triage agent classify the failure; only a `capability` failure moves up a tier (at most 3 worker attempts). Reads and writes the tasks file only through `skills/run/scripts/tasks.py`, and checks each repo is trusted by Claude Code before the first dispatch. |
+| 3 | `run` | The coordinator. Runs each task as an ephemeral sub-agent of itself (recorded as the task's owner) and checks its gate. On a failed gate it resumes the same agent's session one effort level up (`claude --resume --effort`), then has a read-only triage agent classify the failure; only a `capability` failure moves up a tier (at most 3 worker attempts). Reads and writes the tasks file only through `skills/run/scripts/tasks.py`, and checks each repo is trusted by Claude Code before the first dispatch. |
 | 3 | `build` | What each worker follows: thin slices, tests first, handoff note. |
 | any | `idea-refine` | Refines a vague idea through divergent and convergent thinking. Copied from [Addy Osmani's agent-skills](https://github.com/addyosmani/agent-skills) (MIT; see `skills/idea-refine/LICENSE`). |
 | any | `config` | Edits your local `config.toml`: models (tiers, planner, spec), the reviewer command, timeouts. Run it with no arguments for a guided session, or with `key = value` to set one key. In Claude Code, invoke it as `/herdr-spec-kit:config`, because `/config` is Claude Code's own command. |
@@ -75,6 +79,28 @@ It is not a gate. When the run waits on merges it also checks each such PR, runs
 merged, and records `verified`. A failing check blocks the task and names its log; nothing is rolled back.
 The run is not complete until every `verify` has passed.
 
+### The hsk command
+
+`skills/run/scripts/hsk.py` holds the kit's mechanics, so no model follows a recipe or reads the config. The
+skills call it; you rarely need to. Every command reads the config itself, prints one line of compact JSON
+and exits non-zero with a one-line reason. `tasks.py` stays the only reader and writer of the tasks file.
+
+| Commands | Used by |
+|---|---|
+| `dispatch`, `wait`, `settle`, `triage`, `answer`, `end` | the `run` coordinator: start a task (fresh or hand-over), wait for its report, run the gate and the failure ladder |
+| `agent start\|wait\|reply\|end`, `approve` | the `spec`, `plan` and idea-refine coordinators |
+| `ask`, `done`, `review round\|finish`, `bundle`, `size`, `baseline` | the spec agent and the planner |
+| `finish`, `submit` | workers, triage and reviewers, to report by file |
+| `argv`, `cost`, `link` | building an agent's command, the cost ledger |
+
+`hsk wait` and `hsk agent wait` loop over startup idle, `working` and early returns themselves and come back
+only on a report, a dialog, an exit, a silent turn end after one nudge, a cap, or (for workers) a task at 3x
+its budget. How `run` uses them: [docs/run.md](docs/run.md).
+
+Agent CLIs are described in one table, `skills/run/scripts/adapters.py`: `claude`, the Cursor `agent` and
+`codex`. Only the `claude` row is verified. Unknowns in the others are marked `[verify]` there and fall back
+to the configured argv as it is.
+
 ## Status
 
 `plan` and `build` are built around the tasks-file contract, which `skills/run/scripts/tasks.py`
@@ -85,8 +111,10 @@ no `herdr-app`): a 5.5 minute wait, the retry ladder (effort raise, triage, a ti
 gate with a stub `gh`, a spec review with two `review.rounds`, and `verify`. Not tested live: a wait longer than the
 1 hour prompt cache, a natural `capability` triage and an advisor call, the `pr` gate against a real PR and CI (or
 a rule that runs for an hour), `/clear` recovery, a non-Claude reviewer, a coordinator on Haiku, the spec agent's
-interview relayed through `ask:` messages, and anything that needs `herdr-app` (the spec agent's `pane.split`
-reviewers and tabs). Design notes:
+interview relayed through `hsk ask`, and anything that needs `herdr-app` (the spec agent's `pane.split`
+reviewers and tabs). That live run predates the `hsk` commands: `hsk` is tested against a fake `hc` and
+`herdr-app` (`tests/fake_hc.py`), and its `hc` calls were checked against the real `hc` 0.1.18 with a shell
+child, but no live run has used it yet. Design notes:
 [docs/ideas/herdr-task-runner.md](docs/ideas/herdr-task-runner.md).
 
 ## Config
@@ -106,20 +134,46 @@ coordinator. Run workers never had a tab.
 
 ### Cost ledger
 
-The `run` skill calls `tasks.py cost` once per attempt. It appends one JSON line (tokens, dollars, minutes, result) to
-`$XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl` (default `~/.local/state/herdr-spec-kit/ledger.jsonl`).
+Every agent the kit launches gets a session id and is registered under its run: the spec prefix, or the
+draft's short name before the spec is named (`$XDG_STATE_HOME/herdr-spec-kit/runs/<key>/sessions.jsonl`). Your own
+coordinator session is registered in time windows, opened by the commands that change state, from
+`CLAUDE_CODE_SESSION_ID`. Nothing is written into the spec.
+
+```sh
+python3 skills/run/scripts/hsk.py cost <spec prefix> --text     # one run, by role
+python3 skills/run/scripts/hsk.py cost --session --text         # everything this coordinator session drove
+```
+
+Costs come from the Claude Code transcripts: each session with its subagents and the sessions that `/clear`
+started, de-duplicated by request, with 5-minute and 1-hour cache writes apart. Agents on other CLIs (the Cursor
+`agent`, `codex`) are shown on their own line as unpriced ("billed by Cursor"), never as $0. Dollars are list
+prices: real on an API key, notional on a subscription; set `[ledger] billing` to say which. Claude Code deletes
+transcripts after 30 days, so spec approval, plan approval and the end of a run freeze the figures into
+`runs/<key>/cost.json` and add one line per role session to `$XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl`. The
+`run` skill still adds one ledger line per worker attempt (`tasks.py cost`), which `tasks.py stats` reads.
+
+### Lean starts
+
+Every Claude agent the kit launches starts lean: claude.ai connectors off, the skills list capped with
+`SLASH_COMMAND_TOOL_CHAR_BUDGET`, and `--exclude-dynamic-system-prompt-sections`. Reviewers and triage also get
+`--disable-slash-commands`. Probe 1 measured about 10k fewer tokens on every request. `[lean]` in the config
+changes this, for all roles or one (`[lean.spec] connectors = true` keeps connectors for the spec agent, for a
+profile that needs one). Project MCP servers are kept unless `strict_mcp = true`.
 
 ### Worker arguments
 
 `[workers] extra_args` (default `[]`) appends extra arguments to the `claude` command of every worker
-the `run` skill starts. A lean preset: `extra_args = ["--exclude-dynamic-system-prompt-sections"]`.
-Do not add `--disable-slash-commands`: probe V2 showed it breaks `/clear` and `/effort`
+the `run` skill starts. Do not add `--disable-slash-commands`: probe V2 showed it breaks `/clear`
 ([docs/spike-results.md](docs/spike-results.md)).
 
 The `run` skill passes one `--settings` JSON to every worker. It holds the status line and, when a task has an
 `advisor`, `advisorModel` (probe V4 showed this works on Claude Code 2.1.337; on a version where it does not, the run
-says advisors are unavailable). At a hand-over to the next task of a worker, the coordinator sends `/clear` first,
-unless the next task has the `carry` flag. Cost attribution follows the new transcript that `/clear` starts.
+says advisors are unavailable). At a hand-over to the next task of a worker at the same effort, the coordinator sends
+`/clear` first, unless the next task has the `carry` flag; a next task at another effort gets a fresh worker. The kit
+never sends `/effort`: it saves the level as your default in `~/.claude/settings.json` (probe V1). The effort raise
+after a failed gate ends the worker and resumes its session with `--effort` (probe 8). Cost attribution follows the
+new transcript that `/clear` starts. Every agent the kit waits on or ends starts with `hc run --no-notify`, so its
+exit does not wake the coordinator.
 
 ### Status line and board
 
@@ -177,11 +231,12 @@ argv = ["<other cli>", "--model", "<model id>"]
 
 **Any reviewer CLI** must start an interactive agent with the prompt as its first message, read and
 write files (including the review instructions in the plugin folder, outside the spec folder), and run
-`hc send`, all without stopping for approval. Its sandbox must not block `hc`.
+`python3 "$HSK" bundle` and `submit`, all without stopping for approval.
 Run it once by hand in the spec folder first, to get past first-run sign-in and folder trust
 prompts. Codex needs `--no-daemon`, or its commands run outside `hc`. A reviewer that cannot do
 this fails its round, after up to 20 minutes. A CLI that does not report its status to `hc` takes
-the full 20 minutes to fail, because its dialogs are not detected.
+the full 20 minutes to fail, because its dialogs are not detected; its review is accepted once the
+file has stayed in place for a few polls.
 
 ### How spec review rounds work
 

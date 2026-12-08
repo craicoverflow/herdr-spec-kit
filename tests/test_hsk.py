@@ -1,0 +1,362 @@
+"""Tests for skills/run/scripts/hsk.py: argv building, the session registry and the ledger.
+
+Run from the repo root: python3 -m unittest discover -s tests -v
+"""
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPTS = os.path.join(ROOT, "skills", "run", "scripts")
+HSK = os.path.join(SCRIPTS, "hsk.py")
+COORD = "c0000000-0000-0000-0000-000000000000"
+
+
+def write(path, text, mode=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    if mode:
+        os.chmod(path, mode)
+
+
+def entry(rid, ts, out=10, model="claude-sonnet-5-5", inp=0, read=1000, w5=0, w1=100):
+    return json.dumps({"type": "assistant", "requestId": rid, "timestamp": ts, "message": {"model": model, "usage": {
+        "input_tokens": inp, "output_tokens": out, "cache_read_input_tokens": read,
+        "cache_creation_input_tokens": w5 + w1,
+        "cache_creation": {"ephemeral_5m_input_tokens": w5, "ephemeral_1h_input_tokens": w1}}}})
+
+
+class Env:
+    """A temp home: state, config, Claude transcripts and a bin folder with fake programs."""
+
+    def __init__(self, test):
+        self.root = tempfile.mkdtemp(prefix="hsk-test-")
+        test.addCleanup(shutil.rmtree, self.root)
+        self.state = os.path.join(self.root, "state")
+        self.claude = os.path.join(self.root, "claude")
+        self.bin = os.path.join(self.root, "bin")
+        self.conf = os.path.join(self.root, "config.toml")
+        self.project = os.path.join(self.claude, "projects", "-slug")
+        os.makedirs(self.project)
+        os.makedirs(self.bin)
+        write(os.path.join(self.bin, "claude"), "#!/bin/sh\nexit 0\n", 0o755)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("HSK", "HC_", "CLAUDE"))}
+        self.env.update(XDG_STATE_HOME=self.state, CLAUDE_CONFIG_DIR=self.claude, HSK_CONFIG=self.conf,
+                        PATH=self.bin + os.pathsep + os.environ.get("PATH", ""),
+                        CLAUDE_CODE_SESSION_ID=COORD)
+
+    def config(self, text):
+        write(self.conf, text)
+
+    def transcript(self, session, lines, sub=None):
+        path = os.path.join(self.project, session + ".jsonl")
+        if sub:
+            path = os.path.join(self.project, session, "subagents", sub + ".jsonl")
+        write(path, "\n".join(lines) + "\n")
+
+    def hsk(self, *args, env=None, stdin=None):
+        e = dict(self.env, **(env or {}))
+        for k, v in list(e.items()):
+            if v is None:
+                del e[k]
+        p = subprocess.run([sys.executable, HSK] + list(args), capture_output=True, text=True, env=e,
+                           input=stdin)
+        try:
+            data = json.loads(p.stdout) if p.stdout.strip() else None
+        except ValueError:
+            data = p.stdout
+        return p.returncode, data, p.stderr
+
+    def registry(self, key):
+        path = os.path.join(self.state, "herdr-spec-kit", "runs", key, "sessions.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return [json.loads(x) for x in f.read().splitlines()]
+
+
+class Argv(unittest.TestCase):
+    def setUp(self):
+        self.e = Env(self)
+
+    def test_spec_agent_lean_start_and_registry(self):
+        code, r, err = self.e.hsk("argv", "--role", "spec", "--run", "clean-home", "--prompt", "Read agent.md")
+        self.assertEqual(code, 0, err)
+        argv = r["argv"]
+        self.assertEqual(argv[0], "env")
+        for v in ("HSK_RUN=clean-home", "HSK_ROLE=spec", "HSK_COORDINATOR_SESSION=" + COORD,
+                  "XDG_STATE_HOME=" + self.e.state, "CLAUDE_CONFIG_DIR=" + self.e.claude,
+                  "CLAUDE_CODE_PROMPT_CACHE_TTL=1h", "ENABLE_CLAUDEAI_MCP_SERVERS=false",
+                  "SLASH_COMMAND_TOOL_CHAR_BUDGET=1500"):
+            self.assertIn(v, argv)
+        prog = argv.index(os.path.join(self.e.bin, "claude"))
+        self.assertEqual(argv[prog + 1:prog + 3], ["--model", "opus"])
+        self.assertIn("--effort", argv)
+        self.assertEqual(argv[argv.index("--effort") + 1], "medium")
+        self.assertEqual(argv[argv.index("--session-id") + 1], r["session"])
+        self.assertEqual(json.loads(argv[argv.index("--settings") + 1]), {"disableClaudeAiConnectors": True})
+        self.assertIn("--exclude-dynamic-system-prompt-sections", argv)
+        self.assertNotIn("--disable-slash-commands", argv)
+        self.assertEqual(argv[-1], "Read agent.md")
+        self.assertIn("PATH=" + self.e.env["PATH"], argv)
+        reg = self.e.registry("clean-home")
+        self.assertEqual([x["role"] for x in reg], ["coordinator", "spec"])
+        self.assertEqual(reg[0]["session"], COORD)
+        self.assertEqual((reg[1]["session"], reg[1]["coordinator_session"], reg[1]["model"], reg[1]["effort"]),
+                         (r["session"], COORD, "opus", "medium"))
+
+    def test_reviewers_and_triage_lose_slash_commands_workers_keep_them(self):
+        for role in ("plan-review", "triage"):
+            _, r, err = self.e.hsk("argv", "--role", role, "--run", "x", "--prompt", "p")
+            self.assertIn("--disable-slash-commands", r["argv"], role)
+        _, r, err = self.e.hsk("argv", "--role", "worker", "--run", "x", "--model", "haiku", "--effort", "low",
+                               "--prompt", "p", "--settings", '{"advisorModel":"opus"}')
+        self.assertNotIn("--disable-slash-commands", r["argv"])
+        self.assertEqual(json.loads(r["argv"][r["argv"].index("--settings") + 1]),
+                         {"disableClaudeAiConnectors": True, "advisorModel": "opus"})
+
+    def test_lean_settings_from_config_per_role(self):
+        self.e.config('[lean]\nskill_budget = 0\nexclude_dynamic = false\n\n[lean.planner]\nconnectors = true\n'
+                      'strict_mcp = true\n')
+        _, r, _ = self.e.hsk("argv", "--role", "planner", "--run", "x", "--prompt", "p")
+        a = r["argv"]
+        self.assertNotIn("ENABLE_CLAUDEAI_MCP_SERVERS=false", a)
+        self.assertFalse(any(x.startswith("SLASH_COMMAND_TOOL_CHAR_BUDGET") for x in a))
+        self.assertNotIn("--settings", a)
+        self.assertNotIn("--exclude-dynamic-system-prompt-sections", a)
+        self.assertIn("--strict-mcp-config", a)
+        _, r, _ = self.e.hsk("argv", "--role", "spec", "--run", "x", "--prompt", "p")
+        self.assertIn("ENABLE_CLAUDEAI_MCP_SERVERS=false", r["argv"])
+        self.e.config('[lean]\nconnectors = "no"\n')
+        code, _, err = self.e.hsk("argv", "--role", "spec", "--run", "x", "--prompt", "p")
+        self.assertEqual(code, 2)
+        self.assertIn("connectors", err)
+
+    def test_cursor_reviewer_effort_suffix_and_unpriced(self):
+        self.e.config('[review]\nargv = ["agent", "--model", "gpt-5.6-sol-medium"]\n')
+        _, r, err = self.e.hsk("argv", "--role", "code-review", "--run", "x", "--effort", "low", "--prompt", "p")
+        self.assertIsNone(r["session"])
+        a = r["argv"]
+        self.assertIn("gpt-5.6-sol-low", a)
+        self.assertNotIn("--effort", a)
+        self.assertNotIn("--session-id", a)
+        self.assertNotIn("ENABLE_CLAUDEAI_MCP_SERVERS=false", a)
+        self.assertEqual(a[-1], "p")
+        self.assertEqual(r["billed_by"], "Cursor")
+        code, _, err = self.e.hsk("argv", "--role", "code-review", "--run", "x", "--effort", "high", "--prompt", "p")
+        self.assertEqual(code, 1)
+
+    def test_spec_review_rounds_and_placeholder(self):
+        self.e.config('[[review.rounds]]\nlabel = "neon"\nargv = ["agy", "--prompt-interactive", "{prompt}", "--x"]\n')
+        _, r, err = self.e.hsk("argv", "--role", "spec-review", "--run", "x", "--round", "2", "--prompt", "go")
+        self.assertEqual(r["label"], "neon")
+        self.assertEqual(r["argv"][-3:], ["--prompt-interactive", "go", "--x"])
+        reg = self.e.registry("x")
+        self.assertEqual((reg[-1]["program"], reg[-1]["round"], reg[-1]["label"]), ("agy", 2, "neon"))
+
+    def test_an_agent_opens_no_coordinator_window(self):
+        env = {"HSK_ROLE": "spec", "HSK_COORDINATOR_SESSION": COORD, "CLAUDE_CODE_SESSION_ID": "agent-own"}
+        self.e.hsk("argv", "--role", "spec-review", "--run", "x", "--round", "1", "--prompt", "p", env=env)
+        reg = self.e.registry("x")
+        self.assertEqual([x["role"] for x in reg], ["spec-review"])
+        self.assertEqual(reg[0]["coordinator_session"], COORD)
+
+    def test_print_forms(self):
+        code, out, _ = self.e.hsk("argv", "--role", "triage", "--run", "x", "--prompt", "it's", "--print", "sh")
+        self.assertEqual(code, 0)
+        self.assertIn("'it'\"'\"'s'", out)
+
+
+class Windows(unittest.TestCase):
+    def setUp(self):
+        self.e = Env(self)
+
+    def test_window_moves_between_runs_and_closes_at_freeze(self):
+        self.e.hsk("argv", "--role", "spec", "--run", "a", "--prompt", "p")
+        self.e.hsk("argv", "--role", "planner", "--run", "a", "--prompt", "p")
+        self.assertEqual([x["role"] for x in self.e.registry("a")], ["coordinator", "spec", "planner"])
+        self.e.hsk("argv", "--role", "spec", "--run", "b", "--prompt", "p")
+        a = self.e.registry("a")
+        self.assertTrue(a[-1].get("close"))
+        self.assertEqual(a[-1]["session"], COORD)
+        self.e.hsk("cost", "b", "--freeze")
+        self.assertTrue(self.e.registry("b")[-1].get("close"))
+
+    def test_approve_closes_the_window_it_opens_in_the_same_second(self):
+        # approve opens the window on the prefix and freeze closes it at once: both stamps are one
+        # second, so the close must not sort before the open and leave the window open.
+        spec = os.path.join(self.e.root, "specs", "HS-1-x-spec.md")
+        write(spec, "---\nstatus: draft\n---\n# x\n")
+        code, _, err = self.e.hsk("approve", "spec", spec)
+        self.assertEqual(code, 0, err)
+        recs = self.e.registry("HS-1-x")
+        self.assertEqual(recs[0]["since"], recs[-1]["until"])  # the case under test: one second
+        sys.path.insert(0, SCRIPTS)
+        import ledger
+        _, windows = ledger.sessions(recs)
+        self.assertEqual([w["until"] for w in windows], [recs[-1]["until"]])
+
+    def test_no_session_id_registers_unknown_once(self):
+        env = {"CLAUDE_CODE_SESSION_ID": None}
+        self.e.hsk("argv", "--role", "spec", "--run", "a", "--prompt", "p", env=env)
+        self.e.hsk("argv", "--role", "planner", "--run", "a", "--prompt", "p", env=env)
+        coords = [x for x in self.e.registry("a") if x["role"] == "coordinator"]
+        self.assertEqual(len(coords), 1)
+        self.assertEqual(coords[0]["program"], "unknown")
+        _, out, _ = self.e.hsk("cost", "a")
+        self.assertTrue(out["roles"][0].get("unmeasured"))
+
+
+class Cost(unittest.TestCase):
+    def setUp(self):
+        self.e = Env(self)
+
+    def start(self, role, key="a", **kw):
+        args = ["argv", "--role", role, "--run", key, "--prompt", "p"]
+        for k, v in kw.items():
+            args += ["--" + k, str(v)]
+        code, r, err = self.e.hsk(*args)
+        self.assertEqual(code, 0, err)
+        return r["session"]
+
+    def test_roles_subagents_clear_chain_windows_and_dedup(self):
+        spec = self.start("spec")
+        self.e.transcript(spec, [entry("s1", "2026-12-08T10:00:00Z"), entry("s2", "2026-12-08T10:01:00Z")])
+        self.e.transcript(spec, [entry("s3", "2026-12-08T10:02:00Z", w5=50, w1=0)], sub="agent-1")
+        nxt = "d0000000-0000-0000-0000-000000000000"
+        derived = json.dumps({"type": "derived-from", "sessions": [{"id": spec, "via": "clear"}]})
+        self.e.transcript(nxt, [derived, entry("s4", "2026-12-08T10:03:00Z"), entry("s1", "2026-12-08T10:00:00Z")])
+        # The coordinator: requests before its window are not this run's.
+        reg = self.e.registry("a")
+        since = reg[0]["since"]
+        self.e.transcript(COORD, [entry("c0", "2000-01-01T00:00:00Z"), entry("c1", "2099-01-01T00:00:00Z")])
+        rev = self.start("plan-review")
+        self.e.config('[review]\nargv = ["agent", "--model", "m-medium"]\n')
+        self.start("code-review", effort="low", task="T1")
+        code, out, err = self.e.hsk("cost", "a")
+        self.assertEqual(code, 0, err)
+        roles = {r["role"]: r for r in out["roles"]}
+        self.assertEqual(roles["spec"]["requests"], 4)
+        self.assertEqual(roles["spec"]["cache_write_5m"], 50)
+        self.assertEqual(roles["spec"]["cache_write_1h"], 300)
+        self.assertEqual(roles["coordinator"]["requests"], 1)
+        self.assertEqual(roles["plan-review"]["requests"], 0)
+        self.assertEqual(out["unpriced"], [{"role": "code-review", "program": "agent", "model": "m-low",
+                                            "round": None, "task": "T1", "billed_by": "Cursor"}])
+        self.assertEqual(out["billing"], "api")
+        per = (1000 * 2 * 0.05 + 100 * 2 * 2 + 10 * 10) / 1e6
+        self.assertAlmostEqual(roles["spec"]["dollars"], round(3 * per + (1000 * 2 * 0.05 + 50 * 2 * 1.25 + 100) / 1e6, 4), 4)
+        self.assertTrue(since)
+        self.assertIsNotNone(rev)
+        code, txt, _ = self.e.hsk("cost", "a", "--text")
+        self.assertIn("at API list price", txt)
+        self.assertIn("+ code-review on agent (m-low), billed by Cursor", txt)
+
+    def test_short_name_linked_to_prefix(self):
+        s = self.start("spec", key="short")
+        self.e.transcript(s, [entry("s1", "2026-12-08T10:00:00Z")])
+        p = self.start("planner", key="HS-1-short")
+        self.e.transcript(p, [entry("p1", "2026-12-08T11:00:00Z")])
+        self.assertEqual(self.e.hsk("link", "short", "HS-1-short")[0], 0)
+        _, out, _ = self.e.hsk("cost", "HS-1-short")
+        self.assertEqual({r["role"] for r in out["roles"]}, {"coordinator", "spec", "planner"})
+
+    def test_session_view_across_runs(self):
+        a = self.start("spec", key="a")
+        b = self.start("spec", key="b")
+        self.e.transcript(a, [entry("1", "2026-12-08T10:00:00Z")])
+        self.e.transcript(b, [entry("2", "2026-12-08T10:00:00Z")])
+        other = self.e.hsk("argv", "--role", "spec", "--run", "c", "--prompt", "p",
+                           env={"CLAUDE_CODE_SESSION_ID": "other"})[1]["session"]
+        self.e.transcript(other, [entry("3", "2026-12-08T10:00:00Z")])
+        _, out, _ = self.e.hsk("cost", "--session", COORD)
+        self.assertEqual(out["runs"], ["a", "b"])
+        spec = [r for r in out["roles"] if r["role"] == "spec"][0]
+        self.assertEqual((spec["sessions"], spec["requests"]), (2, 2))
+
+    def test_freeze_writes_cost_json_and_ledger_lines_once_and_survives_deletion(self):
+        s = self.start("planner")
+        self.e.transcript(s, [entry("p1", "2026-12-08T10:00:00Z")])
+        code, out, err = self.e.hsk("cost", "a", "--freeze", "--phase", "plan")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["ledger_lines"], 2)  # the planner and the coordinator window
+        self.assertEqual(self.e.hsk("cost", "a", "--freeze")[1]["ledger_lines"], 0)
+        with open(os.path.join(self.e.state, "herdr-spec-kit", "ledger.jsonl")) as f:
+            lines = [json.loads(x) for x in f.read().splitlines()]
+        planner = [x for x in lines if x["role"] == "planner"][0]
+        self.assertEqual((planner["run"], planner["phase"], planner["billing"], planner["requests"]), ("a", "plan", "api", 1))
+        self.assertTrue(os.path.exists(os.path.join(self.e.state, "herdr-spec-kit", "runs", "a", "cost.json")))
+        os.unlink(os.path.join(self.e.project, s + ".jsonl"))
+        _, out, _ = self.e.hsk("cost", "a")
+        self.assertEqual([r for r in out["roles"] if r["role"] == "planner"][0]["requests"], 1)
+
+    def test_missing_transcript_is_not_measured_not_zero(self):
+        s = self.start("spec")
+        p = self.start("planner")
+        self.e.transcript(p, [entry("p1", "2026-12-08T10:00:00Z")])
+        code, out, err = self.e.hsk("cost", "a")
+        self.assertEqual(code, 0, err)
+        spec = [r for r in out["roles"] if r["role"] == "spec"][0]
+        self.assertEqual((spec["unmeasured"], spec["requests"]), (1, 0))
+        self.assertGreaterEqual(out["unmeasured"], 1)
+        self.e.hsk("cost", "a", "--freeze")
+        with open(os.path.join(self.e.state, "herdr-spec-kit", "ledger.jsonl")) as f:
+            line = [x for x in map(json.loads, f.read().splitlines()) if x["session"] == s][0]
+        self.assertIsNone(line["dollars"])
+        self.assertIn("not measured", self.e.hsk("cost", "a", "--text")[1])
+
+    def test_failed_start_has_no_line(self):
+        s = self.start("spec")
+        sys.path.insert(0, SCRIPTS)
+        old = os.environ.get("XDG_STATE_HOME")
+        os.environ["XDG_STATE_HOME"] = self.e.state
+        try:
+            import ledger
+            ledger.update("a", s, failed=True)
+        finally:
+            os.environ["XDG_STATE_HOME"] = old or ""
+        _, out, _ = self.e.hsk("cost", "a")
+        self.assertNotIn("spec", [r["role"] for r in out["roles"]])
+
+    def test_coordinator_window_follows_clear(self):
+        self.start("spec")
+        nxt = "d0000000-0000-0000-0000-00000000000c"
+        self.e.transcript(COORD, [entry("c1", "2099-01-01T00:00:00Z")])
+        derived = json.dumps({"type": "derived-from", "sessions": [{"id": COORD, "via": "clear"}]})
+        self.e.transcript(nxt, [derived, entry("c2", "2099-01-01T00:01:00Z")])
+        _, out, _ = self.e.hsk("cost", "a")
+        coord = [r for r in out["roles"] if r["role"] == "coordinator"][0]
+        self.assertEqual(coord["requests"], 2)
+
+    def test_windows_in_time_order_across_linked_files(self):
+        runs = os.path.join(self.e.state, "herdr-spec-kit", "runs")
+        rec = lambda **k: json.dumps(dict({"role": "coordinator", "session": COORD, "program": "claude"}, **k))
+        write(os.path.join(runs, "short", "sessions.jsonl"),
+              rec(since="2026-12-08T10:00:00Z", seq=1) + "\n" + rec(until="2026-12-08T11:00:00Z", close=True, seq=2)
+              + "\n")
+        write(os.path.join(runs, "short", "link"), "HS-1\n")
+        write(os.path.join(runs, "HS-1", "sessions.jsonl"), rec(since="2026-12-08T11:00:00Z", seq=3) + "\n")
+        self.e.transcript(COORD, [entry("c1", "2026-12-08T10:30:00Z"), entry("c2", "2026-12-08T11:30:00Z")])
+        _, out, _ = self.e.hsk("cost", "HS-1")
+        self.assertEqual([r["requests"] for r in out["roles"] if r["role"] == "coordinator"], [2])
+
+    def test_billing_mode_and_bad_key(self):
+        self.e.config('[ledger]\nbilling = "subscription"\n')
+        _, out, _ = self.e.hsk("cost", "a")
+        self.assertEqual(out["billing"], "subscription")
+        self.assertIn("notional", self.e.hsk("cost", "a", "--text")[1])
+        self.e.config('[ledger]\nbilling = "free"\n')
+        self.assertEqual(self.e.hsk("cost", "a")[0], 2)
+        self.e.config("")
+        self.assertEqual(self.e.hsk("cost", "../x")[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

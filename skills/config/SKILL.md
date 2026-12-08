@@ -21,14 +21,23 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `triage.effort` | Effort the triage agent starts with (`--effort`; `[triage] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `low` |
 | `spec.model` | Model the `spec` skill starts its spec agent on (`--model`); the agent interviews the person through the coordinator, then drafts | `opus` |
 | `spec.effort` | Effort the spec agent starts with (`--effort`; `[spec] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `medium` |
+| `idea.model`, `idea.effort` | Model and effort of the idea-refine agent a Haiku coordinator starts | `sonnet`, `high` |
 | `review.argv` | Command that starts the reviewer (the prompt is appended last) | `["claude","--model","sonnet","--effort","medium"]`, Sonnet 5.5 at medium; use Opus for a hard or high-stakes spec (or `["agent","--model","gpt-5.6-sol-medium"]` for the Cursor agent CLI) |
 | `profiles.dirs` | Folders searched (recursively) for domain profile files. Unset means `~/.config/herdr-spec-kit/profiles/` and `profiles/` in the current working folder; setting it replaces both; relative entries resolve against the current working folder | unset |
 | `workers.extra_args` | Extra `claude` arguments appended to every worker the `run` skill starts (after `--model`/`--effort`, before the prompt) | `[]` |
+| `lean.connectors` | Keep claude.ai connectors in the agents the kit launches (`true`), or turn them off (`false`). A `[lean.<role>]` table overrides it for one role | `false` |
+| `lean.skill_budget` | `SLASH_COMMAND_TOOL_CHAR_BUDGET` for launched agents: caps the skills list; `0` leaves it unset | `1500` |
+| `lean.exclude_dynamic` | Pass `--exclude-dynamic-system-prompt-sections` to launched agents | `true` |
+| `lean.strict_mcp` | Pass `--strict-mcp-config`, which also drops the project's own MCP servers | `false` |
+| `ledger.billing` | How `hsk cost` labels dollars: `api` (real, at list price), `subscription` (notional) or `cursor` | `api` |
 | `layout.agent_tabs` | Whether the spec agent and the planner get a tab in your space, with each reviewer a pane beside its agent (`true`). `false` starts them with no tab, so the spaces list stays clean; open them from the agents list. Either way the person talks only to the coordinator | `true` |
 | `agent_timeout_minutes` | How long one attempt may run before it fails (then triage); also the wait timeout | `60` |
 | `gates.pr.timeout_minutes` | How long the `run` skill waits for a `pr` gate rule to report | `120` |
 
-Role effort (`[planner] effort`, `[spec] effort`, `[triage] effort`) is in config. Worker effort is not: the `plan` skill
+The skills never read this file: `hsk` (`skills/run/scripts/hsk.py`) and `tasks.py` read it each time they run, so
+a change applies to the next agent started.
+
+Role effort (`[planner] effort`, `[spec] effort`, `[idea] effort`, `[triage] effort`) is in config. Worker effort is not: the `plan` skill
 sets it on each task. Always use the current model of each
 tier, never an older one. See `../run/cost-guidance.md` for rates, and re-verify the pricing there
 before relying on it.
@@ -65,6 +74,10 @@ you write the file.
      `{prompt}` is refused here: plan and code reviews append the prompt and would pass it through as text.
    - `workers.extra_args`: a TOML array of strings (may be empty). Refuse `--disable-slash-commands`: it breaks `/clear` and `/effort`.
    - `review.rounds`: refused; tell the person to edit the file.
+   - `lean.connectors`, `lean.exclude_dynamic`, `lean.strict_mcp`: `true` or `false`. `lean.skill_budget`: a
+     whole number, `0` or more. A per-role `[lean.<role>]` table is not set by this skill: the person edits the
+     file, and you keep it when you write the file.
+   - `ledger.billing`: one of `api`, `subscription`, `cursor`.
    - `planner.effort`, `spec.effort` and `triage.effort`: one of `low`, `medium`, `high`, `xhigh`, `max`. Per-task effort is
      not config: refuse any other key ending in `effort` (not `triage.effort`) and say `plan` sets it on each task.
 3. Show the old and new value, write the file (step 6), and confirm.
@@ -101,6 +114,10 @@ effort = "low"
 model = "opus"
 effort = "medium"
 
+[idea]
+model = "sonnet"
+effort = "high"
+
 [review]
 argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 
@@ -108,6 +125,17 @@ argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 
 [workers]
 extra_args = []
+
+[lean]
+connectors = false
+skill_budget = 1500
+exclude_dynamic = true
+strict_mcp = false
+
+# Existing [lean.<role>] tables go here, copied unchanged.
+
+[ledger]
+billing = "api"
 
 [layout]
 agent_tabs = true
@@ -127,7 +155,7 @@ rewritten each time, so keep any notes the person wants in the repo docs, not in
 - Writing the file with a shell redirect or `cat`.
 - Setting a key the `run` or `spec` skill does not read.
 - Setting an effort key other than `[planner] effort`, `[spec] effort` or `[triage] effort`.
-- Writing the file without the `[[review.rounds]]` blocks it had.
+- Writing the file without the `[[review.rounds]]` or `[lean.<role>]` blocks it had.
 - Printing a value that looks like a token or key. None should be in this file. If one is there, say so and
   leave it alone.
 - Committing the file, or copying it into the repo.

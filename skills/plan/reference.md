@@ -1,0 +1,236 @@
+# Planning rules
+
+For the planner (`planner.md`) and for anyone editing a plan by hand. Paths are relative to this file.
+
+## Tier
+
+Tier, effort and advisor for every task come from its **sizing card**, a line in the brief's
+`## Sizing` section. Score six factors, each 0, 1 or 2, then apply the mapping below. Be cost-aware:
+effort is the main cost lever. Rates and the failure ladder are in `../run/cost-guidance.md`
+(pricing there is dated: re-verify before quoting numbers). Never pick an older model for cost.
+
+| Factor | 0 | 1 | 2 |
+|---|---|---|---|
+| D design | settled | partly settled | open |
+| S scope | one file or module | two or three modules | cross-cutting |
+| V detection | strong `cmd:` gate that exercises the behaviour | lint or schema only, or `pr` | `manual`, or visible only after merge |
+| R risk | dev only, easy to revert | shared base, staging, reversible migration | prod, data loss, security, deletions |
+| N novelty | copies a pattern | familiar libraries | new API or version |
+| C context | under about 1k lines to read | 1k to 3k | over 3k |
+
+`python3 "$HSK" size D0 S0 V1 R0 N0 C0 [--kind <kind>]` applies the mapping and the budget rule
+below and prints the card line (`D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02`),
+the tasks-line segments and any note for the brief. Copy them; score the factors yourself. The model
+names are Haiku 5.5, Sonnet 5.5 and Opus 5.5.
+
+| Tier | Alias | Mapping |
+|---|---|---|
+| Trivial | `haiku` | D=S=N=C=0 and V<=1 |
+| Complex | `opus` | D=2 and (R>=1 or S>=1) |
+| Standard (default) | `sonnet` | everything else |
+
+- **Effort:** start at `medium`; add one level for each of V=2, R=2 and N=2 (levels: low, medium,
+  high, xhigh, max). Narrow open design (D=2, R=0, S=0) is at least `high`. The expected effort is
+  capped at `high`: `xhigh` and `max` always need an `override:` line. `sonnet` may be `low` when
+  D=S=V=R=C=0 and N<=1.
+- **Advisor:** `opus` on `sonnet` when D=1, or R=2 and V>=1, or D=2 with R=0 and S=0; `sonnet` on
+  `haiku` when R=2; otherwise `none`.
+- **Override:** a card that departs from the mapping needs an `override: <reason>` line in the brief
+  (a profile's sizing hint goes there too, as `override: profile <file name>: <hint>`). `tasks.py lint`
+  errors on a departure without one, and on a task line whose tier, effort or advisor differs from the card.
+- **Budget** (`budget $<n>` on the card): the median dollars that `tasks.py stats` shows for the task's
+  `kind` (kind `none` when it has none) at that `tier:effort`, when its n is at least 5; otherwise the
+  figure from the table in `cost-guidance.md`. For `max`, or when an advisor is set and the table has
+  no figure, use the next figure up and add a short note in the brief. The budget is recorded in the
+  ledger and shown by `stats`. It is not enforced.
+- Write `effort <level>`, `advisor <model>` (only when not `none`) and optionally `kind <name>` on the
+  tasks line, matching the card. Haiku takes `low` to `max`; `low` may skip checks.
+- When the call is close, take the lower value. A failed gate gets the same agent one effort level
+  up, then a triage agent, then at most one tier up, so a too-low guess costs a retry, not the plan.
+- Ask the user first before giving Opus to more than half of the tasks.
+- A one-task spec takes the tier and gate of its hardest acceptance criterion.
+
+## Workers
+
+**Work that ships as one PR gets one agent.** Slices stay separate tasks (own brief, gate and
+commit), and tasks that share a PR share a `worker W<n>`. This is the default: group consecutive
+tasks in one repo unless there is a reason to split.
+
+- A group: one repo, consecutive task numbers, one branch (`<prefix>/T<first>`), one PR.
+- Only the last task may have a `pr` or `manual` gate. Give the others a `cmd` gate.
+- Each task after the first needs the one before it (`needs T<n-1>`).
+- Only the first task may need `@merged`. Others need only tasks in the group or before it.
+- The group runs on its highest tier (`lint` warns when tiers are mixed). Each task runs at its own effort: the coordinator sends `/effort <level>` at each hand-over. Still give each task its own tier and effort.
+- Start a new group, or leave tasks ungrouped, for a separate PR, another repo, or a group too
+  large for one agent's context (more than about six S or M tasks). Say why in the plan.
+- The person may ungroup or regroup at approval.
+
+## Gate
+
+Every task has a gate: how the runner decides it is done. Never leave it empty.
+
+- `cmd:<command>`: an executable check run in the task's repo (tests, typecheck). Exit 0 passes.
+- `pr`: the task opens a PR, then a rule supplied on the user's machine (not part of this kit, see
+  `docs/extending-gates.md`) drives it to ready. Use for most code tasks in repos that gate on PRs.
+- `manual`: the person confirms. Use only when nothing can be checked, and say why.
+
+A `cmd` gate must exercise the behaviour: a test run, a typecheck, a build, a script that calls the
+thing. A `grep` for a string proves only that the string exists; use it only for a docs-only or
+config-only task, and say so in the reason.
+
+Prefer the narrowest command that still fails when the task is not done (one test file, not the
+whole suite), unless the task is the final verification task.
+
+A gate checks an exit code the repo controls (its tests, build or typecheck). Do not gate on a
+tool's warnings or on checks the repo cannot change.
+
+## Needs
+
+`needs T1, T3@pr-ready, T4@merged`. A bare ID means `@pr-ready`: the task has passed its gate, so
+its PR is open and green. `@merged` waits for a human merge, so use it only when a task truly needs
+the other's code on the default branch.
+
+For a `@pr-ready` edge across repos, the brief must say how the dependent task gets the code:
+stack its branch on the other task's branch, or check that branch out. Never leave it implicit.
+
+## The task brief
+
+A worker may run in a different repo and never sees the spec or the plan. The brief is the only
+home of the task's detail and stands alone. A brief never names the spec file or the plan file and
+never says "see the spec": whatever the worker needs from them is copied into `## Details` or
+`## Boundaries`. For a task in a folder that is not a git repo, the Branch line is `none`.
+
+````markdown
+# T<n>: <Task title>
+
+<One paragraph: what this task delivers and why.>
+
+Follow the `herdr-spec-kit:build` skill. Size: <XS|S|M>.
+Effort: <level>. <One-line justification, required for high, xhigh or max.>
+
+## Scope
+- In: <files and areas>
+- Out: <what not to touch>
+- Branch: `<prefix>/T<first task of the group>`, from `<base branch, or an earlier group's branch>`
+
+## Details
+<Everything the worker needs: behaviour, names, decisions and their reasons, edge cases.>
+
+## Acceptance criteria
+- [ ] <specific, testable condition>
+
+## Verification
+- [ ] `<command other than the gate>`: <what passing means>
+
+## Boundaries
+- Always: <spec boundaries that apply>
+- Never: <spec boundaries that apply>
+
+## Repo rules
+- <rules from AGENTS.md / CLAUDE.md that apply and that the worker's CLI will not load itself>
+
+## Limits
+- Push only the branch above, and only if the gate is `pr`.
+- No `/loop`, review loops or bot-comment fixing unless this brief or your coordinator asks.
+- Stop once you have reported.
+
+## Sizing
+D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02
+override: <optional: why the card departs from the mapping>
+
+## Gate
+<cmd:<command> | pr | manual>: <why this gate proves the task is done>
+
+## Agents
+<None, or the agents this task starts and why. Each is a sub-agent of you: start it with
+`hc run --parent "$HC_TERMINAL_ID"` (build skill, Ground rules), never in a tab.>
+
+## Handoff
+Write your handoff to `<absolute path>/plans/<prefix>-handoffs/T<n>.md`.
+Earlier handoffs to read first: <absolute paths, or "none">.
+````
+
+## Templates
+
+### The plan: `plans/<prefix>-plan.md`
+
+Each fact is written once. The Tasks table is the output of
+`python3 ../run/scripts/tasks.py table plans/<prefix>-tasks.md`, pasted after the tasks file and briefs
+are final (paste it again after any change). The reason for a tier is the brief's sizing card; the
+reason for a gate goes in the brief's `## Gate` section. The gate command is on the tasks line and in
+the brief's `## Gate`.
+
+````markdown
+---
+type: plan
+title: <title>
+status: draft
+created: <YYYY-MM-DD>
+spec: "[[<prefix>-spec]]"
+tasks: "[[<prefix>-tasks]]"
+---
+
+# Plan: <title>
+
+## Overview
+<One paragraph.>
+
+## Architecture decisions
+- <Decision and rationale>
+
+## Tasks
+<the output of tasks.py table>
+
+## Coverage
+| Spec acceptance criterion | Task |
+|---|---|
+| <criterion, shortened> | T2 |
+
+## Risks and mitigations
+| Risk | Impact | Mitigation |
+|---|---|---|
+
+## Open questions
+- <question needing the user>
+````
+
+### The tasks file: `plans/<prefix>-tasks.md`
+
+````markdown
+---
+type: tasks
+title: <title>
+status: draft
+created: <YYYY-MM-DD>
+spec: "[[<prefix>-spec]]"
+plan: "[[<prefix>-plan]]"
+---
+
+# Tasks: <title>
+
+The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`, `term` and
+`started` and `head` segments. `owner` is the coordinator's terminal: it maps each task's agent to its owner.
+
+- [ ] [[<prefix>-briefs/T1]] · T1 · worker W1 · repo ../app · tier sonnet · effort low · kind api · gate cmd:pnpm test api · status pending
+- [ ] [[<prefix>-briefs/T2]] · T2 · needs T1 · worker W1 · repo ../app · tier sonnet · effort medium · advisor opus · gate pr · status pending
+- [ ] [[<prefix>-briefs/T3]] · T3 · needs T2 · repo ../web · tier haiku · effort medium · gate pr · status pending
+````
+
+#### Line grammar
+
+- `- [ ] ` then segments joined by ` · `: the link `[[<prefix>-briefs/T<n>]]`, the ID `T<n>`, then
+  `<keyword> <value>` segments.
+- `needs T<n>[@pr-ready|@merged], ...`; `worker W<n>` (optional); `repo <path>`; `tier haiku|sonnet|opus`;
+  `effort low|medium|high|xhigh|max` (every task);
+  `advisor <model>` (a model alias such as `opus`; omit for none); `kind <name>` (a free label, optional);
+  `gate cmd:<command>|pr|manual` (a command may not contain ` · `);
+  `verify cmd:<command>` (optional, `cmd:` only, no ` · ` in the command); `carry` (optional flag, no value);
+  `status pending`.
+- **Verify.** Use `verify` for a check that only makes sense after the PR is merged. It is not a gate: it
+  runs after the merge, and a failure blocks the task without undoing anything. The run waits on it
+  before it reports the plan complete.
+- The runner adds `status`, `attempts`, `owner`, `pr`, `term`, `started` and `head` and ticks the box.
+  Each agent is a sub-agent of the coordinator (`hc run --parent`), so the trail runs
+  coordinator, then task agent, then any agent that task starts (see build's ground rules).
+
+The runner reads and writes these lines only through `tasks.py`; `tasks.py lint` is the check.

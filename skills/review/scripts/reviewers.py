@@ -93,8 +93,27 @@ def build_argv(argv, prompt):
     return list(argv) + [prompt]
 
 
-def load_config(path):
-    """The parsed config file, or {} when there is none."""
+def env_config():
+    """The coordinator's parsed config, which every agent the kit starts carries in HSK_CONFIG_JSON so
+    it needs no TOML reader (Python 3.9, 3.10); None when unset."""
+    raw = os.environ.get("HSK_CONFIG_JSON")
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise ConfigError("HSK_CONFIG_JSON is not JSON")
+    if not isinstance(data, dict):
+        raise ConfigError("HSK_CONFIG_JSON is not a JSON object")
+    return data
+
+
+def load_config(path, explicit=False):
+    """The parsed config file, or {} when there is none. Without an explicit --config, the config in
+    HSK_CONFIG_JSON comes first."""
+    data = None if explicit else env_config()
+    if data is not None:
+        return data
     if not os.path.exists(path):
         return {}
     try:
@@ -174,7 +193,7 @@ def main(argv=None):
     for name in ("info", "argv"):
         s = sub.add_parser(name)
         s.add_argument("--round", type=int, required=True)
-        s.add_argument("--config", default=os.path.expanduser(DEFAULT_CONFIG))
+        s.add_argument("--config")
         if name == "argv":
             s.add_argument("--prompt-file", required=True)
     s = sub.add_parser("record")
@@ -192,7 +211,8 @@ def main(argv=None):
         if a.command == "record":
             out = record(a)
         else:
-            reviewer = resolve(load_config(a.config), a.round)
+            reviewer = resolve(load_config(os.path.expanduser(a.config or DEFAULT_CONFIG), bool(a.config)),
+                               a.round)
             if a.command == "info":
                 out = {"round": a.round, "label": reviewer["label"],
                        "program": reviewer["argv"][0], "source": reviewer["source"]}

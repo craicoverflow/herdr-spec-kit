@@ -21,10 +21,33 @@ model = "opus"
 
 # Extra arguments appended to the `claude` command of every worker the run skill starts (after
 # --model and --effort, before the prompt). A list of strings. Default when unset: []
-# Lean preset: ["--exclude-dynamic-system-prompt-sections"]. Do not add --disable-slash-commands:
-# it breaks /clear and /effort sent with `hc send`.
+# Do not add --disable-slash-commands: it breaks /clear and /effort sent with `hc send`.
 [workers]
 extra_args = []
+
+# Lean starts for every Claude agent the kit launches (spec, idea, planner, reviewers, triage,
+# workers). Probe 1 (docs/spike-results.md): about 10k fewer tokens on every request.
+#   connectors       false turns off claude.ai connectors (Calendar, Drive...) in launched agents:
+#                    ENABLE_CLAUDEAI_MCP_SERVERS=false and "disableClaudeAiConnectors": true.
+#   skill_budget     SLASH_COMMAND_TOOL_CHAR_BUDGET: caps the skills list in the prompt. Built-in
+#                    /clear and /effort still work. 0 leaves it unset.
+#   exclude_dynamic  --exclude-dynamic-system-prompt-sections, so a new agent reads a shared prefix.
+#   strict_mcp       --strict-mcp-config: also drops the project's own MCP servers. Off by default.
+# Reviewers and triage also get --disable-slash-commands (not configurable: they need no commands).
+# A role table overrides the defaults for that role only, for example when a profile's agents need
+# a connector: [lean.spec] connectors = true. Roles: spec, idea, planner, spec-review, plan-review,
+# code-review, triage, worker. Project MCP servers are kept unless strict_mcp is true.
+[lean]
+connectors = false
+skill_budget = 1500
+exclude_dynamic = true
+strict_mcp = false
+
+# How the dollars in `hsk cost` and the ledger are billed: "api" (real, at list price),
+# "subscription" (notional: the same list-price figures, labelled as what the work would cost on
+# the API; your Pro or Max plan pays) or "cursor". Default when unset: "api"
+[ledger]
+billing = "api"
 
 # Tabs for the agents the kit starts. Default when unset: true.
 # true: the spec agent and the planner each get a tab in your space, and each reviewer a pane
@@ -45,6 +68,12 @@ effort = "high"
 model = "sonnet"
 effort = "low"
 
+# Model and effort for the idea-refine agent a Haiku coordinator starts (relay.md).
+# Default when unset: model "sonnet", effort "high"
+# [idea]
+# model = "sonnet"
+# effort = "high"
+
 # Model and effort for the spec agent that the spec skill starts: it interviews you through the
 # coordinator, then drafts the spec. Passed as `--model` and `--effort`.
 # Default effort when unset: "medium"
@@ -54,7 +83,7 @@ effort = "medium"
 
 # The command that starts the reviewer in Herdr. The review prompt is appended as the last
 # argument. The argv must start an interactive agent that can run shell commands, because the
-# reviewer calls `hc send` to report back.
+# reviewer runs `python3 "$HSK" bundle` and `submit` to read its inputs and write the review.
 # Default when unset: ["claude", "--model", "sonnet", "--effort", "medium"]
 # Use Opus (set argv here, or a [[review.rounds]] entry) for a hard or high-stakes spec.
 # Domain profiles: user-written .md files (frontmatter `type: profile` and `tags`) found
@@ -73,7 +102,7 @@ argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 # ignore them and always use `argv`, so don't put `{prompt}` in `argv`.
 #   argv   `{prompt}`, at most once, marks where the prompt goes; without it, the prompt is last.
 #   label  names the reviewer in the review log. Default: the first argv item.
-# A non-Claude CLI must be able to write a file and run `hc send` without stopping to ask.
+# A non-Claude CLI must be able to run `python3 "$HSK" ...` without stopping to ask.
 #
 # EXAMPLE ONLY. The model IDs are not verified and the flags were not run here. Check both against
 # your installed CLIs before you uncomment this.
@@ -83,7 +112,7 @@ argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 # argv = ["agy", "--model", "gemini-4-neon", "--prompt-interactive", "{prompt}"]
 #
 # [[review.rounds]]   # round 2. hc needs Codex to run with --no-daemon. Add your approval and
-#                     # sandbox flags, so that it can run `hc send` without asking.
+#                     # sandbox flags, so that it can run `python3 "$HSK" ...` without asking.
 # label = "sol"
 # argv = ["codex", "--no-daemon", "--model", "gpt-6.2-sol", "{prompt}"]
 # END rounds example

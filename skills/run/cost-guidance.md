@@ -3,21 +3,25 @@
 Shared by `plan`, `run`, `build`, `review` and `config`. It lives in `skills/run/` beside `hc-wait.md`
 so a plugin install carries it. Link to it by relative path (`../run/cost-guidance.md`).
 
-**Pricing below was checked on 2026-12-06 and may be stale. Re-verify live rates before relying on an
-exact number.** The rules that follow do not depend on the exact figures.
+**Pricing below was checked on 2026-12-08 against platform.claude.com/docs/en/about-claude/pricing and may
+be stale. Re-verify live rates before relying on an exact number.** The rules that follow do not depend on
+the exact figures.
 
 ## Rates (USD per 1M tokens, input / output)
 
 | Model | Input / output | Cache write 5-minute | Cache write 1-hour | Cache read | Notes |
 |---|---|---|---|---|---|
-| Haiku 5.5 | $0.10 / $0.50 | $0.125 | $0.20 | $0.005 | a request over 100k prompt tokens is priced whole at $0.50 / $2.50 |
-| Sonnet 5.5, Sonnet 5 | $2 / $10 | $2.50 | $4 | $0.10 | |
+| Haiku 5.5 | $0.10 / $0.50 | $0.125 | $0.20 | $0.01 | a request over 100k prompt tokens is priced whole at $0.50 / $2.50, reads $0.05 |
+| Sonnet 5.5 | $2 / $10 | $2.50 | $4 | $0.10 | |
+| Sonnet 5 | $2 / $10 | $2.50 | $4 | $0.20 | |
 | Sonnet 4.6 | $3 / $15 | $3.75 | $6 | $0.30 | |
 | Opus 5.5 | $4 / $20 | $5 | $8 | $0.20 | |
-| Opus 5, 4.8, 4.7, 4.6 | $5 / $25 | $6.25 | $10 | $0.25 | |
-| Fable 5.2 | $8 / $40 | $10 | $16 | $0.40 | |
+| Opus 5, 4.8, 4.7, 4.6 | $5 / $25 | $6.25 | $10 | $0.50 | |
+| Fable 5.2 | $8 / $40 | $10 | $16 | $0.20 | |
 
-Cache writes cost 1.25x input for 5 minutes and 2x input for 1 hour. Cache reads cost 0.05x input.
+Cache writes cost 1.25x input for 5 minutes and 2x input for 1 hour, on every model. Cache reads cost
+0.05x input on Opus 5.5 and Sonnet 5.5, 0.025x on Fable and Mythos 5.1 and 5.2, and 0.1x on every other
+model, Haiku 5.5 included. `tasks.py` (`PRICES`) prices transcripts with these figures.
 
 ## Rules
 
@@ -27,7 +31,26 @@ Cache writes cost 1.25x input for 5 minutes and 2x input for 1 hour. Cache reads
   calls at low effort) and preamble. Thinking tokens bill as output, the expensive side. Levels:
   `low`, `medium`, `high`, `xhigh`, `max`. Model defaults: Opus 5.5 and Haiku 5.5 `medium`, Sonnet
   5.5 `high`. This kit does not use those: the `plan` skill sets an effort on every task.
-- **Where to see what a run cost.** `attempts` in the tasks file shows the tier and effort of each attempt; the ledger (`$XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl`) shows tokens and dollars.
+- **Where to see what a run cost.** `attempts` in the tasks file shows the tier and effort of each attempt.
+  `python3 skills/run/scripts/hsk.py cost <spec prefix> --text` prices the whole run by role: your
+  coordinator session (in windows), the spec agent, reviewers, the planner, workers and triage, with their
+  subagents and `/clear` successors, the 5-minute and 1-hour cache writes apart, and agents on other CLIs
+  shown as unpriced. `--session` gives one coordinator session across runs. The ledger
+  (`$XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl`) keeps one line per worker attempt and, from each phase-end
+  freeze, one per role session. Dollars are list prices: real on an API key, notional on a subscription
+  (`[ledger] billing`).
+- **Lean starts.** Every Claude agent the kit launches starts with claude.ai connectors off and the skills
+  list capped (`[lean]` in the config): about 10k fewer tokens on every request (probe 1).
+- **No timers.** An agent must leave no background command or timer pending when it reports: a timer that
+  fires later re-writes the agent's whole context (0.10.0 run: $0.85 for one `sleep 900`).
+- **One phase per session.** End `spec` and `plan` with `/clear`, and run `run` in a dedicated session on
+  Haiku: the coordinator only runs commands and relays.
+- **One wake per event.** Agents report by file (`hsk finish`, `hsk done`, `hsk submit`), and `hsk wait`
+  loops over startup idle and early returns itself, so each report costs the coordinator one turn, not two
+  or three. The skills shrank with it: the run coordinator reads about 100 lines instead of 360.
+- **Budget check while it runs.** `tasks.py board` shows each task's cost against its budget (a note at 2x)
+  and the run total; `hsk wait` wakes the coordinator once at 3x, 6x and so on, so it can tell the person.
+  Nothing is stopped automatically.
 - **Judge cost per completed task, not per request.** If low effort needs extra turns or retries to
   finish, it is not cheaper.
 - **Gains flatten out.** Coding and long-horizon agentic work respond to `high` or `xhigh`. Simple
@@ -38,7 +61,7 @@ Cache writes cost 1.25x input for 5 minutes and 2x input for 1 hour. Cache reads
 ## Budget table
 
 Budgets on the sizing card come from this table unless the ledger has at least 5 runs of the same kind
-at that `tier:effort` (then use the `tasks.py stats` median). Assumptions: S-sized tasks, fresh agent,
+at that `tier:effort` (then use the `tasks.py stats` median). `hsk size` applies both rules. Assumptions: S-sized tasks, fresh agent,
 estimated figures, not measured, dated 2026-12-06; judge from measured data when the ledger has it.
 
 | Effort | Haiku | Sonnet | Opus |

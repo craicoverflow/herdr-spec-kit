@@ -23,7 +23,8 @@ The only code that parses or writes task lines. Standard library only, Python 3.
     tasks.py next <tasks-file> [--merged T4,T7]
     tasks.py get  <tasks-file> T<n>
     tasks.py set  <tasks-file> T<n> <key>=<value>...
-    tasks.py lint <tasks-file>
+    tasks.py lint <tasks-file> [--plan]
+    tasks.py table <tasks-file>
     tasks.py repos <tasks-file>
     tasks.py branch  <tasks-file> T<n> [--base <ref>]
     tasks.py restore <tasks-file> T<n>
@@ -33,7 +34,7 @@ The only code that parses or writes task lines. Standard library only, Python 3.
     tasks.py verify  <tasks-file> T<n>
     tasks.py cost    <tasks-file> T<n> --result pass|fail|timeout|exit
     tasks.py board   <tasks-file> [--watch] [--interval 2]
-    tasks.py stats   [--kind <k>]
+    tasks.py stats   [--kind <k>] [--role <role>]
 
 JSON goes to stdout, errors to stderr. Exit codes: 0 ok, 1 usage error or unknown task,
 2 grammar or lint errors, 3 tasks file not approved (next only), 4 git refused (branch, restore, reset),
@@ -295,6 +296,7 @@ class TasksFile:
             "tier": t.get("tier"),
             "effort": t.get("effort"),
             "advisor": t.get("advisor"),
+            "attempt_advisor": attempt_advisor(t),
             "kind": t.get("kind"),
             "worker": t.get("worker"),
             "group": [x.id for x in group],
@@ -342,7 +344,7 @@ class TasksFile:
 
 
 def emit(obj):
-    print(json.dumps(obj, indent=2, ensure_ascii=False))
+    print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
 
 
 def fail_grammar(tf):
@@ -491,7 +493,10 @@ def cmd_set(tf, tid, pairs):
     if t.get("status") == "running":
         os.makedirs(os.path.dirname(tf.handoff_path(t)), exist_ok=True)
     tf.write_line(t)
-    emit(tf.obj(t))
+    # Only what changed: the whole task object is `get`.
+    keys = [k for k in RUNNER_KEYS if k in given] + (["head"] if ("status", "done") in changes and t.get("head") else [])
+    keys += [k for k in ("owner", "tab", "term", "started") if ("status", "pending") in changes and k not in keys]
+    emit({"ok": True, "id": t.id, "checked": t.checked, "changed": {k: t.get(k) for k in keys}})
     return 0
 
 
@@ -631,9 +636,13 @@ def lint_group_tiers(tf):
     return out
 
 
-def lint(tf):
+def lint(tf, plan=False):
     errors = list(tf.errors)
     warnings = []
+    if plan:
+        e, w = lint_plan(tf)
+        errors.extend("plan: " + x for x in e)
+        warnings.extend("plan: " + x for x in w)
     for t in tf.lines:
         if t.id is None:
             continue
@@ -753,6 +762,171 @@ def lint(tf):
 
     emit({"ok": not errors, "errors": errors, "warnings": warnings})
     return 2 if errors else 0
+
+
+# The budget table of skills/run/cost-guidance.md (estimates, dated 2026-12-06).
+BUDGETS = {"low": (0.02, 0.25, 0.49), "medium": (0.02, 0.38, 0.76), "high": (0.04, 0.63, 1.26),
+           "xhigh": (0.06, 1.04, 2.08)}
+
+
+def table_budget(tier, effort, advisor):
+    """(budget, note) from the table. max, or an advisor, takes the next figure up."""
+    col = TIERS.index(tier)
+    order = [e for e in EFFORTS if e in BUDGETS]
+    note = None
+    if effort == "max":
+        return BUDGETS["xhigh"][col], "max has no figure: the xhigh one; say so in the brief"
+    i = order.index(effort)
+    if advisor != "none":
+        if i + 1 < len(order):
+            i += 1
+            note = "advisor: the next figure up (%s); say so in the brief" % order[i]
+        else:
+            note = "advisor: no figure above xhigh; say so in the brief"
+    return BUDGETS[order[i]][col], note
+
+
+def ledger_median(kind, tier, effort):
+    """(median dollars, n) of ledger worker lines for kind at tier:effort."""
+    vals = []
+    try:
+        with open(ledger_path(), encoding="utf-8") as f:
+            for raw in f:
+                try:
+                    e = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(e, dict) or e.get("role") not in (None, "worker"):
+                    continue
+                if (e.get("kind") or "none") == kind and e.get("tier") == tier and e.get("effort") == effort \
+                        and isinstance(e.get("dollars"), (int, float)):
+                    vals.append(e["dollars"])
+    except OSError:
+        pass
+    return (statistics.median(vals) if vals else None), len(vals)
+
+
+def size_card(factors, kind=None):
+    """The sizing card for six scores: tier, effort, advisor, budget and the tasks-line segments."""
+    c = dict(factors)
+    tier, effort, advisor, low_ok = sizing_mapping(c)
+    median, n = ledger_median(kind or "none", tier, effort)
+    if median is not None and n >= 5:
+        budget, source, note = round(median, 2), "ledger median, n=%d" % n, None
+    else:
+        budget, note = table_budget(tier, effort, advisor)
+        source = "table" + (" (ledger n=%d)" % n if n else "")
+    card = "D%d S%d V%d R%d N%d C%d → %s:%s · advisor %s · budget $%s" % (
+        c["D"], c["S"], c["V"], c["R"], c["N"], c["C"], tier, effort, advisor, ("%g" % budget))
+    segs = ["tier " + tier, "effort " + effort] + (["advisor " + advisor] if advisor != "none" else []) \
+        + (["kind " + kind] if kind else [])
+    out = {"card": card, "tier": tier, "effort": effort, "advisor": advisor, "budget": budget,
+           "budget_source": source, "segments": " · ".join(segs), "low_ok": low_ok}
+    if note:
+        out["note"] = note
+    return out
+
+
+def brief_title(text):
+    m = re.search(r"^# T\d+:\s*(.+)$", text, re.M)
+    return m.group(1).strip() if m else None
+
+
+def brief_size(text):
+    m = re.search(r"Size:\s*(XS|S|M|L|XL)\b", text)
+    return m.group(1) if m else None
+
+
+def cmd_table(tf):
+    """The plan's Tasks table, rendered from the tasks file and the briefs."""
+    if tf.errors:
+        return fail_grammar(tf)
+    rows = ["| ID | Title | Needs | Worker | Repo | Size | Tier | Gate |", "|---|---|---|---|---|---|---|---|"]
+    for t in tf.tasks():
+        try:
+            with open(tf.brief_path(t), encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            text = ""
+        tier = (t.get("tier") or "?") + (":" + t.get("effort") if t.get("effort") else "")
+        if t.get("advisor"):
+            tier += " + advisor " + t.get("advisor")
+        gate = t.get("gate") or "?"
+        gate = "cmd" if gate.startswith("cmd:") else gate
+        needs = ", ".join(n for n in (t.get("needs") or "").split(", ") if n) or "none"
+        rows.append("| [[%s-briefs/%s\\|%s]] | %s | %s | %s | `%s` | %s | %s | %s |" % (
+            tf.prefix, t.id, t.id, (brief_title(text) or "?").replace("|", "/"), needs, t.get("worker") or "-",
+            t.get("repo") or "?", brief_size(text) or "?", tier, gate))
+    print("\n".join(rows))
+    return 0
+
+
+SHELL_WORDS = {"!", "(", "{", "[", "[[", "test", "true", "false", "cd", "set", "export", "exec", "env", "time",
+               "source", ".", "if", "for", "while", "command", "builtin", "eval"}
+
+
+def gate_word(cmd):
+    """The program a cmd gate runs first, skipping VAR=value assignments; None for a shell keyword."""
+    for word in cmd.strip().split():
+        if "=" in word and not word.startswith(("-", "/", ".")) and word.split("=")[0].isidentifier():
+            continue
+        return None if word in SHELL_WORDS else word
+    return None
+
+
+def lint_plan(tf):
+    """Mechanical plan checks, so the plan reviewer reads them instead of re-deriving them."""
+    errors, warnings = [], []
+    for t in tf.tasks():
+        try:
+            for nid, _ in t.needs():
+                other = tf.by_id.get(nid)
+                if other is not None and other.n >= t.n:
+                    errors.append("%s: needs %s, which comes after it" % (t.id, nid))
+        except ValueError:
+            pass
+        gate = t.get("gate") or ""
+        if gate.startswith("cmd:"):
+            word = gate_word(gate[4:])
+            repo = tf.repo_abs(t.get("repo"))
+            if word and not shutil.which(word) and not (repo and os.path.exists(os.path.join(repo, word))):
+                warnings.append("%s: the gate's first word %r is not on PATH or in the repo; "
+                                "check the task creates it" % (t.id, word))
+        try:
+            with open(tf.brief_path(t), encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            continue
+        m = re.search(r"Branch:\s*`?([^`\s,]+)`?", text)
+        if m and m.group(1) != "none" and m.group(1) != tf.branch_name(t):
+            errors.append("%s: the brief's branch %s is not its group's branch %s; tasks that share a PR "
+                          "share a worker" % (t.id, m.group(1), tf.branch_name(t)))
+    plan = tf.doc_path("plans", "-plan.md")
+    if plan is None:
+        warnings.append("no plan file next to the tasks file")
+        return errors, warnings
+    with open(plan, encoding="utf-8") as f:
+        text = f.read()
+    m = re.search(r"^## Coverage\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+    if m is None:
+        errors.append("the plan has no '## Coverage' section")
+    else:
+        rows = [r for r in m.group(1).splitlines() if r.strip().startswith("|")][2:]
+        if not rows:
+            errors.append("the Coverage table has no rows")
+        for r in rows:
+            cells = [c.strip() for c in r.strip().strip("|").split("|")]
+            ids = re.findall(r"\bT\d+\b", cells[-1]) if cells else []
+            if len(cells) < 2 or not cells[0] or not ids:
+                errors.append("Coverage row with no task: %s" % r.strip())
+            for i in ids:
+                if i not in tf.by_id:
+                    errors.append("Coverage names %s, which is not a task" % i)
+        covered = {i for r in rows for i in re.findall(r"\bT\d+\b", r)}
+        for t in tf.tasks():
+            if t.id not in covered:
+                warnings.append("%s covers no acceptance criterion in the Coverage table" % t.id)
+    return errors, warnings
 
 
 def claude_trusted():
@@ -1106,6 +1280,31 @@ def run_check(tf, t, command, suffix, timeout):
     return code, log
 
 
+TAIL_LINES = 80
+ERROR_RE = re.compile(r"error|fail|traceback|exception|assert|panic|not found|denied|ENOSPC", re.I)
+
+
+def write_tail(log):
+    """<log>.tail.log beside the log: lines that look like errors, then the last 80 lines. Retry and
+    triage messages name the tail; the full log stays for the person."""
+    try:
+        with open(log, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    last = lines[-TAIL_LINES:]
+    head = len(lines) - len(last)
+    errors = [("%d: %s" % (i + 1, l)) for i, l in enumerate(lines[:head]) if ERROR_RE.search(l)][-40:]
+    out = []
+    if errors:
+        out += ["# Lines before the tail that look like errors (line: text)"] + errors + [""]
+    out += ["# The last %d of %d lines" % (len(last), len(lines))] + last
+    tail = log[:-len(".log")] + ".tail.log"
+    with open(tail, "w", encoding="utf-8") as f:
+        f.write("\n".join(out) + "\n")
+    return tail
+
+
 def cmd_gate(tf, tid, timeout):
     """Run a cmd gate. Output goes to a log, so the coordinator never has to read it."""
     if tf.errors:
@@ -1115,7 +1314,7 @@ def cmd_gate(tf, tid, timeout):
     if not gate.startswith("cmd:"):
         raise Usage("%s has no cmd gate" % tid)
     code, log = run_check(tf, t, gate[4:], "gate", timeout)
-    emit({"passed": code == 0, "exit": code, "log": log})
+    emit({"passed": code == 0, "exit": code, "log": log, "tail": write_tail(log)})
     return 0 if code == 0 else 5
 
 
@@ -1190,33 +1389,47 @@ def cmd_verify(tf, tid, timeout):
     return 0
 
 
-# Dollars per 1M tokens (input, output), dated 2026-12-06. Matches skills/run/cost-guidance.md.
-# Longest prefix wins. Haiku 5.5 is dearer for a request whose prompt exceeds 100k tokens.
-PRICES_DATE = "2026-12-06"
+# Dollars per 1M tokens (input, output), the long-prompt rate where there is one, and the cache-read
+# multiplier of the input price. Checked against platform.claude.com/docs/en/about-claude/pricing on
+# 2026-12-08; matches skills/run/cost-guidance.md. Longest prefix wins. Writes cost 1.25x input (5 min)
+# and 2x (1 hour) on every model. Reads cost 0.05x on Opus 5.5 and Sonnet 5.5, 0.025x on Fable and
+# Mythos 5.1 and 5.2, and 0.1x on every other model. Haiku 5.5 is dearer for a request whose prompt
+# exceeds 100k tokens, reads and writes included.
+PRICES_DATE = "2026-12-08"
 PRICES = (
-    ("claude-haiku-5-5", (0.10, 0.50), (0.50, 2.50)),
-    ("claude-sonnet-5-5", (2.0, 10.0), None),
-    ("claude-sonnet-5", (2.0, 10.0), None),
-    ("claude-sonnet-4-6", (3.0, 15.0), None),
-    ("claude-opus-5-5", (4.0, 20.0), None),
-    ("claude-opus-5", (5.0, 25.0), None),
-    ("claude-opus-4-8", (5.0, 25.0), None),
-    ("claude-opus-4-7", (5.0, 25.0), None),
-    ("claude-opus-4-6", (5.0, 25.0), None),
-    ("claude-fable-5-2", (8.0, 40.0), None),
+    ("claude-haiku-5-5", (0.10, 0.50), (0.50, 2.50), 0.1),
+    ("claude-haiku-4-5", (1.0, 5.0), None, 0.1),
+    ("claude-sonnet-5-5", (2.0, 10.0), None, 0.05),
+    ("claude-sonnet-5", (2.0, 10.0), None, 0.1),
+    ("claude-sonnet-4-6", (3.0, 15.0), None, 0.1),
+    ("claude-sonnet-4-5", (3.0, 15.0), None, 0.1),
+    ("claude-opus-5-5", (4.0, 20.0), None, 0.05),
+    ("claude-opus-5", (5.0, 25.0), None, 0.1),
+    ("claude-opus-4-8", (5.0, 25.0), None, 0.1),
+    ("claude-opus-4-7", (5.0, 25.0), None, 0.1),
+    ("claude-opus-4-6", (5.0, 25.0), None, 0.1),
+    ("claude-opus-4-5", (5.0, 25.0), None, 0.1),
+    ("claude-fable-5-2", (8.0, 40.0), None, 0.025),
+    ("claude-mythos-5-2", (8.0, 40.0), None, 0.025),
+    ("claude-fable-5-1", (10.0, 50.0), None, 0.025),
+    ("claude-mythos-5-1", (10.0, 50.0), None, 0.025),
+    ("claude-fable-5", (10.0, 50.0), None, 0.1),
+    ("claude-mythos-5", (10.0, 50.0), None, 0.1),
 )
 LONG_PROMPT = 100000
 
 
 def price_of(model, prompt_tokens):
+    """(input, output, cache-read multiplier) for a request, or None for an unknown model."""
     best = None
-    for prefix, base, long_rate in PRICES:
-        if (model or "").startswith(prefix) and (best is None or len(prefix) > len(best[0])):
-            best = (prefix, base, long_rate)
+    for row in PRICES:
+        if (model or "").startswith(row[0]) and (best is None or len(row[0]) > len(best[0])):
+            best = row
     if best is None:
         return None
-    _, base, long_rate = best
-    return long_rate if long_rate and prompt_tokens > LONG_PROMPT else base
+    _, base, long_rate, read = best
+    pin, pout = long_rate if long_rate and prompt_tokens > LONG_PROMPT else base
+    return pin, pout, read
 
 
 def parse_iso(value):
@@ -1282,6 +1495,30 @@ def follow_clear(first):
         seen.add(nxt)
 
 
+def subagent_files(path):
+    """The transcripts of a session's Claude Code subagents: <project>/<session>/subagents/*.jsonl."""
+    folder = os.path.join(path[:-len(".jsonl")], "subagents")
+    return sorted(glob.glob(os.path.join(glob.escape(folder), "**", "*.jsonl"), recursive=True))
+
+
+def transcript_files(first):
+    """Every transcript of a session: the /clear chain, each with its subagents' files."""
+    out = []
+    for path in follow_clear(first):
+        out.append(path)
+        out.extend(subagent_files(path))
+    return out
+
+
+def find_transcript(session):
+    """The first transcript file of a session id, or None."""
+    if not session:
+        return None
+    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    found = glob.glob(os.path.join(glob.escape(config), "projects", "*", glob.escape(session) + ".jsonl"))
+    return found[0] if found else None
+
+
 def read_file_requests(path, since, best):
     with open(path, encoding="utf-8", errors="replace") as f:
         for raw in f:
@@ -1316,8 +1553,8 @@ def call_dollars(r):
     rate = price_of(r["model"], r["input"] + r["read"] + r["w5"] + r["w1"])
     if rate is None:
         return None
-    pin, pout = rate
-    return (r["input"] * pin + r["w5"] * pin * 1.25 + r["w1"] * pin * 2 + r["read"] * pin * 0.05
+    pin, pout, read = rate
+    return (r["input"] * pin + r["w5"] * pin * 1.25 + r["w1"] * pin * 2 + r["read"] * pin * read
             + r["output"] * pout) / 1e6
 
 
@@ -1387,18 +1624,18 @@ def cmd_cost(tf, tid, result):
     except OSError:
         pass
     session = t.get("session")
-    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-    found = glob.glob(os.path.join(glob.escape(config), "projects", "*", glob.escape(session) + ".jsonl")) if session else []
-    entry = {"spec": spec, "tags": tags, "task": t.id, "kind": t.get("kind") or None, "repo": t.get("repo"),
+    found = find_transcript(session)
+    entry = {"spec": spec, "tags": tags, "role": "worker", "run": tf.prefix, "session": session or None,
+             "billing": billing(), "task": t.id, "kind": t.get("kind") or None, "repo": t.get("repo"),
              "attempt": len(tokens), "tier": tier or None, "effort": effort or None,
-             "advisor": t.get("advisor") or None, "requests": None, "input": None, "cache_write_5m": None,
+             "advisor": attempt_advisor(t), "requests": None, "input": None, "cache_write_5m": None,
              "cache_write_1h": None, "cache_read": None, "output": None, "dollars": None,
              "minutes": round((now_utc() - started).total_seconds() / 60, 1) if started else None,
              "result": result, "triage": t.get("triage") or None, "budget": budget}
     if not found:
         entry["note"] = "no transcript"
     else:
-        reqs = read_requests(follow_clear(found[0]), started)
+        reqs = read_requests(transcript_files(found), started)
         entry.update(requests=len(reqs), input=sum(r["input"] for r in reqs),
                      cache_write_5m=sum(r["w5"] for r in reqs), cache_write_1h=sum(r["w1"] for r in reqs),
                      cache_read=sum(r["read"] for r in reqs), output=sum(r["output"] for r in reqs))
@@ -1413,17 +1650,38 @@ def cmd_cost(tf, tid, result):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    print(json.dumps(entry, ensure_ascii=False))
+    # The ledger has the whole entry; the caller needs only this.
+    emit({k: entry.get(k) for k in ("task", "attempt", "result", "requests", "dollars", "budget")
+          if entry.get(k) is not None or k == "dollars"} | ({"note": entry["note"]} if "note" in entry else {}))
     return 0
+
+
+def billing():
+    """`[ledger] billing` from the config: subscription, api or cursor; None if unreadable."""
+    try:
+        import kitconfig
+        return kitconfig.Config().billing()
+    except Exception:
+        return None
+
+
+def attempt_advisor(t):
+    """The advisor of the task's latest attempt: its own `advisor` segment, else Opus when the ladder
+    moved it from haiku to sonnet (step 4c adds an Opus advisor), else None."""
+    if t.get("advisor"):
+        return t.get("advisor")
+    tiers = [a.split(":")[0] for a in (t.get("attempts") or "").split(">") if a]
+    if len(tiers) >= 2 and tiers[-1] == "sonnet" and "haiku" in tiers[:-1]:
+        return "opus"
+    return None
 
 
 def session_chain(session):
     """The session id and the ids of sessions that followed it through `/clear` (probe V3)."""
-    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-    found = glob.glob(os.path.join(glob.escape(config), "projects", "*", glob.escape(session) + ".jsonl"))
+    found = find_transcript(session)
     if not found:
         return [session]
-    return [os.path.basename(p)[:-len(".jsonl")] for p in follow_clear(found[0])]
+    return [os.path.basename(p)[:-len(".jsonl")] for p in follow_clear(found)]
 
 
 def read_json(path):
@@ -1435,9 +1693,9 @@ def read_json(path):
     return data if isinstance(data, dict) else None
 
 
-def board_lines(tf):
+def ledger_dollars(tf):
+    """({task: ledger dollars}, tasks with a ledger line) for this tasks file's spec."""
     spec = spec_info(tf)[0]
-    state = os.path.dirname(ledger_path())
     dollars, seen = {}, set()
     try:
         with open(ledger_path(), encoding="utf-8") as f:
@@ -1446,12 +1704,45 @@ def board_lines(tf):
                     e = json.loads(raw)
                 except ValueError:
                     continue
-                if isinstance(e, dict) and e.get("spec") == spec and e.get("task"):
+                if isinstance(e, dict) and e.get("spec") == spec and e.get("task") \
+                        and e.get("role") in (None, "worker"):
                     seen.add(e["task"])
                     d = e.get("dollars")
                     dollars[e["task"]] = dollars.get(e["task"], 0) + (d if isinstance(d, (int, float)) else 0)
     except OSError:
         pass
+    return dollars, seen
+
+
+def live_cost(tf, t, dollars, seen):
+    """(dollars, context percent) of a task: its ledger dollars, plus for a running task its status-line
+    session cost (following /clear) beyond what the ledger already holds."""
+    cost = dollars.get(t.id) if t.id in seen else None
+    pct = None
+    if t.get("status") == "running" and t.get("session"):
+        state = os.path.dirname(ledger_path())
+        recs = [read_json(os.path.join(state, "sessions", s + ".json")) for s in session_chain(t.get("session"))]
+        recs = [r for r in recs if r]
+        costs = [r["cost"] for r in recs if isinstance(r.get("cost"), (int, float))]
+        if costs:
+            ledger = dollars.get(t.id, 0)
+            cost = ledger + max(0, sum(costs) - ledger)
+        p = recs[-1].get("context_pct") if recs else None
+        pct = p if isinstance(p, (int, float)) else None
+    return cost, pct
+
+
+def brief_budget(tf, t):
+    try:
+        with open(tf.brief_path(t), encoding="utf-8") as f:
+            card = read_card(f.read())
+    except OSError:
+        return None
+    return card["budget"] if isinstance(card, dict) and card["budget"] > 0 else None
+
+
+def board_lines(tf):
+    dollars, seen = ledger_dollars(tf)
     tasks = tf.tasks()
     status = {t.id: t.get("status") for t in tasks}
     waits = {}
@@ -1468,27 +1759,39 @@ def board_lines(tf):
             waits[t.id] = "PR " + (verify_pr(tf, t) or "-")
         elif status[t.id] == "blocked":
             waits[t.id] = "person"
-    out = []
+    out = [run_header(tf)]
     for t in tasks:
-        cost = dollars.get(t.id) if t.id in seen else None
-        ctx = "-"
-        if status[t.id] == "running" and t.get("session"):
-            recs = [read_json(os.path.join(state, "sessions", s + ".json")) for s in session_chain(t.get("session"))]
-            recs = [r for r in recs if r]
-            costs = [r["cost"] for r in recs if isinstance(r.get("cost"), (int, float))]
-            if costs:
-                ledger = dollars.get(t.id, 0)
-                cost = ledger + max(0, sum(costs) - ledger)
-            pct = recs[-1].get("context_pct") if recs else None
-            if isinstance(pct, (int, float)):
-                ctx = "%d" % round(pct)
+        cost, pct = live_cost(tf, t, dollars, seen)
+        ctx = "-" if pct is None else "%d" % round(pct)
         tier = t.get("tier") or "?"
         if t.get("effort"):
             tier += ":" + t.get("effort")
+        note = waits.get(t.id, "")
+        budget = brief_budget(tf, t)
+        if cost is not None and budget and cost >= 2 * budget:
+            note = ("%s  " % note if note else "") + "%.1f× budget" % (cost / budget)
         out.append("%s  %s  %s  %s  ctx %s%%  %s" % (
-            t.id, status[t.id] or "pending", tier, "$-" if cost is None else "$%.2f" % cost, ctx,
-            waits.get(t.id, "")))
+            t.id, status[t.id] or "pending", tier, "$-" if cost is None else "$%.2f" % cost, ctx, note))
     return [l.rstrip() for l in out]
+
+
+def run_header(tf):
+    """The run's total from the session registry (hsk cost), every role included."""
+    try:
+        import ledger
+        import kitconfig
+        try:
+            billing = kitconfig.Config().billing()
+        except Exception:
+            billing = None
+        res, _ = ledger.run_cost(tf.prefix, billing)
+    except Exception:
+        return "%s  run total $-" % tf.prefix
+    roles = len(res["roles"])
+    if not roles:
+        return "%s  run total $-" % tf.prefix
+    more = "  + %d unpriced" % len(res["unpriced"]) if res["unpriced"] else ""
+    return "%s  run total $%.2f  %d roles%s" % (tf.prefix, res["dollars"], roles, more)
 
 
 def cmd_board(tf, watch, interval):
@@ -1505,8 +1808,9 @@ def cmd_board(tf, watch, interval):
         return 0
 
 
-def cmd_stats(kind):
-    """Print one text line per (kind, tier:effort) group of the ledger, largest first, at most 30."""
+def cmd_stats(kind, role=None):
+    """Print one text line per (kind, tier:effort) group of the ledger's worker lines, largest first, at
+    most 30. With a role: that role's lines (from the phase-end freezes), per model:effort."""
     path = ledger_path()
     try:
         with open(path, encoding="utf-8") as f:
@@ -1522,10 +1826,14 @@ def cmd_stats(kind):
             continue
         if not isinstance(e, dict):
             continue
-        k = e.get("kind") or "none"
+        r = e.get("role") or "worker"
+        if r != (role or "worker"):
+            continue
+        k = (e.get("kind") or "none") if r == "worker" else r
         if kind is not None and k != kind:
             continue
-        te = "%s:%s" % (e.get("tier"), e["effort"]) if e.get("effort") else str(e.get("tier"))
+        tier = e.get("tier") if r == "worker" else e.get("model")
+        te = "%s:%s" % (tier, e["effort"]) if e.get("effort") else str(tier)
         groups.setdefault((k, te), []).append(e)
 
     def nums(rows, key):
@@ -1582,6 +1890,9 @@ def main(argv=None):
     s.add_argument("pairs", nargs="+", metavar="key=value")
     s = sub.add_parser("lint", help="check the file and its briefs")
     s.add_argument("file")
+    s.add_argument("--plan", action="store_true", help="also the mechanical plan checks (Coverage, branches, needs order, gate programs)")
+    s = sub.add_parser("table", help="the plan's Tasks table, from the tasks file and the briefs")
+    s.add_argument("file")
     s = sub.add_parser("repos", help="each repo: tasks, Claude Code trust and ask rules")
     s.add_argument("file")
     s = sub.add_parser("branch", help="check out the task's branch, creating it if needed")
@@ -1616,12 +1927,13 @@ def main(argv=None):
     s.add_argument("--interval", type=float, default=2.0)
     s = sub.add_parser("stats", help="summarise the cost ledger per kind and tier:effort")
     s.add_argument("--kind", default=None)
+    s.add_argument("--role", default=None, help="a role's lines (spec, planner, coordinator...) per model:effort")
     try:
         a = p.parse_args(argv)
         if not a.cmd:
-            raise Usage("a command is required: next, get, set, lint, repos, branch, restore, reset, gate, gate-rule, verify, cost, board or stats")
+            raise Usage("a command is required: next, get, set, lint, table, repos, branch, restore, reset, gate, gate-rule, verify, cost, board or stats")
         if a.cmd == "stats":
-            return cmd_stats(a.kind)
+            return cmd_stats(a.kind, a.role)
         tf = TasksFile(a.file)
         if a.cmd == "next":
             merged = {m.strip() for m in a.merged.split(",") if m.strip()}
@@ -1648,7 +1960,9 @@ def main(argv=None):
             return cmd_cost(tf, a.id, a.result)
         if a.cmd == "board":
             return cmd_board(tf, a.watch, a.interval)
-        return lint(tf)
+        if a.cmd == "table":
+            return cmd_table(tf)
+        return lint(tf, a.plan)
     except Usage as e:
         print("tasks.py: %s" % e, file=sys.stderr)
         return 1

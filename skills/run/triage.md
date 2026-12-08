@@ -7,14 +7,16 @@ coordinator can pick the right next step. You never edit code, never run the gat
 
 - The task's brief.
 - The task's handoff, if there is one.
-- The last 200 lines of the gate log.
+- The gate-log tail your prompt names (error lines and the last 80). Read the full log beside it only
+  if the tail does not show the cause.
 - `git diff --stat` in the task's repo.
-- After a timeout or an exit with no gate log: the last 200 lines of `hc read <term>` if the agent
-  still exists, then the rest of the list above.
+- After a timeout or an exit with no gate log: the last 200 lines of `hc read <term>` if your prompt
+  names the worker's terminal, then the rest of the list above.
 
 ## Write
 
-Write `plans/<prefix>-handoffs/T<n>-triage.md`. Its FIRST LINE is exactly one of:
+Pipe your result to `python3 "$HSK" submit --out <the path your prompt gives>`. Its FIRST LINE is
+exactly one of:
 
 ```text
 class: brief
@@ -23,8 +25,8 @@ class: flaky
 class: capability
 ```
 
-Then at most one paragraph of reasons. Then run `hc send <coordinator> "triage: <path>"` and stop.
-Send nothing else and message nobody else.
+Then at most one paragraph of reasons. Then end your turn. Message nobody. Leave no background
+command or timer running.
 
 ## Classes
 

@@ -1,0 +1,745 @@
+"""Tests for the hsk commands that drive agents, against a fake hc and herdr-app (tests/fake_hc.py).
+
+Run from the repo root: python3 -m unittest discover -s tests -v
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_hsk import Env, write  # noqa: E402
+
+FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_hc.py")
+SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills", "run", "scripts")
+
+
+def run(argv, env):
+    p = subprocess.run(argv, capture_output=True, text=True, env=env)
+    assert p.returncode == 0, p.stderr
+    return p.stdout
+HEADER = ('---\ntype: tasks\ntitle: T\nstatus: approved\ncreated: 2026-12-08\nspec: "[[p-spec]]"\n'
+          'plan: "[[p-plan]]"\n---\n\n# Tasks\n\n')
+BRIEF = ("# T{n}: Task {n}\n\nSize: S.\n\n## Scope\n- Branch: `p/T{first}`, from `main`\n\n## Sizing\n"
+         "D0 S0 V0 R0 N0 C0 → haiku:low · advisor none · budget $0.10\noverride: test\n\n## Handoff\nx\n")
+DONE = "# T{n} handoff\n**Status:** done\n**PR:** none\n**What changed:** x\n"
+
+
+class Run(unittest.TestCase):
+    def setUp(self):
+        self.e = Env(self)
+        for prog in ("hc", "herdr-app"):
+            os.symlink(FAKE, os.path.join(self.e.bin, prog))
+        os.chmod(FAKE, 0o755)
+        self.fake = os.path.join(self.e.root, "fake.json")
+        self.e.env.update(HC_TERMINAL_ID="t0", HSK_POLL="0.01", HSK_START_SECONDS="0.3", FAKE_HC_STATE=self.fake,
+                          XDG_CONFIG_HOME=os.path.join(self.e.root, "xdg"))
+        self.spec_dir = os.path.join(self.e.root, "work")
+        self.plans = os.path.join(self.spec_dir, "plans")
+        self.handoffs = os.path.join(self.plans, "p-handoffs")
+        self.tasks = os.path.join(self.plans, "p-tasks.md")
+        self.rules([])
+
+    def rules(self, rules):
+        with open(self.fake, "w") as f:
+            json.dump({"terminals": {}, "rules": rules, "me": "t0"}, f)
+
+    def add_rules(self, rules):
+        s = self.state()
+        s["rules"] += rules
+        with open(self.fake, "w") as f:
+            json.dump(s, f)
+
+    def state(self):
+        with open(self.fake) as f:
+            return json.load(f)
+
+    def tasksfile(self, lines, first=None):
+        write(self.tasks, HEADER + "".join("- [ ] [[p-briefs/T%d]] · T%d · %s\n" % (i + 1, i + 1, l)
+                                           for i, l in enumerate(lines)))
+        for i in range(len(lines)):
+            write(os.path.join(self.plans, "p-briefs", "T%d.md" % (i + 1)),
+                  BRIEF.format(n=i + 1, first=(first or {}).get(i + 1, i + 1)))
+
+    def handoff(self, n):
+        return os.path.join(self.handoffs, "T%d.md" % n)
+
+    def report(self, n, text=None, status="done"):
+        """What a successful `hsk finish` leaves: the handoff and the report marker."""
+        return [[self.handoff(n), text or DONE.format(n=n)],
+                [os.path.join(self.handoffs, ".T%d.report" % n), {"status": status}]]
+
+    @staticmethod
+    def submitted(path, text):
+        """What `hsk submit --out path` leaves: the file and its marker."""
+        return [[path, text], [os.path.join(os.path.dirname(path), ".%s.ok" % os.path.basename(path)), {}]]
+
+    def sent(self):
+        return [x["text"] for x in self.state().get("sent", [])]
+
+    def runs(self, name):
+        return [r["argv"] for r in self.state()["log"] if r["argv"][:1] == ["run"] and name in r["argv"]]
+
+    def task(self, n):
+        p = subprocess.run([sys.executable, os.path.join(os.path.dirname(FAKE), "..", "skills", "run", "scripts",
+                                                         "tasks.py"), "get", self.tasks, "T%d" % n],
+                           capture_output=True, text=True, env=self.e.env)
+        return json.loads(p.stdout)
+
+    def hsk(self, *a, **kw):
+        code, out, err = self.e.hsk(*a, **kw)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def test_fresh_dispatch_wait_settle_pass(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "write": self.report(1), "status": "done",
+                     "turn_add": 1}])
+        out = self.hsk("dispatch", self.tasks, "T1")
+        self.assertEqual((out["event"], out["attempt"], out["term"]), ("started", "haiku:low", "f1"))
+        t = self.task(1)
+        self.assertEqual((t["status"], t["term"], t["owner"], t["session"]), ("running", "f1", "t0", out["session"]))
+        argv = self.state()["terminals"]["f1"]["argv"]
+        self.assertIn("--session-id", argv)
+        self.assertIn("ENABLE_CLAUDEAI_MCP_SERVERS=false", argv)
+        self.assertIn("Task: T1.", argv[-1])
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        self.assertIn("statusLine", settings)
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual((out["event"], out["ended"]), ("pass", "f1"))
+        self.assertEqual(self.task(1)["status"], "done")
+        self.assertEqual(self.state()["removed"], ["f1"])
+        reg = self.e.registry("p")
+        self.assertEqual([r["role"] for r in reg if not r.get("update")], ["coordinator", "worker"])
+
+    def group(self, e1, e2):
+        self.tasksfile(["worker W1 · repo . · tier haiku · effort %s · gate cmd:true · status pending" % e1,
+                        "needs T1 · worker W1 · repo . · tier haiku · effort %s · gate cmd:true · status pending" % e2],
+                       first={2: 1})
+
+    def test_handover_at_the_same_effort_clears_and_sends_next_task(self):
+        self.group("low", "low")
+        # The Next task message starts a turn a moment later, and ends it later still (#12: the wait's
+        # baseline is the turn read before the send, not a guess after it).
+        self.rules([{"on": "run", "name": "^t1-", "write": self.report(1), "status": "done", "turn_add": 1},
+                    {"on": "send", "match": "Next task", "delay": 0.05, "status": "working",
+                     "then": [{"delay": 0.3, "status": "done", "turn_add": 1, "write": self.report(2)}]}])
+        self.hsk("dispatch", self.tasks, "T1")
+        self.hsk("wait", self.tasks, "T1")
+        self.assertIn("kept", self.hsk("settle", self.tasks, "T1"))
+        out = self.hsk("dispatch", self.tasks, "T2")
+        self.assertEqual((out["event"], out["handover"], out["attempt"]), ("started", True, "haiku:low"))
+        sent = self.state()["sent"]
+        self.assertEqual([(x["text"][:6], x["raw"]) for x in sent], [("/clear", True), ("Follow", False)])
+        self.assertIn("Next task", sent[1]["text"])
+        with open(os.path.join(self.handoffs, ".T2.wait.json")) as f:
+            self.assertEqual(json.load(f)["turn"], 1)
+        self.assertEqual(self.task(2)["session"], self.task(1)["session"])
+        w = self.hsk("wait", self.tasks, "T2")
+        self.assertEqual(w["event"], "done", (w, self.state()))
+        self.assertNotIn("No report", " ".join(self.sent()))
+        self.assertEqual(self.hsk("settle", self.tasks, "T2")["ended"], "f1")
+
+    def test_handover_at_another_effort_starts_fresh_and_never_sends_effort(self):
+        self.group("low", "medium")
+        self.rules([{"on": "run", "name": "^t1-", "once": True, "write": self.report(1), "status": "done",
+                     "turn_add": 1},
+                    {"on": "run", "name": "^t2-", "status": "working"}])
+        self.hsk("dispatch", self.tasks, "T1")
+        self.hsk("wait", self.tasks, "T1")
+        self.hsk("settle", self.tasks, "T1")
+        out = self.hsk("dispatch", self.tasks, "T2")
+        self.assertEqual((out["event"], out["term"], out["attempt"]), ("started", "f2", "haiku:medium"))
+        self.assertNotIn("handover", out)
+        argv = self.state()["terminals"]["f2"]["argv"]
+        self.assertEqual(argv[argv.index("--effort") + 1], "medium")
+        self.assertEqual(self.state()["removed"], ["f1"])
+        self.assertFalse([x for x in self.sent() if x.startswith("/effort")])
+
+    def test_handover_that_does_not_take_starts_fresh(self):
+        self.group("low", "low")
+        self.rules([{"on": "run", "name": "^t1-", "once": True, "write": self.report(1), "status": "done",
+                     "turn_add": 1},
+                    {"on": "run", "name": "^t2-", "status": "working"}])
+        self.hsk("dispatch", self.tasks, "T1")
+        self.hsk("wait", self.tasks, "T1")
+        self.hsk("settle", self.tasks, "T1")
+        out = self.hsk("dispatch", self.tasks, "T2")  # the Next task message never starts a turn
+        self.assertEqual((out["event"], out["term"]), ("started", "f2"))
+        self.assertEqual(self.state()["removed"], ["f1"])
+
+    def test_handover_dialog(self):
+        self.group("low", "low")
+        self.rules([{"on": "run", "name": "^t1-", "write": self.report(1), "status": "done", "turn_add": 1},
+                    {"on": "send", "match": "Next task", "status": "blocked", "kind": "permission", "msg": "Bash(x)"}])
+        self.hsk("dispatch", self.tasks, "T1")
+        self.hsk("wait", self.tasks, "T1")
+        self.hsk("settle", self.tasks, "T1")
+        out = self.hsk("dispatch", self.tasks, "T2")
+        self.assertEqual((out["event"], out["kind"], out["handover"]), ("dialog", "permission", True))
+        self.assertEqual(self.task(2)["status"], "running")
+
+    def test_ladder_resume_at_higher_effort_triage_and_tier_up(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:false · status pending"])
+        triage = os.path.join(self.handoffs, "T1-triage.md")
+        self.rules([{"on": "run", "name": "^t1-", "once": True, "write": self.report(1), "status": "done",
+                     "turn_add": 1},
+                    # The resumed agent: startup idle, then its turn ends with a report a moment later.
+                    {"on": "run", "name": "^t1-", "once": True, "delay": 0.1, "status": "done", "turn_add": 1,
+                     "write": self.report(1)},
+                    {"on": "run", "name": "^triage-", "write": self.submitted(triage, "class: capability\nwrong\n"),
+                     "status": "done", "turn_add": 1},
+                    {"on": "run", "name": "^t1-", "status": "working"}])
+        out = self.hsk("dispatch", self.tasks, "T1")
+        session = out["session"]
+        self.e.transcript(session, ['{"type": "user"}'])
+        self.hsk("wait", self.tasks, "T1")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual((out["event"], out["attempt"], out["term"], out["resumed"]),
+                         ("retry", "haiku:medium", "f2", session))
+        argv = self.state()["terminals"]["f2"]["argv"]
+        self.assertEqual(argv[argv.index("--resume") + 1], session)
+        self.assertEqual(argv[argv.index("--effort") + 1], "medium")
+        self.assertNotIn("--session-id", argv)
+        self.assertIn("T1-gate.tail.log", argv[-1])
+        self.assertIn("f1", self.state()["removed"])
+        with open(os.path.join(self.handoffs, ".T1.wait.json")) as f:
+            self.assertEqual(json.load(f)["turn"], 0)  # a new terminal counts from 0
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual((out["event"], out["class"], out["attempt"]), ("escalated", "capability", "sonnet:medium"))
+        t = self.task(1)
+        self.assertEqual((t["attempts"], t["triage"]), (["haiku:low", "haiku:medium", "sonnet:medium"], None))
+        self.assertNotEqual(t["session"], session)
+        new = self.state()["terminals"][out["term"]]["argv"]
+        self.assertEqual(json.loads(new[new.index("--settings") + 1])["advisorModel"], "opus")
+        self.assertIn("Retry after triage (capability)", new[-1])
+        tri = self.runs("triage-t1")[0]
+        self.assertIn("--no-notify", tri)
+        self.assertIn("--disable-slash-commands", tri)
+        self.assertFalse([x for x in self.sent() if x.startswith("/effort")])
+        with open(os.path.join(self.e.state, "herdr-spec-kit", "ledger.jsonl")) as f:
+            results = [json.loads(x)["result"] for x in f.read().splitlines()]
+        self.assertEqual(results, ["fail", "fail"])
+
+    def test_resume_that_does_not_start_falls_back_to_a_fresh_agent(self):
+        # F: `claude --resume` fails (no conversation found, say): once, a fresh agent at the old effort.
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:false · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "once": True, "write": self.report(1), "status": "done",
+                     "turn_add": 1},
+                    {"on": "run", "name": "^t1-", "match": "--resume"},  # never starts a turn
+                    {"on": "run", "name": "^t1-", "status": "working"}])
+        session = self.hsk("dispatch", self.tasks, "T1")["session"]
+        self.e.transcript(session, ['{"type": "user"}'])
+        self.hsk("wait", self.tasks, "T1")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual((out["event"], out["attempt"], out["term"]), ("retry", "haiku:low", "f3"))
+        self.assertIn("resume did not start", out["note"])
+        argv = self.state()["terminals"]["f3"]["argv"]
+        self.assertNotIn("--resume", argv)
+        self.assertEqual(argv[argv.index("--effort") + 1], "low")
+        self.assertIn("T1-gate.tail.log", argv[-1])
+        t = self.task(1)
+        self.assertEqual((t["status"], t["attempts"], t["term"]), ("running", ["haiku:low", "haiku:low"], "f3"))
+        self.assertNotEqual(t["session"], session)
+        self.assertEqual(self.state()["removed"], ["f1", "f2"])
+
+    def test_workers_start_without_exit_notes(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "working"}])
+        self.hsk("dispatch", self.tasks, "T1")
+        self.assertIn("--no-notify", self.runs("t1-t1")[0])
+
+    def test_triage_brief_blocks(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        triage = os.path.join(self.handoffs, "T1-triage.md")
+        self.rules([{"on": "run", "name": "^t1-", "status": "working"},
+                    {"on": "run", "name": "^triage-", "write": self.submitted(triage, "class: brief\nthe brief is wrong\n"),
+                     "status": "done", "turn_add": 1}])
+        self.hsk("dispatch", self.tasks, "T1")
+        out = self.hsk("triage", self.tasks, "T1", "--result", "timeout")
+        self.assertEqual((out["event"], out["class"], out["why"]), ("blocked", "brief", "the brief is wrong"))
+        self.assertEqual((self.task(1)["status"], self.task(1)["triage"]), ("blocked", "brief"))
+
+    def test_wait_silent_nudge_then_failed(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "done", "turn_add": 1},
+                    {"on": "send", "status": "done", "turn_add": 1}])
+        self.hsk("dispatch", self.tasks, "T1")
+        out = self.hsk("wait", self.tasks, "T1")
+        self.assertEqual((out["event"], out["result"]), ("failed", "fail"))
+        self.assertIn("hsk.py triage", out["next"])
+        sent = self.state()["sent"]
+        self.assertEqual(len(sent), 1)
+        self.assertIn("finish", sent[0]["text"])
+
+    def test_wait_dialogs(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "working", "turn_add": 1}])
+        self.hsk("dispatch", self.tasks, "T1")
+        s = self.state()
+        s["terminals"]["f1"].update(status="blocked", kind="permission", msg="Bash(rm x)")
+        with open(self.fake, "w") as f:
+            json.dump(s, f)
+        out = self.hsk("wait", self.tasks, "T1")
+        self.assertEqual((out["event"], out["kind"]), ("dialog", "permission"))
+        self.assertIn("screen of f1", out["screen"])
+        self.assertEqual(self.task(1)["status"], "running")
+        s = self.state()
+        s["terminals"]["f1"].update(kind="question")
+        with open(self.fake, "w") as f:
+            json.dump(s, f)
+        self.hsk("wait", self.tasks, "T1")
+        self.assertEqual(self.task(1)["status"], "blocked")
+
+    def test_wait_raises_over_budget_once(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "working", "turn_add": 1}])
+        out = self.hsk("dispatch", self.tasks, "T1")
+        write(os.path.join(self.e.state, "herdr-spec-kit", "sessions", out["session"] + ".json"),
+              json.dumps({"cost": 0.35, "context_pct": 20}))
+        out = self.hsk("wait", self.tasks, "T1")
+        self.assertEqual((out["event"], out["ratio"], out["say"]), ("over_budget", 3.5, "T1 at 3.5× budget ($0.35 of $0.10)"))
+
+    def test_blocked_then_answer(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        blocked = "# T1 handoff\n**Status:** blocked\nwhich db?\n"
+        self.rules([{"on": "run", "name": "^t1-", "status": "done", "turn_add": 1,
+                     "write": self.report(1, blocked, "blocked")},
+                    {"on": "send", "match": "^postgres$", "status": "working", "turn_add": 0}])
+        self.hsk("dispatch", self.tasks, "T1")
+        out = self.hsk("wait", self.tasks, "T1")
+        self.assertEqual((out["event"], self.task(1)["status"]), ("blocked", "blocked"))
+        self.assertIn("which db?", out["why"])
+        out = self.hsk("answer", self.tasks, "T1", stdin="postgres\n")
+        self.assertEqual(self.task(1)["status"], "running")
+        self.assertEqual(self.state()["sent"][-1]["text"], "postgres")
+        import time
+        time.sleep(1.1)
+        self.add_rules([])
+        s = self.state()
+        s["terminals"]["f1"].update(status="done", turn=2)
+        with open(self.fake, "w") as f:
+            json.dump(s, f)
+        os.utime(self.handoff(1), (time.time() - 5, time.time() - 5))
+        self.add_rules([{"on": "send", "match": "No report", "status": "done", "turn_add": 1}])
+        out = self.hsk("wait", self.tasks, "T1")
+        self.assertEqual(out["event"], "failed")  # the old blocked handoff is not a new report
+
+    def test_trust_dialog_at_start(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "blocked", "kind": "permission",
+                     "msg": "Quick safety check: trust this folder"}])
+        out = self.hsk("dispatch", self.tasks, "T1")
+        self.assertEqual(out["event"], "trust")
+        t = self.task(1)
+        self.assertEqual((t["status"], t["attempts"], t["term"]), ("blocked", [], None))
+        self.assertEqual(self.state()["removed"], ["f1"])
+
+    def test_pr_gate(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate pr · status pending"])
+        write(os.path.join(self.e.root, "xdg", "herdr-spec-kit", "gates", "pr.md"), "Drive {pr} to green.\n")
+        gate = os.path.join(self.handoffs, "T1-gate.md")
+        self.rules([{"on": "run", "name": "^t1-", "status": "done", "turn_add": 1,
+                     "write": self.report(1, DONE.format(n=1).replace("none", "https://x/pull/1"))},
+                    {"on": "send", "match": "Drive https://x/pull/1 to green", "status": "done", "turn_add": 1,
+                     "write": self.submitted(gate, "gate: pass all green\n")}])
+        self.hsk("dispatch", self.tasks, "T1")
+        self.hsk("wait", self.tasks, "T1")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual((out["event"], out["pr"]), ("gate_sent", "https://x/pull/1"))
+        self.assertEqual(self.task(1)["pr"], "https://x/pull/1")
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "gate_pass")
+        self.assertEqual(self.hsk("settle", self.tasks, "T1", "--gate-result", "pass")["event"], "pass")
+
+    def test_pr_gate_without_rule_waits(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate pr · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "done", "turn_add": 1,
+                     "write": self.report(1, DONE.format(n=1).replace("none", "https://x/pull/1"))}])
+        self.hsk("dispatch", self.tasks, "T1")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual(out["event"], "waiting")
+        self.assertEqual(self.task(1)["status"], "waiting")
+
+    def test_finish(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status running"])
+        code, _, err = self.e.hsk("finish", self.tasks, "T1", "--status", "done", stdin="\n".join(["l"] * 16))
+        self.assertEqual(code, 1)
+        self.assertIn("at most 15", err)
+        out = self.hsk("finish", self.tasks, "T1", "--status", "blocked", stdin="# T1 handoff\nwhy: no access\n")
+        self.assertIn("timer", out["next"])
+        with open(self.handoff(1)) as f:
+            self.assertEqual(f.read(), "# T1 handoff\n**Status:** blocked\nwhy: no access\n")
+        code, _, err = self.e.hsk("finish", self.tasks, "T1", "--status", "done", stdin=DONE.format(n=1).replace("done", "blocked"))
+        self.assertEqual(code, 1)
+        self.hsk("finish", self.tasks, "T1", "--gate", "fail", stdin="CI red")
+        with open(os.path.join(self.handoffs, "T1-gate.md")) as f:
+            self.assertEqual(f.read(), "gate: fail CI red\n")
+
+    def test_finish_refuses_a_dirty_tree(self):
+        repo = os.path.join(self.e.root, "repo")
+        os.makedirs(repo)
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        write(os.path.join(repo, "a.txt"), "x")
+        self.tasksfile(["repo %s · tier haiku · effort low · gate cmd:true · status running" % repo])
+        code, _, err = self.e.hsk("finish", self.tasks, "T1", "--status", "done", stdin=DONE.format(n=1))
+        self.assertEqual(code, 1)
+        self.assertIn("a.txt", err)
+
+    def test_handoff_without_finish_is_not_a_report(self):
+        # #4: the worker wrote its handoff but `hsk finish` never passed (a dirty tree, say); its turn
+        # ends a moment later. That is a silent end, not done.
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "working", "write": [[self.handoff(1), DONE.format(n=1)]],
+                     "then": [{"delay": 0.2, "status": "done", "turn_add": 1}]},
+                    {"on": "send", "match": "No report", "status": "done", "turn_add": 1}])
+        self.hsk("dispatch", self.tasks, "T1")
+        out = self.hsk("wait", self.tasks, "T1")
+        self.assertEqual((out["event"], out["reason"]), ("failed", "silent"))
+
+    def test_finish_writes_the_report_marker_only_when_its_checks_pass(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status running"])
+        marker = os.path.join(self.handoffs, ".T1.report")
+        self.e.hsk("finish", self.tasks, "T1", "--status", "done", stdin="\n".join(["l"] * 16))
+        self.assertFalse(os.path.exists(marker))
+        self.hsk("finish", self.tasks, "T1", "--status", "done", stdin=DONE.format(n=1))
+        with open(marker) as f:
+            self.assertEqual(json.load(f)["status"], "done")
+
+    def test_busy_agent_is_not_nudged(self):
+        # #1: the agent ends its turn while a background command of its own runs (a review).
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "working"},
+                    {"on": "send", "match": "No report", "status": "done", "turn_add": 1}])
+        out = self.hsk("dispatch", self.tasks, "T1")
+        argv = self.state()["terminals"]["f1"]["argv"]
+        self.assertIn("HSK_BUSY=" + out["session"], argv)
+        # Keyed on the start session, not the terminal id: inside a tab the agent's own HC_TERMINAL_ID
+        # need not be the id the coordinator holds (D).
+        agent = {"HSK_BUSY": out["session"], "HC_TERMINAL_ID": "tab-terminal"}
+        self.hsk("busy", "on", env=agent)
+        s = self.state()
+        s["terminals"]["f1"].update(status="done", turn=1)
+        with open(self.fake, "w") as f:
+            json.dump(s, f)
+        p = subprocess.Popen([sys.executable, os.path.join(SCRIPTS, "hsk.py"), "wait", self.tasks, "T1"],
+                             stdout=subprocess.PIPE, text=True, env=self.e.env)
+        time.sleep(1.0)
+        self.assertIsNone(p.poll())
+        self.assertEqual(self.sent(), [])
+        # The review ends: the marker goes, the agent's next turn ends with its report.
+        self.hsk("busy", "off", env=agent)
+        s = self.state()
+        s["terminals"]["f1"].update(status="done", turn=2)
+        with open(self.fake, "w") as f:
+            json.dump(s, f)
+        write(os.path.join(self.handoffs, ".T1.report"), json.dumps({"status": "done", "ts": time.time()}))
+        out, _ = p.communicate(timeout=30)
+        self.assertEqual(json.loads(out)["event"], "done")
+        self.assertEqual(self.sent(), [])
+
+    def test_stale_busy_marker_is_ignored(self):
+        # E: the marker names a process that is gone: the turn end is silent after all. (Without the
+        # pid check, the wait would sit out the cap: 3 seconds here.)
+        self.e.config("agent_timeout_minutes = 0.05\n")
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "done", "turn_add": 1},
+                    {"on": "send", "match": "No report", "status": "done", "turn_add": 1}])
+        out = self.hsk("dispatch", self.tasks, "T1")
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        write(os.path.join(self.e.state, "herdr-spec-kit", "busy", out["session"]),
+              json.dumps({"pid": gone.pid, "ts": time.time()}))
+        out = self.hsk("wait", self.tasks, "T1")
+        self.assertEqual((out["event"], out["reason"]), ("failed", "silent"))
+
+    def test_answer_moves_the_cap(self):
+        # #2: a late answer gets a full window, not the rest of the attempt's.
+        self.e.config("agent_timeout_minutes = 1\n")
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "done", "turn_add": 1,
+                     "write": self.report(1, "# T1\n**Status:** blocked\nwhich db?\n", "blocked")},
+                    {"on": "send", "match": "^postgres$", "status": "working",
+                     "then": [{"delay": 0.3, "status": "done", "turn_add": 1, "write": self.report(1)}]}])
+        self.hsk("dispatch", self.tasks, "T1")
+        self.hsk("wait", self.tasks, "T1")
+        run([sys.executable, os.path.join(SCRIPTS, "tasks.py"), "set", self.tasks, "T1",
+             "started=2026-01-01T00:00:00Z"], self.e.env)
+        self.hsk("answer", self.tasks, "T1", stdin="postgres\n")
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+
+    def test_blocked_report_says_where_the_repo_is(self):
+        # #10: an agent kept on a block leaves the repo on its branch: say so, and how to restore.
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "done", "turn_add": 1,
+                     "write": self.report(1, "# T1\n**Status:** blocked\nno access\n", "blocked")}])
+        self.hsk("dispatch", self.tasks, "T1")
+        out = self.hsk("wait", self.tasks, "T1")
+        self.assertEqual(out["event"], "blocked")
+        self.assertIn("tasks.py restore %s T1" % self.tasks, out["restore"])
+        self.assertIn("branch", out)
+
+    def test_two_failed_starts_block_restore_and_leave_no_cost_line(self):
+        # #6 and #10: no agent is left, so the repo is restored; the registered sessions never ran.
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        out = self.hsk("dispatch", self.tasks, "T1")  # the fake agent never starts a turn
+        self.assertEqual(out["event"], "blocked")
+        self.assertIn("restored", out)
+        self.assertEqual(self.task(1)["status"], "blocked")
+        _, cost, _ = self.e.hsk("cost", "p")
+        self.assertNotIn("worker", [r["role"] for r in cost["roles"]])
+
+    def test_names_are_made_valid_for_hc(self):
+        # #3: hc 0.1.18 refuses upper case; the fake refuses it too.
+        self.e.config("[layout]\nagent_tabs = false\n")
+        brief = os.path.join(self.spec_dir, "specs", ".drafts", "HS-1-Home-brief.md")
+        write(brief, "x")
+        self.rules([{"on": "run", "status": "working"}])
+        out = self.hsk("agent", "start", "--role", "spec", "--run", "HS-1-Home", "--brief", brief)
+        self.assertEqual(out["event"], "started")
+        self.assertEqual(self.state()["terminals"]["f1"]["name"], "spec-hs-1-home")
+        self.assertIn("--no-notify", self.runs("spec-hs-1-home")[0])  # #9
+
+
+class PhaseAgents(unittest.TestCase):
+    setUp = Run.setUp
+    rules = Run.rules
+    state = Run.state
+    hsk = Run.hsk
+
+    def drafts(self, *p):
+        return os.path.join(self.spec_dir, "specs", ".drafts", *p)
+
+    def test_spec_agent_relay_and_approve(self):
+        self.e.config("[layout]\nagent_tabs = false\n")
+        brief = self.drafts("home-brief.md")
+        write(brief, "Short name: home\n")
+        ask = json.dumps({"event": "ask", "path": self.drafts("home-ask.md")})
+        done = json.dumps({"event": "done", "path": self.drafts("home-result.md")})
+        self.rules([{"on": "run", "name": "^spec-home", "status": "done", "turn_add": 1,
+                     "write": [[self.drafts("home-ask.md"), "Q: who is it for?\nGUESS: you"],
+                               [self.drafts("home-event.json"), ask]]},
+                    {"on": "send", "match": "^me, it's \\$5", "status": "done", "turn_add": 1,
+                     "write": [[self.drafts("home-result.md"), "Spec: specs/HS-1-home-spec.md"],
+                               [self.drafts("home-event.json"), done]]}])
+        out = self.hsk("agent", "start", "--role", "spec", "--run", "home", "--brief", brief)
+        self.assertEqual((out["event"], out["term"], out["tab"], out["model"]), ("started", "f1", "none", "opus"))
+        term = self.state()["terminals"]["f1"]
+        self.assertIn("CLAUDE_CODE_PROMPT_CACHE_TTL=1h", term["argv"])
+        self.assertIn("HSK_DRAFTS=" + self.drafts(), term["argv"])
+        self.assertTrue(term["argv"][-1].endswith("Coordinator: t0."))
+        dispatch = out["dispatch"]
+        out = self.hsk("agent", "wait", dispatch)
+        self.assertEqual((out["event"], out["text"]), ("ask", "Q: who is it for?\nGUESS: you"))
+        self.assertEqual(self.hsk("agent", "wait", dispatch)["event"], "ask")  # after a /clear: same event
+        out = self.hsk("agent", "reply", dispatch, "--wait", stdin="me, it's $5 `now`\n")
+        self.assertEqual((out["event"], out["text"]), ("done", "Spec: specs/HS-1-home-spec.md"))
+        self.assertEqual(self.state()["sent"][0]["text"], "me, it's $5 `now`")
+        spec = os.path.join(self.spec_dir, "specs", "HS-1-home-spec.md")
+        write(spec, "---\ntype: spec\nstatus: draft\n---\n# x\n")
+        out = self.hsk("approve", "spec", spec, "--dispatch", dispatch)
+        self.assertEqual((out["run"], out["ended"]), ("HS-1-home", "f1"))
+        with open(spec) as f:
+            self.assertIn("status: approved", f.read())
+        self.assertFalse(os.path.exists(self.drafts()))
+        self.assertTrue(os.path.exists(os.path.join(self.e.state, "herdr-spec-kit", "runs", "HS-1-home", "cost.json")))
+        _, cost, _ = self.e.hsk("cost", "HS-1-home")
+        self.assertIn("spec", [r["role"] for r in cost["roles"]])
+
+    def test_tabs_start_in_herdr_app(self):
+        brief = os.path.join(self.spec_dir, "plans", ".drafts", "p-brief.md")
+        write(brief, "x")
+        self.rules([{"on": "run", "name": "^plan-p", "status": "working"}])
+        out = self.hsk("agent", "start", "--role", "planner", "--run", "p", "--brief", brief)
+        self.assertEqual((out["tab"], out["model"], out["effort"]), ("tb-f1", "sonnet", "high"))
+        log = [r for r in self.state()["log"] if r["prog"] == "herdr-app"]
+        self.assertEqual(log[0]["argv"][:4], ["do", "tab.new", "--space", "s1"])
+        self.hsk("agent", "end", out["dispatch"])
+        self.assertIn(["do", "tab.close", "--id", "tb-f1", "--confirmed", "true"], [r["argv"] for r in self.state()["log"]])
+
+    def test_ask_and_done_inside_an_agent(self):
+        env = {"HSK_ROLE": "spec", "HSK_RUN": "home", "HSK_DRAFTS": self.drafts()}
+        out = self.hsk("ask", stdin="Q?", env=env)
+        self.assertIn("End your turn", out["next"])
+        with open(self.drafts("home-event.json")) as f:
+            self.assertEqual(json.load(f)["event"], "ask")
+        self.hsk("done", "--blocked", stdin="no repo access", env=env)
+        with open(self.drafts("home-event.json")) as f:
+            self.assertEqual(json.load(f)["event"], "blocked")
+        self.assertEqual(self.e.hsk("ask", stdin="")[0], 1)
+
+    def test_review_round_and_finish(self):
+        self.e.config("[layout]\nagent_tabs = false\n")
+        env = {"HSK_ROLE": "spec", "HSK_RUN": "home", "HSK_DRAFTS": self.drafts()}
+        spec = os.path.join(self.spec_dir, "specs", "HS-1-home-spec.md")
+        write(spec, "---\nstatus: draft\n---\n# x\n")
+        review = self.drafts("home-review-1.md")
+        self.rules([{"on": "run", "name": "^review-1-home", "status": "done", "turn_add": 1,
+                     "write": Run.submitted(review, "review: x\nBlockers\n  1. 1 AC: vague\nVerdict: fix blockers first\n")}])
+        out = self.hsk("review", "round", "1", "--target", "spec", spec, env=env)
+        self.assertEqual((out["event"], out["label"]), ("review", "claude"))
+        self.assertIn("1 AC: vague", out["text"])
+        run = [r["argv"] for r in self.state()["log"] if r["argv"][:1] == ["run"]][0]
+        self.assertIn("--no-notify", run)
+        self.assertIn("--disable-slash-commands", run)
+        self.assertIn("skills/review/spec.md", run[-1])
+        self.assertEqual(self.state()["removed"], ["f1"])
+        code, _, err = self.e.hsk("review", "round", "2", "--target", "spec", spec, env=env)
+        self.assertEqual(code, 1)
+        self.assertIn("still in", err)
+        out = self.hsk("review", "finish", "1", stdin="B1 accept: fair\n", env=env)
+        self.assertEqual(out["blockers"], {"accept": 1, "reject": 0})
+        self.assertEqual(os.listdir(self.drafts()), [])
+        reg = self.e.registry("home")
+        self.assertEqual([(r["role"], r.get("round")) for r in reg if not r.get("update")], [("spec-review", 1)])
+
+    def test_review_round_marks_its_agent_busy(self):
+        # #1: the spec agent ends its turn while the round runs; its terminal is busy until the end.
+        self.e.config("[layout]\nagent_tabs = false\n")
+        env = {"HSK_ROLE": "spec", "HSK_RUN": "home", "HSK_DRAFTS": self.drafts(), "HSK_BUSY": "s5"}
+        spec = os.path.join(self.spec_dir, "specs", "HS-1-home-spec.md")
+        write(spec, "---\nstatus: draft\n---\n# x\n")
+        review = self.drafts("home-review-1.md")
+        self.rules([{"on": "run", "name": "^review-1-home", "status": "working",
+                     "then": [{"delay": 0.8, "status": "done", "turn_add": 1,
+                               "write": Run.submitted(review, "review: x\nVerdict: approve\n")}]}])
+        e = dict(self.e.env, **env)
+        p = subprocess.Popen([sys.executable, os.path.join(SCRIPTS, "hsk.py"), "review", "round", "1", "--target",
+                              "spec", spec], stdout=subprocess.PIPE, text=True, env=e)
+        busy = os.path.join(self.e.state, "herdr-spec-kit", "busy", "s5")
+        seen = False
+        for _ in range(60):
+            seen = seen or os.path.exists(busy)
+            if p.poll() is not None:
+                break
+            time.sleep(0.05)
+        out, _ = p.communicate(timeout=30)
+        self.assertTrue(seen)
+        self.assertFalse(os.path.exists(busy))
+        # C: already busy when the reviewer is started.
+        self.assertEqual([r["busy"] for r in self.state()["log"] if "review-1-home" in r["argv"]], [["s5"]])
+        self.assertEqual(json.loads(out)["event"], "review")
+
+    def test_own_drafts_only(self):
+        # #14: `auth` must not catch `auth-tokens-*`.
+        self.e.config("[layout]\nagent_tabs = false\n")
+        for name in ("auth-brief.md", "auth-result.md", "auth-review-1.md", ".auth-review-1.md.ok",
+                     "auth-tokens-brief.md", "auth-tokens-review-1.md", "auth-dispatch.md"):
+            write(self.drafts(name), "term: f9\nrun: auth\n" if name == "auth-dispatch.md" else "x")
+        self.hsk("agent", "end", self.drafts("auth-dispatch.md"))
+        self.assertEqual(sorted(os.listdir(self.drafts())), ["auth-tokens-brief.md", "auth-tokens-review-1.md"])
+        env = {"HSK_ROLE": "spec", "HSK_RUN": "auth", "HSK_DRAFTS": self.drafts()}
+        spec = os.path.join(self.spec_dir, "specs", "auth-spec.md")
+        write(spec, "---\nstatus: draft\n---\n")
+        self.rules([{"on": "run", "status": "working"}])
+        code, _, err = self.e.hsk("review", "round", "1", "--target", "spec", spec, "--timeout", "1", env=env)
+        self.assertNotIn("still in", err)
+
+    def test_idea_agent_gets_the_skill_by_path(self):
+        # #16: the capped skills list may hide the skill's name.
+        self.e.config("[layout]\nagent_tabs = false\n")
+        brief = self.drafts("idea1-brief.md")
+        write(brief, "an idea")
+        self.rules([{"on": "run", "status": "working"}])
+        self.hsk("agent", "start", "--role", "idea", "--run", "idea1", "--brief", brief)
+        prompt = self.state()["terminals"]["f1"]["argv"][-1]
+        kit = os.path.normpath(os.path.join(SCRIPTS, "..", "..", ".."))
+        self.assertIn("Read %s/skills/idea-refine/SKILL.md" % kit, prompt)
+        self.assertNotIn("herdr-spec-kit:idea-refine", prompt)
+
+
+    def test_bundle(self):
+        spec = os.path.join(self.spec_dir, "specs", "p-spec.md")
+        base = os.path.join(self.spec_dir, "specs", "base-spec.md")
+        write(spec, "---\nstatus: approved\ntags: []\n---\nBuilds on [[base-spec]].\n")
+        write(base, "the base\n")
+        code, text, _ = self.e.hsk("bundle", "--spec", spec)
+        self.assertEqual(code, 0)
+        self.assertIn("===== builds on: %s =====\nthe base" % base, text)
+        self.assertIn("===== profile Review checks =====", text)
+        Run.tasksfile(self, ["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        write(os.path.join(self.plans, "p-plan.md"), "# plan\n## Coverage\n| a | T1 |\n")
+        code, text, _ = self.e.hsk("bundle", "--plan", os.path.join(self.plans, "p-plan.md"))
+        self.assertIn("===== brief: ", text)
+        self.assertIn("===== tasks.py lint --plan =====", text)
+
+    def test_baseline_runs_on_a_clone(self):
+        repo = os.path.join(self.e.root, "repo")
+        os.makedirs(repo)
+        for c in (["init", "-q"], ["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x"]):
+            subprocess.run(["git", "-C", repo] + c, check=True)
+        os.makedirs(self.spec_dir)
+        p = subprocess.run([sys.executable, os.path.join(os.path.dirname(FAKE), "..", "skills", "run", "scripts", "hsk.py"),
+                            "baseline", "--repo", repo, "--", "echo hi && pwd && exit 3"],
+                           capture_output=True, text=True, env=self.e.env, cwd=self.spec_dir)
+        out = json.loads(p.stdout)
+        self.assertEqual(out["exit"], 3)
+        self.assertEqual(out["tail"][0], "hi")
+        self.assertNotEqual(out["tail"][1], repo)
+        self.assertTrue(out["log"].startswith(os.path.join(self.spec_dir, "logs")))
+
+    def test_size_errors(self):
+        self.assertEqual(self.e.hsk("size", "D1", "S0", "V1", "R0", "N0", "X1")[0], 1)
+        self.assertEqual(self.e.hsk("size", "D1", "D0", "V1", "R0", "N0", "C1")[0], 1)
+
+
+class NoToml(unittest.TestCase):
+    """#11: on Python 3.9 and 3.10 with no tomli, commands inside agents still work."""
+
+    def setUp(self):
+        self.e = Env(self)
+        self.e.config('[review]\nargv = ["claude", "--model", "sonnet"]\n')
+
+    def hsk(self, *args, env=None, stdin=None, script=None):
+        script = script or os.path.join(SCRIPTS, "hsk.py")
+        code = ("import sys, runpy; sys.modules['tomllib'] = None; sys.modules['tomli'] = None; "
+                "sys.path.insert(0, %r); sys.argv = [%r] + sys.argv[1:]; runpy.run_path(%r, run_name='__main__')"
+                % (os.path.dirname(script), script, script))
+        e = dict(self.e.env, **(env or {}))
+        p = subprocess.run([sys.executable, "-c", code] + list(args), capture_output=True, text=True, env=e,
+                           input=stdin)
+        return p.returncode, p.stdout, p.stderr
+
+    def test_agent_side_commands_need_no_toml(self):
+        d = os.path.join(self.e.root, "d")
+        env = {"HSK_ROLE": "spec", "HSK_RUN": "k", "HSK_DRAFTS": d}
+        self.assertEqual(self.hsk("ask", env=env, stdin="Q?")[0], 0)
+        self.assertEqual(self.hsk("done", env=env, stdin="R")[0], 0)
+        self.assertEqual(self.hsk("submit", "--out", os.path.join(d, "x.md"), stdin="y")[0], 0)
+
+    def test_agents_get_the_config_as_json(self):
+        code, out, err = self.e.hsk("argv", "--role", "spec", "--run", "k", "--prompt", "p")
+        argv = json.loads(out)["argv"] if isinstance(out, str) else out["argv"]
+        js = [a for a in argv if a.startswith("HSK_CONFIG_JSON=")][0].split("=", 1)[1]
+        self.assertEqual(json.loads(js)["review"]["argv"], ["claude", "--model", "sonnet"])
+        code, out, err = self.hsk("argv", "--role", "plan-review", "--run", "k", "--prompt", "p",
+                                  env={"HSK_ROLE": "spec", "HSK_CONFIG_JSON": js})
+        self.assertEqual(code, 0, err)
+        self.assertIn("sonnet", json.loads(out)["argv"])
+
+    def test_review_scripts_read_the_config_from_json(self):
+        # G: profiles.py and reviewers.py run inside the spec agent and the planner.
+        review_scripts = os.path.join(os.path.dirname(os.path.dirname(SCRIPTS)), "review", "scripts")
+        profiles = os.path.join(self.e.root, "profiles")
+        write(os.path.join(profiles, "k8s.md"), "---\ntype: profile\ntags: [k8s]\n---\n## Spec\nx\n")
+        js = json.dumps({"review": {"argv": ["agent", "-p"]}, "profiles": {"dirs": [profiles]}})
+        env = {"HSK_CONFIG_JSON": js}
+        code, out, err = self.hsk("list", env=env, script=os.path.join(review_scripts, "profiles.py"))
+        self.assertEqual(code, 0, err)
+        self.assertEqual([p["file"] for p in json.loads(out)], ["k8s.md"])
+        code, out, err = self.hsk("info", "--round", "1", env=env, script=os.path.join(review_scripts, "reviewers.py"))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["program"], "agent")
+
+    def test_coordinator_commands_say_what_is_missing(self):
+        code, out, err = self.hsk("cost", "k")
+        self.assertEqual(code, 2)
+        self.assertIn("needs Python 3.11+ or the tomli package", err)
+
+
+if __name__ == "__main__":
+    unittest.main()
