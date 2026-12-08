@@ -41,6 +41,12 @@ Cache writes cost 1.25x input for 5 minutes and 2x input for 1 hour. Cache reads
   fires later re-writes the agent's whole context (0.10.0 run: $0.85 for one `sleep 900`).
 - **One phase per session.** End `spec` and `plan` with `/clear`, and run `run` in a dedicated session on
   Haiku: the coordinator only runs commands and relays.
+- **One wake per event.** Agents report by file (`hsk finish`, `hsk done`, `hsk submit`), and `hsk wait`
+  loops over startup idle and early returns itself, so each report costs the coordinator one turn, not two
+  or three. The skills shrank with it: the run coordinator reads about 100 lines instead of 360.
+- **Budget check while it runs.** `tasks.py board` shows each task's cost against its budget (a note at 2x)
+  and the run total; `hsk wait` wakes the coordinator once at 3x, 6x and so on, so it can tell the person.
+  Nothing is stopped automatically.
 - **Judge cost per completed task, not per request.** If low effort needs extra turns or retries to
   finish, it is not cheaper.
 - **Gains flatten out.** Coding and long-horizon agentic work respond to `high` or `xhigh`. Simple
@@ -51,7 +57,7 @@ Cache writes cost 1.25x input for 5 minutes and 2x input for 1 hour. Cache reads
 ## Budget table
 
 Budgets on the sizing card come from this table unless the ledger has at least 5 runs of the same kind
-at that `tier:effort` (then use the `tasks.py stats` median). Assumptions: S-sized tasks, fresh agent,
+at that `tier:effort` (then use the `tasks.py stats` median). `hsk size` applies both rules. Assumptions: S-sized tasks, fresh agent,
 estimated figures, not measured, dated 2026-12-06; judge from measured data when the ledger has it.
 
 | Effort | Haiku | Sonnet | Opus |

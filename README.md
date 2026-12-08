@@ -7,7 +7,8 @@ dispatches each task, serially and in dependency order, to the cheapest capable 
 gate, on failure gives the same agent a debugging protocol and one effort level up, then has a cheap triage agent classify the failure before it escalates (at most 3 worker attempts), and records status in the tasks file. It drives agents with the Herdr Core
 `hc` CLI. Each task agent is a sub-agent of the coordinator (`hc run --parent`), so it nests under
 the coordinator in the agents list and has no tab of its own. Agents never create new spaces. They
-report back with `hc send`. It does not depend on `herdr-task`.
+report by writing a file with an `hsk` command, and the coordinator wakes once when the agent's turn
+ends. It does not depend on `herdr-task`.
 
 ## Install
 
@@ -77,6 +78,28 @@ A task line may carry `verify cmd:<command>`: a check that runs after the task's
 It is not a gate. When the run waits on merges it also checks each such PR, runs `tasks.py verify` once
 merged, and records `verified`. A failing check blocks the task and names its log; nothing is rolled back.
 The run is not complete until every `verify` has passed.
+
+### The hsk command
+
+`skills/run/scripts/hsk.py` holds the kit's mechanics, so no model follows a recipe or reads the config. The
+skills call it; you rarely need to. Every command reads the config itself, prints one line of compact JSON
+and exits non-zero with a one-line reason. `tasks.py` stays the only reader and writer of the tasks file.
+
+| Commands | Used by |
+|---|---|
+| `dispatch`, `wait`, `settle`, `triage`, `answer`, `end` | the `run` coordinator: start a task (fresh or hand-over), wait for its report, run the gate and the failure ladder |
+| `agent start\|wait\|reply\|end`, `approve` | the `spec`, `plan` and idea-refine coordinators |
+| `ask`, `done`, `review round\|finish`, `bundle`, `size`, `baseline` | the spec agent and the planner |
+| `finish`, `submit` | workers, triage and reviewers, to report by file |
+| `argv`, `cost`, `link` | building an agent's command, the cost ledger |
+
+`hsk wait` and `hsk agent wait` loop over startup idle, `working` and early returns themselves and come back
+only on a report, a dialog, an exit, a silent turn end after one nudge, a cap, or (for workers) a task at 3x
+its budget. How `run` uses them: [docs/run.md](docs/run.md).
+
+Agent CLIs are described in one table, `skills/run/scripts/adapters.py`: `claude`, the Cursor `agent` and
+`codex`. Only the `claude` row is verified. Unknowns in the others are marked `[verify]` there and fall back
+to the configured argv as it is.
 
 ## Status
 
@@ -202,11 +225,12 @@ argv = ["<other cli>", "--model", "<model id>"]
 
 **Any reviewer CLI** must start an interactive agent with the prompt as its first message, read and
 write files (including the review instructions in the plugin folder, outside the spec folder), and run
-`hc send`, all without stopping for approval. Its sandbox must not block `hc`.
+`python3 "$HSK" bundle` and `submit`, all without stopping for approval.
 Run it once by hand in the spec folder first, to get past first-run sign-in and folder trust
 prompts. Codex needs `--no-daemon`, or its commands run outside `hc`. A reviewer that cannot do
 this fails its round, after up to 20 minutes. A CLI that does not report its status to `hc` takes
-the full 20 minutes to fail, because its dialogs are not detected.
+the full 20 minutes to fail, because its dialogs are not detected; its review is accepted once the
+file has stayed in place for a few polls.
 
 ### How spec review rounds work
 

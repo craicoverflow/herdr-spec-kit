@@ -46,19 +46,22 @@ override that names a missing file does the same: it never falls back to a weake
 
 ## What the run skill does with it
 
-When a task's agent reports `done:` and its handoff names a PR URL, the run skill:
+When a task's agent reports done and its handoff names a PR URL, `hsk settle`:
 
 1. Records the URL as `pr <url>` in the tasks file.
 2. Reads the rule file chosen by the lookup above and replaces every `{pr}` with the URL.
 3. Sends the text to the same agent with `hc send`.
-4. Waits for the agent to reply with `gate: pass` or `gate: fail <why>`.
-5. Treats that reply as a claim, and checks the PR state itself where it can (for example with `gh pr view`).
+
+Then `hsk wait` waits for the agent's answer, `hsk finish <tasks> T<n> --gate pass|fail` with the
+reason on stdin, which writes `T<n>-gate.md` beside the handoff. The coordinator treats it as a claim,
+checks the PR state itself where it can (for example with `gh pr view`), and runs
+`hsk settle --gate-result pass|fail`.
 
 The wait is bounded by `[gates.pr] timeout_minutes` in `~/.config/herdr-spec-kit/config.toml`
 (default 120). If the agent does not reply in time, the attempt fails and the run skill sends it to
 triage, with no same-agent retry.
 
-The agent sends one report for the gate: `gate: pass`, or `gate: fail <why>`. If your rule asks the agent to
+The agent gives one answer for the gate: pass, or fail and why. If your rule asks the agent to
 keep checking for a long time, that is a long-running rule. A rule that ran 90 seconds against a stub `gh` showed as
 `working` in `hc wait` the whole time (see [e2e-review-report.md](e2e-review-report.md)); a rule that runs for an hour
 is untested, so keep the rule short, or split it up.

@@ -21,6 +21,7 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `triage.effort` | Effort the triage agent starts with (`--effort`; `[triage] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `low` |
 | `spec.model` | Model the `spec` skill starts its spec agent on (`--model`); the agent interviews the person through the coordinator, then drafts | `opus` |
 | `spec.effort` | Effort the spec agent starts with (`--effort`; `[spec] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `medium` |
+| `idea.model`, `idea.effort` | Model and effort of the idea-refine agent a Haiku coordinator starts | `sonnet`, `high` |
 | `review.argv` | Command that starts the reviewer (the prompt is appended last) | `["claude","--model","sonnet","--effort","medium"]`, Sonnet 5.5 at medium; use Opus for a hard or high-stakes spec (or `["agent","--model","gpt-5.6-sol-medium"]` for the Cursor agent CLI) |
 | `profiles.dirs` | Folders searched (recursively) for domain profile files. Unset means `~/.config/herdr-spec-kit/profiles/` and `profiles/` in the current working folder; setting it replaces both; relative entries resolve against the current working folder | unset |
 | `workers.extra_args` | Extra `claude` arguments appended to every worker the `run` skill starts (after `--model`/`--effort`, before the prompt) | `[]` |
@@ -33,7 +34,10 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `agent_timeout_minutes` | How long one attempt may run before it fails (then triage); also the wait timeout | `60` |
 | `gates.pr.timeout_minutes` | How long the `run` skill waits for a `pr` gate rule to report | `120` |
 
-Role effort (`[planner] effort`, `[spec] effort`, `[triage] effort`) is in config. Worker effort is not: the `plan` skill
+The skills never read this file: `hsk` (`skills/run/scripts/hsk.py`) and `tasks.py` read it each time they run, so
+a change applies to the next agent started.
+
+Role effort (`[planner] effort`, `[spec] effort`, `[idea] effort`, `[triage] effort`) is in config. Worker effort is not: the `plan` skill
 sets it on each task. Always use the current model of each
 tier, never an older one. See `../run/cost-guidance.md` for rates, and re-verify the pricing there
 before relying on it.
@@ -109,6 +113,10 @@ effort = "low"
 [spec]
 model = "opus"
 effort = "medium"
+
+[idea]
+model = "sonnet"
+effort = "high"
 
 [review]
 argv = ["claude", "--model", "sonnet", "--effort", "medium"]

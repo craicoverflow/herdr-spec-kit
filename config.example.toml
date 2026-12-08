@@ -67,6 +67,12 @@ effort = "high"
 model = "sonnet"
 effort = "low"
 
+# Model and effort for the idea-refine agent a Haiku coordinator starts (relay.md).
+# Default when unset: model "sonnet", effort "high"
+# [idea]
+# model = "sonnet"
+# effort = "high"
+
 # Model and effort for the spec agent that the spec skill starts: it interviews you through the
 # coordinator, then drafts the spec. Passed as `--model` and `--effort`.
 # Default effort when unset: "medium"
@@ -76,7 +82,7 @@ effort = "medium"
 
 # The command that starts the reviewer in Herdr. The review prompt is appended as the last
 # argument. The argv must start an interactive agent that can run shell commands, because the
-# reviewer calls `hc send` to report back.
+# reviewer runs `python3 "$HSK" bundle` and `submit` to read its inputs and write the review.
 # Default when unset: ["claude", "--model", "sonnet", "--effort", "medium"]
 # Use Opus (set argv here, or a [[review.rounds]] entry) for a hard or high-stakes spec.
 # Domain profiles: user-written .md files (frontmatter `type: profile` and `tags`) found
@@ -95,7 +101,7 @@ argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 # ignore them and always use `argv`, so don't put `{prompt}` in `argv`.
 #   argv   `{prompt}`, at most once, marks where the prompt goes; without it, the prompt is last.
 #   label  names the reviewer in the review log. Default: the first argv item.
-# A non-Claude CLI must be able to write a file and run `hc send` without stopping to ask.
+# A non-Claude CLI must be able to run `python3 "$HSK" ...` without stopping to ask.
 #
 # EXAMPLE ONLY. The model IDs are not verified and the flags were not run here. Check both against
 # your installed CLIs before you uncomment this.
@@ -105,7 +111,7 @@ argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 # argv = ["agy", "--model", "gemini-4-neon", "--prompt-interactive", "{prompt}"]
 #
 # [[review.rounds]]   # round 2. hc needs Codex to run with --no-daemon. Add your approval and
-#                     # sandbox flags, so that it can run `hc send` without asking.
+#                     # sandbox flags, so that it can run `python3 "$HSK" ...` without asking.
 # label = "sol"
 # argv = ["codex", "--no-daemon", "--model", "gpt-6.2-sol", "{prompt}"]
 # END rounds example
