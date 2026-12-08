@@ -8,6 +8,10 @@ logic-heavy, cross-module or risky work. Say why in one line. Write the request 
 then start the reviewer as your own sub-agent (SKILL.md, Ground rules), with `--no-notify` because you wait on
 it anyway:
 
+Run `python3 "$HSK" busy on` first, and `python3 "$HSK" busy off` once the reviewer is ended (also when
+it fails): while you wait, possibly across ended turns, the coordinator then neither nudges you nor
+counts a turn end as a silent finish.
+
 ```sh
 sh=$(python3 "$HSK" argv --role code-review --run "$HSK_RUN" --task T<n> --effort <low|medium> \
     --prompt-file <request file> --print sh) &&
@@ -36,4 +40,4 @@ started you: the coordinator always sends them (a brief itself never names them)
 then looks in the repo and its parent folder.
 
 Wait as in `../run/hc-wait.md` (the review file is the report), for at most 20 minutes, then end the
-reviewer. Fix what you agree with as new commits; say in the handoff what you did not take and why.
+reviewer and run `python3 "$HSK" busy off`. Fix what you agree with as new commits; say in the handoff what you did not take and why.

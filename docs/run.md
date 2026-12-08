@@ -11,16 +11,24 @@ Tasks with the same `worker` run on one agent, in order, on one branch with one 
 runs at its own effort.
 
 Every worker is an `hc` child of the coordinator (`--parent`, `--keep`, `--outlive-parent`), so it
-shows in the coordinator's trail and survives a restarted coordinator. It has no tab.
+shows in the coordinator's trail and survives a restarted coordinator. It has no tab. Every agent
+`hsk` waits on or ends (workers, triage, reviewers, phase agents) starts with `--no-notify`: `hsk`
+already reports its end, and exit notes would arrive in the coordinator as extra turns (probe 2).
+Terminal names are made valid for `hc` (lower case, 1 to 32 of `a-z 0-9 - _ .`).
+
+No `/effort` is ever sent to an agent: it saves the level as the person's default for that model in
+`~/.claude/settings.json` (probe V1). An effort change starts a process with `--effort`.
 
 ## hsk dispatch
 
 1. `tasks branch` with the base from the brief's Branch line. Git refusing (usually uncommitted
    changes) blocks the task. Nothing is stashed or reset.
-2. **Hand-over** when the group's agent is alive and owned by this coordinator: `/clear` (unless the
-   task has `carry`), `/effort <level>` when the effort differs, then the "Next task" message. Slash
-   commands go without `HC_TERMINAL_ID`, so `hc send` does not wrap them (probe V1). The session id
-   is the group's. An agent owned by another coordinator terminal is ended and a new one started.
+2. **Hand-over** when the group's agent is alive, owned by this coordinator and at the same effort
+   as the next task: `/clear` (unless the task has `carry`), then the "Next task" message. `/clear`
+   goes without `HC_TERMINAL_ID`, so `hc send` does not wrap it (probe V1). The session id is the
+   group's. The wait counts turns from the one read before the send. A message that does not start
+   a turn falls back to a fresh start; a dialog is reported as at a fresh start. An agent at another
+   effort, or owned by another coordinator terminal, is ended and a new one started.
 3. **Fresh start** otherwise: a new session id, the start time taken before the start (so the cost
    window holds every request), `hsk argv --role worker` (lean start, `--session-id`, one
    `--settings` with the status line and `advisorModel` when the task or a tier-up from Haiku has an
@@ -35,14 +43,23 @@ tasks paths, the coordinator and, if the repo has `ask` rules, "Avoid commands m
 ## hsk wait
 
 The worker reports by file: `hsk finish <tasks> T<n> --status done|blocked` writes the handoff (at
-most 15 lines, a Status line, a clean tree for `done`). `hsk wait` returns when the handoff is newer
-than the attempt and the agent's turn has ended, so the coordinator wakes once per event (probe 3:
-`hc wait` returns at the turn end with the file written). Startup idle, `working` and early returns
-are looped over inside `hsk`, not in the coordinator's context.
+most 15 lines, a Status line, a clean tree for `done`) and, only once every check passed, a report
+marker (`.T<n>.report`). `hsk submit` writes `.<file>.ok` next to its file the same way. `hsk wait`
+returns when the marker is newer than the attempt (or the last answer) and the agent's turn has
+ended, so a handoff that `finish` refused is never settled, and the coordinator wakes once per event
+(probe 3: `hc wait` returns at the turn end with the file written). Startup idle, `working` and early
+returns are looped over inside `hsk`, not in the coordinator's context.
 
-- A turn end with no report: one nudge, then `failed` (`silent`).
+- A turn end with no report: one nudge, then `failed` (`silent`). Not while the agent is busy: an
+  agent that ends its turn while a background command of its own runs (`hsk review round`, or a
+  worker's code review between `hsk busy on` and `hsk busy off`) has a marker in
+  `$XDG_STATE_HOME/herdr-spec-kit/busy/`, and the wait keeps waiting; the cap still applies.
 - A dialog: `dialog` with the screen's last lines. A question dialog blocks the task.
-- The cap (`agent_timeout_minutes`, or `[gates.pr] timeout_minutes` for a gate rule): `failed`.
+- The cap (`agent_timeout_minutes`, or `[gates.pr] timeout_minutes` for a gate rule): `failed`. It
+  counts from the attempt's start, or from the last `hsk answer`.
+- `blocked` and `dialog` events with the agent kept say which branch the repo is on and give the
+  `tasks restore` command for the person. When no agent is left (two failed starts, a refused
+  reset), `hsk` restores the branch itself.
 - The live budget check: `over_budget` at 3x the brief's budget, again at 6x, and so on.
 
 ## hsk settle and the ladder
@@ -57,7 +74,7 @@ A task gets at most 3 worker attempts.
 | Step | Trigger | Action |
 |---|---|---|
 | 1 | dispatch | the task's `tier:effort` and advisor |
-| 2 | first gate failure | same agent: effort up one level, the gate-log tail and the debugging protocol |
+| 2 | first gate failure | end the agent and resume its session (the last in its `/clear` chain) with `claude --resume <id> --effort <one level up>` (probe 8): same context, the gate-log tail and the debugging protocol. With no transcript to resume: the same agent at the same effort ("effort raise skipped") |
 | 3 | second gate failure, or a timeout, exit or silent end at any step | triage |
 | 4a | `brief` or `environment` | blocked with the triage reason |
 | 4b | `flaky` | the gate once more; a pass is a pass, a fail goes to 4c |

@@ -44,7 +44,8 @@ exclude_dynamic = true
 strict_mcp = false
 
 # How the dollars in `hsk cost` and the ledger are billed: "api" (real, at list price),
-# "subscription" (notional: your plan pays) or "cursor". Default when unset: "api"
+# "subscription" (notional: the same list-price figures, labelled as what the work would cost on
+# the API; your Pro or Max plan pays) or "cursor". Default when unset: "api"
 [ledger]
 billing = "api"
 

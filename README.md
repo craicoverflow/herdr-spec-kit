@@ -4,7 +4,7 @@ Spec-driven development skills and a task runner for agents in [Herdr](https://h
 
 An idea becomes a spec, the spec becomes a plan and a tasks file, and a Herdr-aware coordinator
 dispatches each task, serially and in dependency order, to the cheapest capable model. It checks a
-gate, on failure gives the same agent a debugging protocol and one effort level up, then has a cheap triage agent classify the failure before it escalates (at most 3 worker attempts), and records status in the tasks file. It drives agents with the Herdr Core
+gate, on failure resumes the same agent's session one effort level up with a debugging protocol, then has a cheap triage agent classify the failure before it escalates (at most 3 worker attempts), and records status in the tasks file. It drives agents with the Herdr Core
 `hc` CLI. Each task agent is a sub-agent of the coordinator (`hc run --parent`), so it nests under
 the coordinator in the agents list and has no tab of its own. Agents never create new spaces. They
 report by writing a file with an `hsk` command, and the coordinator wakes once when the agent's turn
@@ -45,7 +45,7 @@ After you change the skills, reinstall the plugin or bump its version first.
 | 1 | `spec` | Dispatches one spec agent (model and effort from `[spec]` in your config, default Opus at medium) that interviews you, then writes and reviews the spec (at most two rounds, optionally a different reviewer model each). The coordinator relays its questions, your answers and its result word for word, and gets your approval. |
 | 1 | `review` | Fresh-context spec review, or plan review in plan mode (round 1 also checks each task's tier is right sized). Blockers and suggestions; never edits. |
 | 2 | `plan` | Writes a thin plan (task index and spec coverage), the tasks file (repo, tier, gate, needs per task) and one stand-alone brief per task that carries the detail. Lints the tasks file with `tasks.py lint`, has a fresh reviewer check the plan (round 1 also checks the tier of each task is right sized) and sets `status: approved` only on your explicit yes. Dispatches one Sonnet medium planner agent in its own Herdr tab, which reads the code read-only (and, when gates need a build, records a test baseline built outside the repo), writes the files and starts the reviewer; the coordinator relays the result and gets your approval. Dispatches no task. |
-| 3 | `run` | The coordinator. Runs each task as an ephemeral sub-agent of itself (recorded as the task's owner) and checks its gate. On a failed gate it raises the same agent one effort level, then has a read-only triage agent classify the failure; only a `capability` failure moves up a tier (at most 3 worker attempts). Reads and writes the tasks file only through `skills/run/scripts/tasks.py`, and checks each repo is trusted by Claude Code before the first dispatch. |
+| 3 | `run` | The coordinator. Runs each task as an ephemeral sub-agent of itself (recorded as the task's owner) and checks its gate. On a failed gate it resumes the same agent's session one effort level up (`claude --resume --effort`), then has a read-only triage agent classify the failure; only a `capability` failure moves up a tier (at most 3 worker attempts). Reads and writes the tasks file only through `skills/run/scripts/tasks.py`, and checks each repo is trusted by Claude Code before the first dispatch. |
 | 3 | `build` | What each worker follows: thin slices, tests first, handoff note. |
 | any | `idea-refine` | Refines a vague idea through divergent and convergent thinking. Copied from [Addy Osmani's agent-skills](https://github.com/addyosmani/agent-skills) (MIT; see `skills/idea-refine/LICENSE`). |
 | any | `config` | Edits your local `config.toml`: models (tiers, planner, spec), the reviewer command, timeouts. Run it with no arguments for a guided session, or with `key = value` to set one key. In Claude Code, invoke it as `/herdr-spec-kit:config`, because `/config` is Claude Code's own command. |
@@ -163,13 +163,17 @@ profile that needs one). Project MCP servers are kept unless `strict_mcp = true`
 ### Worker arguments
 
 `[workers] extra_args` (default `[]`) appends extra arguments to the `claude` command of every worker
-the `run` skill starts. Do not add `--disable-slash-commands`: probe V2 showed it breaks `/clear` and `/effort`
+the `run` skill starts. Do not add `--disable-slash-commands`: probe V2 showed it breaks `/clear`
 ([docs/spike-results.md](docs/spike-results.md)).
 
 The `run` skill passes one `--settings` JSON to every worker. It holds the status line and, when a task has an
 `advisor`, `advisorModel` (probe V4 showed this works on Claude Code 2.1.337; on a version where it does not, the run
-says advisors are unavailable). At a hand-over to the next task of a worker, the coordinator sends `/clear` first,
-unless the next task has the `carry` flag. Cost attribution follows the new transcript that `/clear` starts.
+says advisors are unavailable). At a hand-over to the next task of a worker at the same effort, the coordinator sends
+`/clear` first, unless the next task has the `carry` flag; a next task at another effort gets a fresh worker. The kit
+never sends `/effort`: it saves the level as your default in `~/.claude/settings.json` (probe V1). The effort raise
+after a failed gate ends the worker and resumes its session with `--effort` (probe 8). Cost attribution follows the
+new transcript that `/clear` starts. Every agent the kit waits on or ends starts with `hc run --no-notify`, so its
+exit does not wake the coordinator.
 
 ### Status line and board
 

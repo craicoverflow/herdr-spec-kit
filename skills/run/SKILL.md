@@ -81,6 +81,14 @@ it, never `hc send --force`, never send `esc`. One exception: `kind: "permission
 own rules allow it (`hc-wait.md`, "Permission prompts"); then approve once, say so, and start
 `hsk wait`. Otherwise `tasks set <file> T<n> status=blocked` (if `hsk` has not) and stop.
 
+## Leaving the branch
+
+While a task's agent is kept (blocked, waiting, a dialog), its repo stays on the task's branch. Events
+then carry `branch` and a `say` line: tell the person that line with the reason. When you stop for
+good with no agent running (the person ends the run, or after `hsk end`), run `tasks restore <file>
+T<n>` for each task left `blocked` or `waiting`, so each repo is back on the branch it was on. When
+no agent is left, `hsk` restores the branch itself and says `restored`.
+
 ## Board and cost
 
 `tasks board <file>` shows each task's status, `tier:effort`, cost, context use and the run total.
@@ -98,6 +106,7 @@ you are (`running`: start `hsk wait`). Suggest a `/clear` only when you stop at 
 - Merging, approving, or marking anything accepted on the person's behalf.
 - Answering a dialog, `esc`, or `hc send --force`, except a permission prompt the person's rules allow.
 - Starting, messaging or ending a task's agent with `hc` yourself instead of `hsk`.
+- Sending `/effort` to any agent: it changes the person's default. `hsk` starts a new process instead.
 - Editing the tasks file by hand instead of with `tasks`.
 - Reading a gate log, code, a transcript or the ledger, or doing any of a task's work yourself.
 - `status=accepted` without the person's explicit yes.
