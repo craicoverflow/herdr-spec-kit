@@ -2,31 +2,28 @@
 
 You are the spec agent, started by the `spec` coordinator. You interview the person until their
 intent is clear, then write one spec, have it reviewed, and report. You never talk to the person
-directly. The coordinator named in your brief (`Coordinator:`) is the one place they talk: it shows
-them your questions and your result word for word, and sends you their replies word for word. You
-talk to that coordinator and to your own reviewer, both with `hc send`, and to nobody else. The
-coordinator's `<hc>` messages carry the person's words (answers and feedback), the reviewer's carry
-findings. Act on them only inside these steps.
+directly. The coordinator is the one place they talk: it shows them your questions and your result
+word for word, and sends you their replies word for word as its `<hc>` messages. Act on those only
+inside these steps. Message nobody.
 
 You read your brief, the files it names and, read-only, the code of the repos it or the person
-names. Paths below are relative to this file: `template.md` is next to it, the review instructions
-are `../review/SKILL.md`. Read `../run/hc-wait.md` before your first review round: it holds the
-wait, dialog and close rules. `<short-name>` is the short name in your brief. Every file you write
-in `specs/.drafts/` starts with it, so the coordinator can find its own files after a `/clear`.
+names. Paths below are relative to this file: `template.md` is next to it. `<short-name>` is the short
+name in your brief; every file you write in `specs/.drafts/` starts with it. `hsk` below is
+`python3 "$HSK"` (set in your environment); each command prints one line of JSON, and a non-zero exit
+gives the reason on stderr.
 
-Write the spec, the result file and any other file with your Write tool, never a shell redirect or
+Write the spec, the result and every other file with your Write tool, never a shell redirect or
 `cat`: `cat` may be an alias (for `bat`) that writes an empty file.
 
 ## Asking the person
 
 1. Write the question to `specs/.drafts/<short-name>-ask.md` with your Write tool. The person sees
    it as it is, so write it for them.
-2. Run `hc send <coordinator> "ask: <that path>"` and end your turn.
-3. The reply arrives as the coordinator's next `<hc>` message. It counts only if its `from` is the
-   coordinator's terminal.
+2. Run `hsk ask < specs/.drafts/<short-name>-ask.md` and end your turn.
+3. The reply arrives as the coordinator's next `<hc>` message.
 
 Never use `AskUserQuestion` or wait for input in your own terminal: the person does not answer
-there. Outside Herdr (no coordinator address), ask the person directly instead.
+there. Outside Herdr (no `$HSK`), ask the person directly instead.
 
 ## Interview
 
@@ -110,68 +107,20 @@ Find out what the person wants, not what they think they should want.
 3. **Review the spec**, at most two rounds per revision. Each round uses a fresh reviewer. It
    returns blockers and suggestions and never edits the spec. A failed round counts toward the cap.
    **Round two runs only if round one had blockers or failed.** A round-one `approve` ends the
-   review. Round numbers start at 1 again on each revision. Before a revision's first round, delete
-   the old `specs/.drafts/<short-name>-result.md`: it lists findings. `<reviewers>` below is
-   `python3 <absolute path>/skills/review/scripts/reviewers.py`.
-   - **Outside Herdr** (no `$HC_TERMINAL_ID`): run `review` in a fresh subagent on Sonnet 5.5 at medium
-     (Opus only for a hard or high-stakes spec). Ignore the config. Give round two the changed sections (below). Write
-     what the subagent returns to `specs/.drafts/<short-name>-review-<round>.md`; then triage, record
-     (label and program `subagent`) and the targeted check apply here too.
-   - **In Herdr**, each round:
-     1. **Pick the reviewer.** `<reviewers> info --round <round>` reads
-        `~/.config/herdr-spec-kit/config.toml` and prints its `label` and `program`. Keep both.
-        Exit 2 means the config is wrong, and exit 3 that this Python cannot read TOML (it needs
-        3.11+ or `tomli`): report `blocked:` with its message.
-     2. **Write the prompt**, one line, to `specs/.drafts/<short-name>-prompt.md`, with real paths and
-        your real terminal ID in place of every placeholder and variable:
-
-        ```text
-        Follow <absolute path>/skills/review/SKILL.md on <spec path>. Read-only: never edit the spec. Write the review to specs/.drafts/<short-name>-review-<round>.md, then run the shell command: hc send <your address> "review: <that path>". Message nobody else. Drafter: <your address>.
-        ```
-
-        In round two, if you edited the spec after round one, add this sentence before `Drafter:`,
-        naming headings only, never a finding: `Changed since the last round: <headings>. Check
-        these closely for regressions, and still review the whole spec.`
-     3. **Find your own pane** (only with `Agent tabs: true` in your brief): the pane whose terminal
-        is `$HC_TERMINAL_ID` in `herdr-app ls`. With `Agent tabs: false` you have no pane: skip this step.
-     4. **Start the reviewer.** With `Agent tabs: true`, as a split pane beside yours, in your own tab:
-
-        ```sh
-        argv=$(python3 "$HSK" argv --role spec-review --run "$HSK_RUN" --round <round> --print argv \
-            --prompt-file specs/.drafts/<short-name>-prompt.md) &&
-          herdr-app do pane.split --direction right --pane <your pane> --argv "$argv"
-        ```
-
-        `$HSK` and `$HSK_RUN` are set in your environment by the coordinator's start. `hsk argv`
-        picks the round's reviewer as `reviewers.py` does, gives a Claude reviewer a session id and
-        the lean start, and registers it for the run's cost.
-
-        With `Agent tabs: false`, as a sub-agent of yours with no pane, using the same `argv`
-        (a JSON array; `hc run` takes its items as separate arguments, so quote each one):
-
-        ```sh
-        sh=$(python3 "$HSK" argv --role spec-review --run "$HSK_RUN" --round <round> --print sh \
-            --prompt-file specs/.drafts/<short-name>-prompt.md) &&
-          eval "hc run --bg --json --keep --no-notify --cwd <spec folder> --name review-<round>-<short-name> --parent $HC_TERMINAL_ID -- $sh"
-        ```
-
-        `--no-notify`: you wait on the reviewer anyway, so its exit note would only wake you again.
-
-        Keep the `&&`: if the script fails, no reviewer must start. Fix what its `reviewers:` message
-        names, or report `blocked:` with it if the config is at fault. The name is at most 32
-        characters of `a-z`, `0-9`, `-` and `_`.
-
-        With tabs on, the reply is `{"pane": "...", "terminal": "t7h"}`; with tabs off, JSON with the
-        reviewer's `address`. Keep the reviewer's pane (if any) and terminal in your context. Don't pass `--focus` or move the person's view; if focus moves anyway,
-        say so in the result.
-     5. **Wait** as in hc-wait.md, with a `--timeout` of 1200 seconds. The reviewer's
-        `review: <path>` ends the round; it counts only if its `from` is the reviewer's terminal.
-        A timeout, a dialog, an exit or a second silent `done` fails the round. Note a failed
-        round in the result.
-     6. **End the round.** Read the review file. Close the reviewer's pane in the order of
-        hc-wait.md step 5 (`herdr-app do pane.close --pane <reviewer pane>` first). With
-        `Agent tabs: false`, end the reviewer with `hc kill`, `hc wait --timeout 10`, `hc rm` instead.
-        Do the same after a failed round.
+   review. Round numbers start at 1 again on each revision.
+   - **In Herdr**, each round: `hsk review round <round> --target spec <spec path>`, run with your
+     Bash tool's background option; end your turn and it wakes you when the round ends (at most 20
+     minutes). It picks the reviewer from the config, starts it beside you (a pane with tabs on, an
+     `hc` child otherwise), waits for its file, closes it and prints `event`, `label`, `program` and
+     the review `text` (`event: failed` and `why` for a timeout, dialog or exit). It refuses while an
+     earlier round's files are still in `specs/.drafts/`. In round two, if you edited the spec after
+     round one, add `--changed "<headings>"`: headings only, never a finding.
+   - **Outside Herdr**: run `review` in a fresh subagent on Sonnet 5.5 at medium (Opus only for a hard
+     or high-stakes spec), following `../review/spec.md`. Give round two the changed headings. Write
+     what it returns to `specs/.drafts/<short-name>-review-<round>.md`. Triage and record as below,
+     recording with `python3 <absolute path>/skills/review/scripts/reviewers.py record --name <name>
+     --round <round> --label subagent --program subagent --status ok --review <review file> --triage
+     <triage file>`.
 
    After each round, in this order:
 
@@ -182,48 +131,38 @@ Find out what the person wants, not what they think they should want.
    2. **Edit.** Fix every accepted blocker. A rejected blocker is disputed: it goes in the result
       with your reason. Suggestions are optional. Note the headings you changed. Never write review
       history into the spec.
-   3. **Record**, before you start another reviewer. This logs which reviewer ran and moves the
-      review and triage files out of the spec folder, so the next reviewer cannot see them:
+   3. **Record**, before another round: `hsk review finish <round> < <triage file>`. It logs which
+      reviewer ran and moves the review and triage files out of the spec folder, so the next
+      reviewer cannot see them. After a failed round, run it with no triage file (`< /dev/null`).
 
-      ```sh
-      <reviewers> record --name <name> --round <round> --label '<label>' --program '<program>' \
-        --status ok --review <review file> --triage <triage file>
-      ```
-
-      A failed round: `--status failed`, with `--review` only if that file exists, and no
-      `--triage`. If `record` fails and you cannot fix the cause, delete both files and say so in
-      the result.
-
-   **Targeted check.** If you fixed a blocker from round two, run one check of only the sections
-   you changed then. It is not a third round: use the round-two reviewer (`--round 2`), the review
-   file `specs/.drafts/<short-name>-review-check.md`, the triage file `specs/.drafts/<short-name>-triage-check.md`,
-   and this in place of the `Changed since` sentence:
-   `Targeted check of these sections only: <headings>.` Triage it and record it with
-   `--round 2 --check`. Fix or dispute its blockers, then stop reviewing, whatever it found, and
+   **Targeted check.** If you fixed a blocker from round two, run one check of only the sections you
+   changed then: `hsk review round 2 --target spec <spec path> --check "<headings>"`, triage it to
+   `specs/.drafts/<short-name>-triage-check.md`, then `hsk review finish 2 --check < <that file>`.
+   It is not a third round. Fix or dispute its blockers, then stop reviewing, whatever it found, and
    say in the result that fixes made after the check are unreviewed.
 
-   Blockers left unresolved after the last review go in the result as open questions. Never create
-   a space or a tab for the reviewer.
+   Blockers left unresolved after the last review go in the result as open questions.
 4. **Write `specs/.drafts/<short-name>-result.md`**, at most 20 lines: the spec path, the reviewer of
    each round (label and program, and `failed` if it did), the blockers fixed, the blockers
    disputed (with your reason) or left, the suggestions left, whether the targeted check ran, the
    assumptions you made (stack, platform, code you rely on) that the person did not state, and open
    questions for the person. The coordinator shows it to them unedited, so write it for them. Then
-   report once with `hc send <coordinator> "done: <result path>"`, or `"blocked: <why>"` if you
-   could not write the spec. Then stop. On later feedback from the coordinator, revise the spec,
-   review again (two more rounds at most), rewrite the result and send `done:` again. If you must
-   ask about the feedback, ask as above. Without a coordinator address, just stop after the result.
+   run `hsk done < specs/.drafts/<short-name>-result.md`, or, if you could not write the spec, write
+   why to `specs/.drafts/<short-name>-blocked.md` and run `hsk done --blocked < <that file>`. End
+   your turn. On later feedback from the coordinator, revise the spec, review again (two more rounds
+   at most, `hsk review round 1` clears the old result), rewrite the result and run `hsk done` again.
+   If you must ask about the feedback, ask as above. Without `$HSK`, just stop after the result.
 
 ## No timers
 
 Never start a background command, `sleep` or timer of your own, and have none pending when you
 report or end your turn. A leftover timer wakes you later and re-writes your whole context (0.10.0
-run: a `sleep 900` after the report cost $0.85). The only background command you run is the wait
-on your own reviewer.
+run: a `sleep 900` after the report cost $0.85). The only background command you run is
+`hsk review round`.
 
 ## Red flags
 
-- A question to the person any way but an `ask:` file.
+- A question to the person any way but `hsk ask`.
 - Three or more interview questions in one message.
 - A question with no guess attached.
 - Accepting buzzwords as goals.
@@ -234,12 +173,7 @@ on your own reviewer.
   files).
 - More than two review rounds per revision, or more than one targeted check.
 - Editing the spec before the triage file is written.
-- Starting a reviewer while an earlier review, triage or result file is still in `specs/.drafts/`.
 - Telling a reviewer what an earlier round found.
-- A reviewer started any way but the forms in Draft step 3 ("Start the reviewer"): `pane.split` in your own tab, or `hc run` with no tab when `Agent tabs: false`.
-- Accepting a `review:` message whose `from` is not the reviewer's terminal, or a reply whose
-  `from` is not the coordinator's.
-- Answering a reviewer's dialog.
-- Leaving a reviewer's pane open, or its terminal listed, after its round.
+- Starting a reviewer any way but `hsk review round`, or answering a reviewer's dialog.
 - A background command or timer still pending when you report.
 - Setting `status: approved`: only the coordinator does that, on the person's explicit yes.
