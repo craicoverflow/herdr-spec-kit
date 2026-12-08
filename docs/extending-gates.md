@@ -5,21 +5,51 @@ the contract for that rule, not the rule itself. Your definition of done stays o
 
 ## Where the rule lives
 
+Three places, highest precedence first. The run skill uses the first one that exists:
+
+1. **Session override**: one file for one run. Name it with `gate_override: <path>` in the tasks file header, or
+   pass `--gate-file <path>` to `tasks.py gate-rule` (the flag wins over the header). A relative path is read
+   from the tasks file's folder; `~` works.
+2. **Folder override**: `~/.config/herdr-spec-kit/gates/folders/<repo path>/pr.md`, where `<repo path>` is the
+   task's repo (the `repo` value in the tasks file, resolved to an absolute path) relative to your home folder.
+   The nearest folder up wins, so a rule can cover one repo or a whole folder of them.
+3. **Machine default**: `~/.config/herdr-spec-kit/gates/pr.md`.
+
 ```text
-~/.config/herdr-spec-kit/gates/pr.md
+~/.config/herdr-spec-kit/gates/pr.md                                    machine default
+~/.config/herdr-spec-kit/gates/folders/code/example.com/org/pr.md       every repo under ~/code/example.com/org
+~/.config/herdr-spec-kit/gates/folders/code/example.com/org/app/pr.md   only ~/code/example.com/org/app
 ```
 
-The file is plain text, in Markdown if you like. Name it `pr.md`. The kit does not read a YAML
-file. Nothing is loaded from a `pr.yaml`, so a file with that name does nothing.
+(`XDG_CONFIG_HOME` replaces `~/.config` when set. A repo outside your home folder uses its absolute path
+without the leading slash.) The folder key is the repo path because the tasks file already records `repo`, so
+the lookup needs nothing new in the tasks file and mirrors the `~/code/<host>/<org>/<repo>` layout.
 
-If the file is missing, the run skill does not invent a rule. It marks the task `waiting` and tells you.
+A session override looks like this in the tasks file header:
+
+```text
+---
+type: tasks
+status: approved
+gate_override: ~/rules/release-day.md
+---
+```
+
+`tasks.py gate-rule <tasks-file> T<n>` prints which file applies, as `{source, path}` with `source` one of
+`session`, `folder`, `machine` or `none`.
+
+Each file is plain text, in Markdown if you like. Name it `pr.md` (a session override can have any name). The
+kit does not read a YAML file. Nothing is loaded from a `pr.yaml`, so a file with that name does nothing.
+
+If no file exists, the run skill does not invent a rule. It marks the task `waiting` and tells you. A session
+override that names a missing file does the same: it never falls back to a weaker rule.
 
 ## What the run skill does with it
 
 When a task's agent reports `done:` and its handoff names a PR URL, the run skill:
 
 1. Records the URL as `pr <url>` in the tasks file.
-2. Reads `gates/pr.md` and replaces every `{pr}` with the URL.
+2. Reads the rule file chosen by the lookup above and replaces every `{pr}` with the URL.
 3. Sends the text to the same agent with `hc send`.
 4. Waits for the agent to reply with `gate: pass` or `gate: fail <why>`.
 5. Treats that reply as a claim, and checks the PR state itself where it can (for example with `gh pr view`).

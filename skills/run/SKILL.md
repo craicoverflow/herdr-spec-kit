@@ -227,10 +227,14 @@ task object, and check that the handoff file exists and says `done`.
   after 30 minutes, which fails it).
 - Whatever the gate kind, if the handoff names a PR URL, record it with `tasks set <file> T<n> pr=<url>`
   (it fills `verify_pending`'s PR).
-- `pr`: read the PR URL from the handoff and record it with `tasks set <file> T<n> pr=<url>`. Read
-  the rule from `~/.config/herdr-spec-kit/gates/pr.md`, replace `{pr}` with the URL, and `hc send`
-  it to the same agent, after the opener `Follow <kit>/skills/build/SKILL.md.`. The kit ships no rule: if the file is missing, `status=waiting` and tell
-  the person; never invent one. The agent answers `gate: pass` or `gate: fail <why>`. Treat it as
+- `pr`: read the PR URL from the handoff and record it with `tasks set <file> T<n> pr=<url>`. Run
+  `tasks gate-rule <file> T<n>` (add `--gate-file <path>` if the person gave one for this run). It prints
+  `{source, path}`: the first that exists of the session override (`--gate-file`, else `gate_override` in the
+  tasks file header), the folder rule (`gates/folders/<repo path>/pr.md`, nearest folder up), then the machine
+  default `~/.config/herdr-spec-kit/gates/pr.md`. Read the rule from `path`, replace `{pr}` with the URL, and `hc send`
+  it to the same agent, after the opener `Follow <kit>/skills/build/SKILL.md.`. The kit ships no rule: if `source` is `none`,
+  or a session override names a file that is missing (`path` null, `missing` set; never fall back to a weaker rule),
+  `status=waiting` and tell the person; never invent one. The agent answers `gate: pass` or `gate: fail <why>`. Treat it as
   a claim and confirm the PR state with the forge CLI where you can. Wait with `--timeout` =
   `[gates.pr] timeout_minutes × 60` (default 120 minutes). Live run (T29, with a stub `gh` whose `--watch` took
   90 seconds): `hc wait` reported `working` throughout, then the agent's `gate: pass` arrived as `reason: message`

@@ -29,6 +29,7 @@ The only code that parses or writes task lines. Standard library only, Python 3.
     tasks.py restore <tasks-file> T<n>
     tasks.py reset   <tasks-file> T<n>
     tasks.py gate    <tasks-file> T<n>
+    tasks.py gate-rule <tasks-file> T<n> [--gate-file <path>]
     tasks.py verify  <tasks-file> T<n>
     tasks.py cost    <tasks-file> T<n> --result pass|fail|timeout|exit
     tasks.py board   <tasks-file> [--watch] [--interval 2]
@@ -194,14 +195,18 @@ class TasksFile:
                 self.errors.append("%s: %s" % (ln.id, e))
 
     def _frontmatter_status(self):
+        return self.frontmatter("status")
+
+    def frontmatter(self, key):
+        """The value of a top-level `key: value` line in the YAML header, or None."""
         if not self.raw or self.raw[0].rstrip("\r") != "---":
             return None
         for l in self.raw[1:]:
             l = l.rstrip("\r")
             if l == "---":
                 return None
-            if l.startswith("status:"):
-                return l[len("status:"):].strip().strip("\"'")
+            if l.startswith(key + ":"):
+                return l[len(key) + 1:].strip().strip("\"'") or None
         return None
 
     def tasks(self):
@@ -1114,6 +1119,56 @@ def cmd_gate(tf, tid, timeout):
     return 0 if code == 0 else 5
 
 
+def config_dir():
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "herdr-spec-kit")
+
+
+def folder_key(repo_abs):
+    """The path of a repo under gates/folders/: relative to home when inside it, else the absolute path
+    without its leading slash. It mirrors the checkout layout, e.g. code/github.com/<org>/<repo>."""
+    home = os.path.normpath(os.path.expanduser("~"))
+    if repo_abs == home or repo_abs.startswith(home + os.sep):
+        return os.path.relpath(repo_abs, home)
+    return repo_abs.lstrip(os.sep)
+
+
+def cmd_gate_rule(tf, tid, gate_file):
+    """Say which `pr` gate rule file applies: session, folder, machine, else none. Prints the path,
+    never the rule text, and never invents a rule."""
+    if tf.errors:
+        return fail_grammar(tf)
+    t = tf.task(tid)
+    base = os.path.join(config_dir(), "gates")
+    session = gate_file or tf.frontmatter("gate_override")
+    if session:
+        p = os.path.expanduser(session)
+        if not os.path.isabs(p):
+            p = os.path.join(tf.dir, p)
+        p = os.path.normpath(p)
+        if not os.path.isfile(p):
+            # A named override that is not there is an error, not a reason to fall back to a weaker rule.
+            emit({"source": "session", "path": None, "missing": p})
+            return 0
+        emit({"source": "session", "path": p})
+        return 0
+    repo = tf.repo_abs(t.get("repo"))
+    if repo:
+        key = folder_key(repo)
+        folders = os.path.join(base, "folders")
+        while key and key != ".":
+            p = os.path.join(folders, key, "pr.md")
+            if os.path.isfile(p):
+                emit({"source": "folder", "path": p})
+                return 0
+            key = os.path.dirname(key)
+    p = os.path.join(base, "pr.md")
+    if os.path.isfile(p):
+        emit({"source": "machine", "path": p})
+    else:
+        emit({"source": "none", "path": None})
+    return 0
+
+
 def cmd_verify(tf, tid, timeout):
     """Run a task's post-merge verify command; record `verified` on a pass."""
     if tf.errors:
@@ -1543,6 +1598,10 @@ def main(argv=None):
     s.add_argument("file")
     s.add_argument("id")
     s.add_argument("--timeout", type=int, default=1800)
+    s = sub.add_parser("gate-rule", help="which pr gate rule file applies: session, folder, machine or none")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.add_argument("--gate-file", default=None, help="session override for this run; wins over gate_override")
     s = sub.add_parser("verify", help="run a task's post-merge verify command, logging its output")
     s.add_argument("file")
     s.add_argument("id")
@@ -1560,7 +1619,7 @@ def main(argv=None):
     try:
         a = p.parse_args(argv)
         if not a.cmd:
-            raise Usage("a command is required: next, get, set, lint, repos, branch, restore, reset, gate, verify, cost, board or stats")
+            raise Usage("a command is required: next, get, set, lint, repos, branch, restore, reset, gate, gate-rule, verify, cost, board or stats")
         if a.cmd == "stats":
             return cmd_stats(a.kind)
         tf = TasksFile(a.file)
@@ -1579,6 +1638,8 @@ def main(argv=None):
             return cmd_restore(tf, a.id)
         if a.cmd == "gate":
             return cmd_gate(tf, a.id, a.timeout)
+        if a.cmd == "gate-rule":
+            return cmd_gate_rule(tf, a.id, a.gate_file)
         if a.cmd == "verify":
             return cmd_verify(tf, a.id, a.timeout)
         if a.cmd == "reset":
