@@ -9,6 +9,7 @@ and `/clear` or `/effort` must be sent without HC_TERMINAL_ID (V1). Standard lib
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -20,6 +21,36 @@ class HcError(Exception):
 
 def poll():
     return float(os.environ.get("HSK_POLL", "2"))
+
+
+def norm_name(name):
+    """A name hc 0.1.18 accepts: 1 to 32 of a-z 0-9 - _ . (it refused "Spec-ABC-123-x" live)."""
+    n = re.sub(r"[^a-z0-9_.-]+", "-", (name or "").lower()).strip("-.")[:32].rstrip("-.")
+    return n or "agent"
+
+
+def busy_path(term):
+    """The busy marker of a terminal: while it exists the agent has ended its turn on purpose, to let a
+    background command of its own run (a review round), so a turn end is not a silent end."""
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(base, "herdr-spec-kit", "busy", term)
+
+
+def set_busy(term, on):
+    path = busy_path(term)
+    if on:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("%f\n" % time.time())
+    else:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def busy(term):
+    return bool(term) and os.path.exists(busy_path(term))
 
 
 def call(args, unset_id=False, timeout=None):
@@ -118,7 +149,7 @@ def own_pane():
 def start(argv, name, cwd, mode="hc", notify=True, keep=True, outlive=False):
     """Start an agent: mode "hc" (a child of this terminal), "tab" (a tab in this space) or "pane"
     (beside this terminal's pane). Returns {"term", "tab"?, "pane"?}."""
-    name = name[:32]
+    name = norm_name(name)
     if mode == "tab":
         r = herdr_app("tab.new", "--space", space_id(), "--name", name, "--folder", cwd, "--focus", "false",
                       "--argv", json.dumps(argv))
@@ -164,6 +195,7 @@ def end(term, tab=None, pane=None):
         call(["herdr-app", "do", "pane.close", "--pane", pane])
     if not term:
         return
+    set_busy(term, False)
     call(["hc", "kill", term])
     call(["hc", "wait", term, "--timeout", "10"])
     code, data, err = call(["hc", "rm", term])
@@ -174,9 +206,10 @@ def end(term, tab=None, pane=None):
 
 def send(term, text, raw=False):
     """Type text into a terminal. raw: without the <hc from> wrapper, so a slash command runs (V1).
-    Returns the turn at the time of sending."""
-    data = hc("send", term, "--json", "--", text, unset_id=raw)
-    return data.get("turn") or 0
+    Returns the turn read just before sending: the message's turn ends when the count passes it."""
+    before = state(term)[4]
+    hc("send", term, "--json", "--", text, unset_id=raw)
+    return before
 
 
 def wait_report(term, deadline, since_turn, report, nudge=None, check=None):
@@ -191,6 +224,16 @@ def wait_report(term, deadline, since_turn, report, nudge=None, check=None):
     while True:
         r = report()
         live, s, kind, msg, turn = state(term)
+        if r is None and live and busy(term):
+            # The agent ended its turn to wait on its own background command: not silent. A turn end
+            # counts again only after the marker is gone and a new turn has ended.
+            since_turn = max(since_turn, turn)
+            if s == "blocked":
+                return {"event": "dialog", "kind": kind, "msg": msg, "screen": screen(term)}
+            if time.time() >= deadline:
+                return {"event": "timeout"}
+            time.sleep(min(poll(), max(0.0, deadline - time.time())))
+            continue
         if r is not None and (s != "working" or not live):
             return r
         if r is not None and s == "working":
@@ -204,6 +247,12 @@ def wait_report(term, deadline, since_turn, report, nudge=None, check=None):
         if s == "blocked":
             return {"event": "dialog", "kind": kind, "msg": msg, "screen": screen(term)}
         if s in ("done", "idle") and turn > since_turn and r is None:
+            # The report may have landed between report() and state(): look once more.
+            r = report()
+            if r is not None:
+                return r
+            if busy(term):
+                continue
             if nudge and not nudged:
                 since_turn = send(term, nudge)
                 nudged = True

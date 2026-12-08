@@ -38,6 +38,7 @@ import tasks  # noqa: E402
 
 KIT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 HSK = os.path.abspath(__file__)
+TASKS_PY = os.path.join(HERE, "tasks.py")
 REVIEW_ROLES = ("spec-review", "plan-review", "code-review")
 CACHE_1H_ROLES = ("spec", "idea", "planner")
 
@@ -83,9 +84,13 @@ def stdin_text():
 
 # ---------------------------------------------------------------- argv
 
-def kit_env(role, key, drafts=None):
+def kit_env(role, key, drafts=None, cfg=None, extra=None):
     """The variables every agent the kit starts carries, so its own hsk calls know their run."""
     env = ["HSK_RUN=%s" % key, "HSK_ROLE=%s" % role, "HSK=%s" % HSK]
+    if cfg is not None:
+        # The parsed config, so hsk inside the agent needs no TOML reader (Python 3.9, 3.10).
+        env.append("%s=%s" % (kitconfig.ENV_JSON, json.dumps(cfg.data, separators=(",", ":"), sort_keys=True)))
+    env += ["%s=%s" % kv for kv in sorted((extra or {}).items())]
     if os.environ.get("PATH"):
         # An agent started by the hc core may lack hc and claude on its PATH (probe 2): pass ours.
         env.append("PATH=%s" % os.environ["PATH"])
@@ -129,11 +134,13 @@ def base_argv(cfg, role, model=None, effort=None, round_=None):
 
 
 def make_argv(cfg, role, key, prompt, model=None, effort=None, round_=None, task=None, drafts=None,
-              settings=None, session=None, register=True):
+              settings=None, session=None, register=True, env_extra=None, resume=None):
     """Build an agent's argv and register its session. Returns a dict with argv, session, program."""
     base, eff, label = base_argv(cfg, role, model, effort, round_)
     prog = adapters.program_of(base)
     ad = adapters.adapter(prog)
+    if resume:
+        session = resume
     if ad["session_id"] and not session:
         session = str(uuid.uuid4())
     if not ad["session_id"]:
@@ -144,13 +151,14 @@ def make_argv(cfg, role, key, prompt, model=None, effort=None, round_=None, task
     if "--disable-slash-commands" in extra:
         raise kitconfig.ConfigError("[workers] extra_args: --disable-slash-commands breaks /clear and /effort")
     try:
-        argv, info = adapters.build(base, role, prompt, session=session, effort=eff,
+        argv, info = adapters.build(base, role, prompt, session=session, effort=eff, resume=resume,
                                     lean=cfg.lean(role) if ad["lean"] else None,
-                                    env=kit_env(role, key, drafts), settings=settings, extra_args=extra)
+                                    env=kit_env(role, key, drafts, cfg, env_extra), settings=settings,
+                                    extra_args=extra)
     except adapters.AdapterError as e:
         raise kitconfig.ConfigError(str(e))
     model_used = info.get("model")
-    if register:
+    if register and not resume:
         ledger.open_window(key)
         ledger.register(key, role, session, program=prog, model=model_used, effort=eff, task=task,
                         round=round_, label=label)
@@ -274,12 +282,6 @@ def read_wait(tf, t):
     return tasks.read_json(state_file(tf, t)) or {}
 
 
-def since_turn(term, status):
-    """The turn a just-started message runs in: turns count up at each turn's end."""
-    _, s, _, _, turn = hcio.state(term)
-    return turn if s == "working" else max(0, turn - 1)
-
-
 def settle_slash(term):
     """Let a slash command finish before the next send."""
     for _ in range(10):
@@ -298,6 +300,25 @@ def brief_base(text):
 def handoff_status(text):
     m = re.search(r"\*\*Status:\*\*\s*(done|blocked)", text)
     return m.group(1) if m else None
+
+
+def report_marker(tf, t):
+    """Written by a successful `hsk finish --status`, never by the worker's own file writes."""
+    return os.path.join(os.path.dirname(tf.handoff_path(t)), ".%s.report" % t.id)
+
+
+def submit_marker(path):
+    """Written by `hsk submit` after the file it names is complete."""
+    path = os.path.abspath(path)
+    return os.path.join(os.path.dirname(path), ".%s.ok" % os.path.basename(path))
+
+
+def marker_since(path, since_ts):
+    """The marker's JSON when it was written after since_ts (a time.time() value), else None."""
+    m = tasks.read_json(path)
+    if not m or not isinstance(m.get("ts"), (int, float)):
+        return None
+    return m if since_ts is None or m["ts"] >= since_ts else None
 
 
 def fresh_file(path, since):
@@ -330,8 +351,86 @@ def worker_message(tf, t, o, branch, handover=False, context=None):
     return " ".join(parts)
 
 
+def worker_settings(advisor):
+    settings = statusline_settings()
+    if advisor:
+        settings["advisorModel"] = advisor
+    return settings
+
+
+def branch_note(tf, t, kept=True):
+    """Where the repo is left. While an agent is kept the checkout stays on the task's branch."""
+    o = tf.obj(t)
+    note = {"branch": o.get("branch"), "repo": o.get("repo_abs"),
+            "restore": "python3 %s restore %s %s" % (TASKS_PY, o["tasks"], t.id)}
+    if kept and o.get("branch") and o.get("repo_abs"):
+        note["say"] = ("%s is on branch %s while the agent is kept; `tasks restore` takes it back."
+                       % (o["repo_abs"], o["branch"]))
+    return note
+
+
+def restore(path, tid):
+    """Put the repo back on the branch it was on: no agent of this task is left running."""
+    try:
+        code, rr = call_tasks(tasks.cmd_restore, tasks.TasksFile(path), tid)
+    except tasks.Refused as e:
+        return {"restored": False, "why": str(e)}
+    return {"restored": rr.get("restored")}
+
+
+def blocked(path, tid, why, kept=True, **extra):
+    tset(path, tid, status="blocked")
+    tf, t = load(path, tid)
+    ev = dict({"event": "blocked", "task": tid, "why": why}, **extra)
+    if kept:
+        ev.update(branch_note(tf, t))
+    else:
+        ev.update(restore(path, tid))
+    return ev
+
+
+def launch(path, tf, t, o, cfg, tier, effort, advisor, message, resume=None):
+    """Start a worker (fresh, or resuming a session at a new effort); a start that does not take is
+    retried once. Returns ("ok", term, session, start, res, info) or ("event", dict)."""
+    key = run_key(tf)
+    res = None
+    for attempt in (1, 2):
+        start, start_ts = stamp(), time.time()
+        r = make_argv(cfg, "worker", key, message, model=cfg.tier_model(tier), effort=effort, task=t.id,
+                      settings=worker_settings(advisor), resume=resume)
+        s = hcio.start(r["argv"], "t%d-%s" % (t.n, t.id), o["repo_abs"] or tf.dir, mode="hc", notify=False,
+                       keep=True, outlive=True)
+        term = s["term"]
+        ledger.update(key, r["session"], term=term)
+        res, info = hcio.confirm_start(term)
+        if res == "dialog" and "trust" in (info.get("msg") or "").lower():
+            hcio.end(term)
+            if not resume:
+                ledger.update(key, r["session"], failed=True)
+            tset(path, t.id, status="blocked", owner="", term="", started="")
+            ev = {"event": "trust", "folder": o["repo_abs"],
+                  "say": "Trust this folder once: cd %s && claude, accept the prompt, exit." % o["repo_abs"]}
+            ev.update(restore(path, t.id))
+            return ("event", ev)
+        if res in ("started", "dialog"):
+            return ("ok", term, r["session"], start, start_ts, res, info)
+        hcio.end(term)
+        if not resume:
+            ledger.update(key, r["session"], failed=True)
+    tset(path, t.id, term="", owner="")
+    return ("event", blocked(path, t.id, "the agent did not start twice (%s)" % res, kept=False))
+
+
+def started_event(term, token, branch, session, res, info, event_="started", **extra):
+    ev = dict({"event": event_, "term": term, "attempt": token, "branch": branch, "session": session}, **extra)
+    if res == "dialog":
+        ev.update(event="dialog", kind=info.get("kind"), msg=info.get("msg"), screen=hcio.screen(term))
+    return ev
+
+
 def dispatch(path, tid, cfg, escalate=False, context=None):
-    """Start a task's attempt: a fresh agent, or a hand-over to the group's live agent."""
+    """Start a task's attempt: a hand-over to the group's live agent at the same effort, else a fresh
+    agent. No /effort is ever sent: it saves the level as the person's default (V1, probe 1)."""
     tf, t = load(path, tid)
     o = tf.obj(t)
     with open(o["brief"], encoding="utf-8") as f:
@@ -356,65 +455,44 @@ def dispatch(path, tid, cfg, escalate=False, context=None):
         tier, effort, advisor = o["worker_tier"], o["effort"], o["advisor"]
     wt = o["worker_term"]
     if not escalate and wt and hcio.alive(wt):
-        if o["worker_owner"] == me:
-            return handover(path, tf, t, o, wt, effort, branch)
+        prev = [x for x in tf.group(t) if x.n < t.n and x.get("term") == wt]
+        last = tokens(prev[-1])[-1] if prev and tokens(prev[-1]) else ("", "", "")
+        if o["worker_owner"] == me and (effort or "") == (last[2] or ""):
+            ev = handover(path, tf, t, o, wt, effort, branch, prev[-1] if prev else None, last)
+            if ev:
+                return ev
+        # Another coordinator's agent, a different effort (the context is cleared anyway), or a
+        # hand-over that did not take: end it and start fresh.
         hcio.end(wt)
-    for attempt in (1, 2):
-        start = stamp()
-        settings = statusline_settings()
-        if advisor:
-            settings["advisorModel"] = advisor
-        r = make_argv(cfg, "worker", run_key(tf), worker_message(tf, t, o, branch, context=context),
-                      model=cfg.tier_model(tier), effort=effort, task=tid, settings=settings)
-        started = hcio.start(r["argv"], "t%d-%s" % (t.n, re.sub(r"[^a-z0-9-]", "", tid.lower())),
-                             o["repo_abs"] or tf.dir, mode="hc", notify=True, keep=True, outlive=True)
-        term = started["term"]
-        ledger.update(run_key(tf), r["session"], term=term)
-        res, info = hcio.confirm_start(term)
-        if res == "dialog" and "trust" in (info.get("msg") or "").lower():
-            hcio.end(term)
-            tset(path, tid, status="blocked", owner="", term="", started="")
-            call_tasks(tasks.cmd_restore, tasks.TasksFile(path), tid)
-            return {"event": "trust", "folder": o["repo_abs"],
-                    "say": "Trust this folder once: cd %s && claude, accept the prompt, exit." % o["repo_abs"]}
-        if res in ("started", "dialog"):
-            break
-        hcio.end(term)
-        if attempt == 2:
-            tset(path, tid, status="blocked")
-            return {"event": "blocked", "why": "the agent did not start twice (%s)" % res}
+    r = launch(path, tf, t, o, cfg, tier, effort, advisor, worker_message(tf, t, o, branch, context=context))
+    if r[0] == "event":
+        return r[1]
+    _, term, session, start, start_ts, res, info = r
     token = tier + (":" + effort if effort else "")
     tset(path, tid, status="running", attempts="+" + token, owner=me, term=term, tab="", started=start,
-         session=r["session"], triage="")
-    save_wait(tf, t, kind="report", turn=0)
-    out_ = {"event": "started", "term": term, "attempt": token, "branch": branch, "session": r["session"]}
-    if res == "dialog":
-        out_.update(event="dialog", kind=info.get("kind"), msg=info.get("msg"), screen=hcio.screen(term))
-    return out_
+         session=session, triage="")
+    save_wait(tf, t, kind="report", turn=0, since_ts=start_ts)
+    return started_event(term, token, branch, session, res, info)
 
 
-def handover(path, tf, t, o, term, effort, branch):
-    """The next task of a group on its live agent: /clear (unless carry), /effort when it differs, the
-    Next task message. The model stays; the session id is the group's."""
-    group_prev = [x for x in tf.group(t) if x.n < t.n and x.get("term") == term]
-    prev = group_prev[-1] if group_prev else None
-    last = tokens(prev)[-1] if prev and tokens(prev) else ("", "", "")
+def handover(path, tf, t, o, term, effort, branch, prev, last):
+    """The next task of a group on its live agent, at the same effort: /clear (unless carry), then the
+    Next task message. Returns None when the agent did not take it (the caller starts fresh)."""
     tier = last[0] or o["worker_tier"]
-    start = stamp()
+    start, start_ts = stamp(), time.time()
     if not o["carry"]:
         hcio.send(term, "/clear", raw=True)
         settle_slash(term)
-    if effort and effort != last[2]:
-        hcio.send(term, "/effort %s" % effort, raw=True)
-        settle_slash(term)
-    hcio.send(term, worker_message(tf, t, o, branch, handover=True))
-    res, _ = hcio.confirm_start(term, since_turn=hcio.state(term)[4])
+    turn = hcio.send(term, worker_message(tf, t, o, branch, handover=True))
+    res, info = hcio.confirm_start(term, since_turn=turn)
+    if res not in ("started", "dialog"):
+        return None
     token = tier + (":" + effort if effort else "")
     tset(path, t.id, status="running", attempts="+" + token, owner=hcio.me(), term=term, tab="", started=start,
          session=(prev.get("session") if prev else "") or "", triage="")
-    save_wait(tf, t, kind="report", turn=since_turn(term, None))
-    return {"event": "started", "term": term, "attempt": token, "branch": branch, "handover": True,
-            "cleared": not o["carry"]}
+    save_wait(tf, t, kind="report", turn=turn, since_ts=start_ts)
+    return started_event(term, token, branch, (prev.get("session") if prev else None), res, info,
+                         handover=True, cleared=not o["carry"])
 
 
 def cmd_dispatch(a, cfg):
@@ -459,14 +537,14 @@ def cmd_wait(a, cfg):
         raise Fail("%s has no running agent (no term)" % a.id)
     w = read_wait(tf, t)
     started = tasks.parse_time(o["started"])
-    since = tasks.parse_time(w.get("since")) or started
+    since_ts = w.get("since_ts") or (started.timestamp() if started else None)
     if w.get("kind") == "gate":
-        sent = tasks.parse_time(w.get("sent"))
-        deadline = (sent.timestamp() if sent else time.time()) + 60 * (cfg.get("gates", "pr", "timeout_minutes") or 120)
+        sent_ts = w.get("since_ts") or time.time()
+        deadline = sent_ts + 60 * (cfg.get("gates", "pr", "timeout_minutes") or 120)
         gate_file = os.path.join(os.path.dirname(o["handoff"]), "%s-gate.md" % t.id)
 
         def report():
-            if not fresh_file(gate_file, sent):
+            if not marker_since(submit_marker(gate_file), sent_ts):
                 return None
             text = read_text(gate_file).strip()
             ok = text.startswith("gate: pass")
@@ -474,24 +552,25 @@ def cmd_wait(a, cfg):
         nudge = ("No gate report received. Run python3 \"$HSK\" finish %s %s --gate pass|fail with the reason on "
                  "stdin, then end your turn." % (o["tasks"], t.id))
     else:
-        deadline = (started.timestamp() if started else time.time()) + 60 * cfg.timeout_minutes()
+        # From the attempt's start, or from the person's answer to a block (hsk answer).
+        deadline = (since_ts or time.time()) + 60 * cfg.timeout_minutes()
 
         def report():
-            if not fresh_file(o["handoff"], since):
+            m = marker_since(report_marker(tf, t), since_ts)
+            if not m:
                 return None
-            text = read_text(o["handoff"])
-            st = handoff_status(text)
-            if st == "blocked":
-                return {"event": "blocked", "why": text.strip()}
-            return {"event": "done"} if st == "done" else None
+            if m.get("status") == "blocked":
+                return {"event": "blocked", "why": read_text(o["handoff"]).strip()}
+            return {"event": "done"}
         nudge = ("No report received. Write your handoff and run python3 \"$HSK\" finish %s %s --status done|blocked "
                  "< <handoff file>, then end your turn." % (o["tasks"], t.id))
     r = hcio.wait_report(term, deadline, w.get("turn", 0), report, nudge, budget_check(tf, t))
     ev = r["event"]
     if ev == "blocked":
-        tset(a.file, a.id, status="blocked")
+        r = blocked(a.file, a.id, r["why"])
     elif ev == "dialog" and r.get("kind") != "permission":
         tset(a.file, a.id, status="blocked")
+        r.update(branch_note(tf, t))
     elif ev in ("exited", "silent", "timeout"):
         result = {"exited": "exit", "silent": "fail", "timeout": "timeout"}[ev]
         r = {"event": "failed", "reason": ev, "result": result,
@@ -528,18 +607,33 @@ def fail_task(path, tid, cfg, result, gate=None):
         tier, _, eff = tk[-1]
         cur = eff or o["effort"] or "medium"
         nxt = tasks.EFFORTS[min(tasks.EFFORTS.index(cur) + 1, len(tasks.EFFORTS) - 1)]
-        start = stamp()
-        hcio.send(o["term"], "/effort %s" % nxt, raw=True)
-        settle_slash(o["term"])
         g = gate or {}
         msg = ("Follow %s/skills/build/SKILL.md. gate: fail. %s exited %s. Output: %s (full log: %s). %s Fix it on the "
                "same branch, update the handoff, then report again with python3 \"$HSK\" finish %s %s --status done." % (
                    KIT, (o["gate"] or {}).get("cmd") or "The gate", g.get("exit", "?"), g.get("tail") or g.get("log"),
                    g.get("log"), DEBUG_PROTOCOL, o["tasks"], tid))
-        hcio.send(o["term"], msg)
-        tset(path, tid, attempts="+%s:%s" % (tier, nxt), started=start, triage="")
-        save_wait(tf, t, kind="report", turn=since_turn(o["term"], None))
-        return {"event": "retry", "task": tid, "attempt": "%s:%s" % (tier, nxt)}
+        session = t.get("session")
+        if not session or not tasks.find_transcript(session):
+            # Nothing to resume: same agent, same effort.
+            start, start_ts = stamp(), time.time()
+            turn = hcio.send(o["term"], msg)
+            token = "%s:%s" % (tier, cur) if eff else tier
+            tset(path, tid, attempts="+" + token, started=start, triage="")
+            save_wait(tf, t, kind="report", turn=turn, since_ts=start_ts)
+            return {"event": "retry", "task": tid, "attempt": token, "note": "effort raise skipped (no session)"}
+        # Step 2 keeps the context and raises effort: end the agent and resume its latest session (the
+        # /clear chain's last) with --effort (probe 8). Never /effort: it rewrites settings.json.
+        latest = tasks.session_chain(session)[-1]
+        hcio.end(o["term"])
+        r = launch(path, tf, t, o, cfg, tier, nxt, o.get("attempt_advisor") or o["advisor"], msg, resume=latest)
+        if r[0] == "event":
+            return r[1]
+        _, term, _, start, start_ts, res, info = r
+        tset(path, tid, attempts="+%s:%s" % (tier, nxt), term=term, owner=hcio.me(), started=start, triage="")
+        # A new terminal: its turn count starts at 0, so 0 is the baseline.
+        save_wait(tf, t, kind="report", turn=0, since_ts=start_ts)
+        return started_event(term, "%s:%s" % (tier, nxt), o["branch"], session, res, info, resumed=latest,
+                             event_="retry")
     return triage(path, tid, cfg, result, gate)
 
 
@@ -547,17 +641,18 @@ def triage(path, tid, cfg, result, gate=None):
     tf, t = load(path, tid)
     o = tf.obj(t)
     tk = tokens(t)
+    kept = hcio.alive(o["term"])
     if len(tk) >= 3 or escalated(t):
         cost(path, tid, result)
-        tset(path, tid, status="blocked")
-        return {"event": "blocked", "task": tid, "why": "failed again after %s; step 5 of the ladder" % ">".join(
-            "".join(x) for x in tk)}
+        return blocked(path, tid, "failed again after %s; step 5 of the ladder" % ">".join("".join(x) for x in tk),
+                       kept=kept)
     handoffs = os.path.dirname(o["handoff"])
     log = os.path.join(handoffs, "%s-gate.log" % tid)
     tail = os.path.join(handoffs, "%s-gate.tail.log" % tid)
     out_path = os.path.join(handoffs, "%s-triage.md" % tid)
-    if os.path.exists(out_path):
-        os.unlink(out_path)
+    for f in (out_path, submit_marker(out_path)):
+        if os.path.exists(f):
+            os.unlink(f)
     prompt = ("Follow %s/skills/run/triage.md. Task: %s. Brief: %s. Handoff: %s. Gate log tail: %s. Repo: %s.%s "
               "Write the result with python3 \"$HSK\" submit --out %s, then end your turn." % (
                   KIT, tid, o["brief"], o["handoff"] if o["handoff_exists"] else "none",
@@ -570,7 +665,7 @@ def triage(path, tid, cfg, result, gate=None):
     ledger.update(run_key(tf), r["session"], term=term)
 
     def report():
-        if not os.path.exists(out_path):
+        if not os.path.exists(submit_marker(out_path)):
             return None
         first = read_text(out_path).strip().splitlines()[:1]
         m = re.match(r"^class:\s*(brief|environment|flaky|capability)\s*$", first[0]) if first else None
@@ -580,18 +675,15 @@ def triage(path, tid, cfg, result, gate=None):
     cls = tr.get("class") if tr.get("event") == "triage" else None
     if not cls:
         cost(path, tid, result)
-        tset(path, tid, status="blocked")
-        return {"event": "blocked", "task": tid, "why": "triage gave no valid class (%s)" % tr.get("event")}
+        return blocked(path, tid, "triage gave no valid class (%s)" % tr.get("event"), kept=kept)
     tset(path, tid, triage=cls)
     cost(path, tid, result)
     reason = "\n".join(read_text(out_path).strip().splitlines()[1:]).strip()
     if cls in ("brief", "environment"):
-        tset(path, tid, status="blocked")
-        return {"event": "blocked", "task": tid, "class": cls, "why": reason, "triage": out_path}
+        return blocked(path, tid, reason, kept=kept, triage=out_path, **{"class": cls})
     if cls == "flaky":
         if (o["gate"] or {}).get("kind") != "cmd":
-            tset(path, tid, status="blocked")
-            return {"event": "blocked", "task": tid, "class": cls, "why": "flaky on a non-cmd gate: " + reason}
+            return blocked(path, tid, "flaky on a non-cmd gate: " + reason, kept=kept, **{"class": cls})
         code, g = call_tasks(tasks.cmd_gate, tasks.TasksFile(path), tid, 1800)
         if g.get("passed"):
             res = pass_task(path, tid, record_cost=False)
@@ -606,17 +698,16 @@ def escalate(path, tid, cfg, cls, triage_path):
     o = tf.obj(t)
     tier = tokens(t)[-1][0] if tokens(t) else o["worker_tier"]
     if tier == "opus":
-        tset(path, tid, status="blocked")
-        return {"event": "blocked", "task": tid, "class": cls, "why": "capability, and opus is the top tier",
-                "triage": triage_path}
+        return blocked(path, tid, "capability, and opus is the top tier", kept=hcio.alive(o["term"]),
+                       triage=triage_path, **{"class": cls})
     if o["term"]:
         hcio.end(o["term"])
     try:
         code, rs = call_tasks(tasks.cmd_reset, tasks.TasksFile(path), tid)
     except tasks.Refused as e:
-        tset(path, tid, status="blocked", term="", owner="", started="")
-        return {"event": "blocked", "task": tid, "why": "tasks reset refused: %s" % e,
-                "next_tier": tasks.TIERS[tasks.TIERS.index(tier) + 1]}
+        tset(path, tid, term="", owner="", started="")
+        return blocked(path, tid, "tasks reset refused: %s" % e, kept=False,
+                       next_tier=tasks.TIERS[tasks.TIERS.index(tier) + 1])
     handoffs = os.path.dirname(o["handoff"])
     tail = os.path.join(handoffs, "%s-gate.tail.log" % tid)
     ctx = ["Retry after triage (%s): %s." % (cls, triage_path)]
@@ -667,17 +758,18 @@ def cmd_settle(a, cfg):
             tset(a.file, a.id, status="waiting")
             why = ("no pr gate rule (%s)" % (rule.get("missing") or "none found")) if not rule.get("path") \
                 else "the handoff names no PR"
-            out({"event": "waiting", "task": a.id, "why": why})
+            out(dict({"event": "waiting", "task": a.id, "why": why}, **branch_note(tf, t)))
             return 0
         text = read_text(rule["path"]).replace("{pr}", pr)
-        sent = stamp()
+        sent_ts = time.time()
         turn = hcio.send(o["term"], "Follow %s/skills/build/SKILL.md. %s\nReport with python3 \"$HSK\" finish %s %s "
                          "--gate pass|fail (the reason on stdin), then end your turn." % (KIT, text.strip(), o["tasks"], a.id))
-        save_wait(tf, t, kind="gate", sent=sent, turn=turn)
+        save_wait(tf, t, kind="gate", since_ts=sent_ts, turn=turn)
         out({"event": "gate_sent", "task": a.id, "rule": rule["path"], "source": rule.get("source"), "pr": pr})
         return 0
     tset(a.file, a.id, status="waiting")
-    out({"event": "waiting", "task": a.id, "why": "manual gate: the person confirms it passed"})
+    out(dict({"event": "waiting", "task": a.id, "why": "manual gate: the person confirms it passed"},
+             **branch_note(tf, t)))
     return 0
 
 
@@ -697,10 +789,11 @@ def cmd_answer(a, cfg):
         words = words[:-1]
     if not words.strip():
         raise Fail("no words on stdin")
-    since = stamp()
+    since_ts = time.time()
     turn = hcio.send(o["term"], words)
     tset(a.file, a.id, status="running")
-    save_wait(tf, t, kind="report", turn=turn, since=since)
+    # The wait window and its cap run from the answer, not from the attempt's start.
+    save_wait(tf, t, kind="report", turn=turn, since_ts=since_ts)
     out({"ok": True, "task": a.id, "sent": len(words), "next": "python3 %s wait %s %s" % (HSK, o["tasks"], a.id)})
     return 0
 
@@ -729,6 +822,7 @@ def cmd_finish(a, cfg):
     if a.gate:
         path = os.path.join(handoffs, "%s-gate.md" % t.id)
         write_text(path, ("gate: %s %s" % (a.gate, text.strip())).strip() + "\n")
+        write_marker(submit_marker(path), gate=a.gate)
         out({"ok": True, "path": path, "next": NO_TIMERS})
         return 0
     if not a.status:
@@ -746,14 +840,33 @@ def cmd_finish(a, cfg):
         if dirty:
             raise Fail("the tree is not clean; commit or remove: %s" % ", ".join(dirty[:10]))
     write_text(tf.handoff_path(t), "\n".join(lines) + "\n")
+    # The report: written only after every check passed, so the coordinator never settles on a
+    # handoff that finish would refuse.
+    write_marker(report_marker(tf, t), status=a.status)
     out({"ok": True, "path": tf.handoff_path(t), "next": NO_TIMERS})
     return 0
+
+
+def write_marker(path, **fields):
+    write_text(path, json.dumps(dict(fields, ts=time.time(), time=stamp())))
 
 
 def cmd_submit(a, cfg):
     text = stdin_text()
     write_text(a.out, text.rstrip() + "\n")
+    write_marker(submit_marker(a.out))
     out({"ok": True, "path": os.path.abspath(a.out), "next": NO_TIMERS})
+    return 0
+
+
+def cmd_busy(a, cfg):
+    """Inside an agent: mark its own terminal busy while it waits on a background command of its own
+    (a code review), so the coordinator's wait does not nudge it or call its turn end silent."""
+    term = os.environ.get("HC_TERMINAL_ID")
+    if not term:
+        raise Fail("HC_TERMINAL_ID is not set: run this inside an agent the kit started")
+    hcio.set_busy(term, a.state == "on")
+    out({"ok": True, "busy": a.state == "on", "term": term})
     return 0
 
 
@@ -797,18 +910,26 @@ def cmd_agent_start(a, cfg):
     key = a.run
     me = hcio.me()
     if a.role == "idea":
-        prompt = ("Follow the herdr-spec-kit:idea-refine skill on the idea in %s. Coordinator: %s. You never talk to the "
-                  "person directly. Skip examples.md. For each question, run python3 \"$HSK\" ask with the question on "
-                  "stdin and end your turn: the reply comes back as the coordinator's next message. After the skill's "
-                  "last step, run python3 \"$HSK\" done with the one-pager on stdin and stop. %s" % (brief, me, NO_TIMERS))
+        # The absolute path, not the skill's name: the capped skills list may not show it.
+        prompt = ("Read %s/skills/idea-refine/SKILL.md and follow it on the idea in %s. Coordinator: %s. You never "
+                  "talk to the person directly. Skip examples.md. For each question, run python3 \"$HSK\" ask with "
+                  "the question on stdin and end your turn: the reply comes back as the coordinator's next message. "
+                  "After the skill's last step, run python3 \"$HSK\" done with the one-pager on stdin and stop. %s"
+                  % (KIT, brief, me, NO_TIMERS))
     else:
         prompt = "Read %s/%s and follow it. Brief: %s. Coordinator: %s." % (KIT, ROLE_FILES[a.role], brief, me)
     r = make_argv(cfg, a.role, key, prompt, model=a.model, effort=a.effort, drafts=drafts)
     mode = "tab" if cfg.agent_tabs() else "hc"
-    s = hcio.start(r["argv"], "%s-%s" % (ROLE_NAMES[a.role], key), folder, mode=mode, notify=True, keep=True,
+    # No exit notes: hsk waits on it and ends it itself (probe 2).
+    s = hcio.start(r["argv"], "%s-%s" % (ROLE_NAMES[a.role], key), folder, mode=mode, notify=False, keep=True,
                    outlive=True)
     ledger.update(key, r["session"], term=s["term"])
     res, info = hcio.confirm_start(s["term"])
+    if res not in ("started", "dialog"):
+        hcio.end(s["term"], tab=s.get("tab"))
+        ledger.update(key, r["session"], failed=True)
+        out({"event": res, "term": s["term"], "why": "the agent did not start"})
+        return 0
     d = {"term": s["term"], "tab": s.get("tab") or "none", "started": stamp(), "session": r["session"],
          "role": a.role, "run": key, "turn": 0}
     dpath = os.path.join(drafts, "%s-dispatch.md" % key)
@@ -817,8 +938,6 @@ def cmd_agent_start(a, cfg):
           "effort": r["effort"]}
     if res == "dialog":
         ev.update(event="dialog", kind=info.get("kind"), msg=info.get("msg"), screen=hcio.screen(s["term"]))
-    elif res != "started":
-        ev.update(event=res)
     out(ev)
     return 0
 
@@ -870,9 +989,27 @@ def cmd_agent_reply(a, cfg):
     return cmd_agent_wait(argparse.Namespace(dispatch=a.dispatch, timeout=a.timeout), cfg)
 
 
+DRAFT_SUFFIX = (r"(brief|dispatch|event|ask|result|blocked|reply|prompt)\.(md|json)"
+                r"|(plan-)?(review|triage)-(\d+|check)\.md|round-(spec|plan)-(\d+|check)\.json")
+
+
+def own_draft(name, key, reviews_only=False):
+    """Whether a file in .drafts/ is one of this key's own: `auth` must not catch `auth-tokens-brief.md`.
+    A hidden `.<name>.ok` submit marker counts with its file."""
+    m = re.match(r"^\.(.+)\.ok$", name)
+    if m:
+        name = m.group(1)
+    if not name.startswith(key + "-"):
+        return False
+    rest = name[len(key) + 1:]
+    if reviews_only:
+        return re.match(r"^(plan-)?(review|triage)-(\d+|check)\.md$", rest) is not None
+    return re.match(r"^(%s)$" % DRAFT_SUFFIX, rest) is not None
+
+
 def remove_key_files(drafts, key):
     for p in os.listdir(drafts) if os.path.isdir(drafts) else []:
-        if p.startswith(key + "-"):
+        if own_draft(p, key):
             try:
                 os.unlink(os.path.join(drafts, p))
             except OSError:
@@ -981,8 +1118,7 @@ def cmd_review_round(a, cfg):
     n = 2 if a.check else a.round
     review, triage_file, state = review_paths(drafts, key, a.target, n, a.check)
     os.makedirs(drafts, exist_ok=True)
-    left = [p for p in os.listdir(drafts) if p.startswith(key + "-") and re.search(
-        r"-(plan-)?(review|triage)-", p) and p.endswith(".md")]
+    left = [p for p in os.listdir(drafts) if not p.startswith(".") and own_draft(p, key, reviews_only=True)]
     if left:
         raise Fail("earlier review files are still in %s: %s; run hsk review finish first" % (drafts, ", ".join(left)))
     if a.target == "spec" and n == 1 and not a.check:
@@ -1010,9 +1146,21 @@ def cmd_review_round(a, cfg):
         ledger.update(key, r["session"], term=s["term"])
 
     def report():
-        return {"event": "review"} if os.path.exists(review) and os.path.getsize(review) else None
-    w = hcio.wait_report(s["term"], time.time() + a.timeout, 0, report, None)
-    hcio.end(s["term"], pane=s.get("pane"))
+        return {"event": "review"} if os.path.exists(submit_marker(review)) and os.path.exists(review) else None
+    # This agent ends its turn while the round runs in the background: mark it busy, so the
+    # coordinator's wait neither nudges it nor calls the turn end silent.
+    me = os.environ.get("HC_TERMINAL_ID")
+    if me:
+        hcio.set_busy(me, True)
+    try:
+        w = hcio.wait_report(s["term"], time.time() + a.timeout, 0, report, None)
+    finally:
+        hcio.end(s["term"], pane=s.get("pane"))
+        if me:
+            hcio.set_busy(me, False)
+    for f in (submit_marker(review),):
+        if os.path.exists(f):
+            os.unlink(f)
     ok = w.get("event") == "review"
     info = {"target": a.target, "name": os.path.basename(target)[:-3], "round": n, "check": bool(a.check),
             "label": r["label"], "program": r["program"], "status": "ok" if ok else "failed",
@@ -1251,6 +1399,9 @@ def parser():
     g.add_argument("--spec")
     g.add_argument("--plan")
     s.set_defaults(fn=cmd_bundle)
+    s = sub.add_parser("busy", help="inside an agent: on while it waits on its own background command, then off")
+    s.add_argument("state", choices=("on", "off"))
+    s.set_defaults(fn=cmd_busy)
     s = sub.add_parser("submit", help="write a review or triage result (stdin) to --out")
     s.add_argument("--out", required=True)
     s.set_defaults(fn=cmd_submit)

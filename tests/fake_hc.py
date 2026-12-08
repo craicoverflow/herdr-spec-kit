@@ -3,7 +3,11 @@
 
 Terminals: {address: {name, argv, cwd, parent, notify, state, status, kind, msg, turn}}.
 Rules: [{"on": "run"|"send", "name": regex, "match": regex on the sent text, "once": bool,
-         "status": ..., "turn_add": n, "state": ..., "kind": ..., "msg": ..., "write": [[path, text]]}]
+         "status": ..., "turn_add": n, "state": ..., "kind": ..., "msg": ..., "write": [[path, text]],
+         "delay": seconds, "then": [rule effects...]}]
+A rule's effects apply at once; with "delay", they apply that many seconds later (checked on every
+call), and "then" lists further effects, each with its own delay from the one before.
+Names are checked as hc 0.1.18 does: 1 to 32 of a-z 0-9 - _ .
 Each call is logged in "log" as {"argv": [...], "unset_id": bool}.
 """
 
@@ -11,6 +15,7 @@ import json
 import os
 import re
 import sys
+import time
 
 PATH = os.environ["FAKE_HC_STATE"]
 
@@ -27,6 +32,48 @@ def save(s):
     os.replace(tmp, PATH)
 
 
+NAME = re.compile(r"^[a-z0-9_.-]{1,32}$")
+
+
+def effect(s, t, e):
+    term = s["terminals"].get(t)
+    if term is None:
+        return
+    for path, body in e.get("write", []):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if isinstance(body, dict):
+            # An hsk marker: JSON with the time it was written.
+            body = json.dumps(dict(body, ts=time.time()))
+        with open(path, "w") as f:
+            f.write(body)
+    for k in ("status", "state", "kind", "msg"):
+        if k in e:
+            term[k] = e[k]
+    term["turn"] += e.get("turn_add", 0)
+
+
+def schedule(s, t, e, now):
+    steps = [e] + list(e.get("then", []))
+    due = now
+    for step in steps:
+        due += step.get("delay", 0)
+        if due <= now:
+            effect(s, t, step)
+        else:
+            s.setdefault("pending", []).append({"term": t, "due": due, "effect": step})
+
+
+def run_pending(s):
+    now = time.time()
+    left = []
+    for p in sorted(s.get("pending", []), key=lambda p: p["due"]):
+        if p["due"] <= now:
+            effect(s, p["term"], p["effect"])
+        else:
+            left.append(p)
+    s["pending"] = left
+
+
 def apply(s, t, on, text=""):
     term = s["terminals"][t]
     for rule in s.get("rules", []):
@@ -36,14 +83,7 @@ def apply(s, t, on, text=""):
             continue
         if rule.get("match") and not re.search(rule["match"], text):
             continue
-        for path, body in rule.get("write", []):
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w") as f:
-                f.write(body)
-        for k in ("status", "state", "kind", "msg"):
-            if k in rule:
-                term[k] = rule[k]
-        term["turn"] += rule.get("turn_add", 0)
+        schedule(s, t, rule, time.time())
         if rule.get("once"):
             rule["used"] = True
         return
@@ -73,6 +113,7 @@ def main():
     args = sys.argv[1:]
     s.setdefault("log", []).append({"prog": prog, "argv": args, "unset_id": "HC_TERMINAL_ID" not in os.environ})
     s.setdefault("terminals", {})
+    run_pending(s)
     me = os.environ.get("HC_TERMINAL_ID")
     out, code = {}, 0
     if prog == "herdr-app":
@@ -92,6 +133,10 @@ def main():
         i = rest.index("--")
         opts, argv = rest[:i], rest[i + 1:]
         name = opts[opts.index("--name") + 1] if "--name" in opts else "x"
+        if not NAME.match(name):
+            save(s)
+            print('bad name "%s": use 1-32 of a-z 0-9 - _ .' % name, file=sys.stderr)
+            return 1
         cwd = opts[opts.index("--cwd") + 1] if "--cwd" in opts else None
         parent = opts[opts.index("--parent") + 1] if "--parent" in opts else me
         t = new_term(s, name, argv, cwd, parent, "--no-notify" not in opts)

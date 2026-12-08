@@ -6,6 +6,7 @@ Path: $HSK_CONFIG, else $XDG_CONFIG_HOME/herdr-spec-kit/config.toml, else
 Standard library only, Python 3.9+.
 """
 
+import json
 import os
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -44,8 +45,22 @@ def config_dir():
     return os.path.dirname(config_path())
 
 
+ENV_JSON = "HSK_CONFIG_JSON"
+
+
 def load(path=None):
-    """The parsed config, or {} when there is no file."""
+    """The parsed config, or {} when there is no file.
+
+    An agent the kit started gets the coordinator's parsed config in HSK_CONFIG_JSON, so commands run
+    inside it need no TOML reader (Python 3.9 and 3.10 have none built in)."""
+    if path is None and os.environ.get(ENV_JSON):
+        try:
+            data = json.loads(os.environ[ENV_JSON])
+        except ValueError:
+            raise ConfigError("%s is not JSON" % ENV_JSON)
+        if not isinstance(data, dict):
+            raise ConfigError("%s is not a JSON object" % ENV_JSON)
+        return data
     path = path or config_path()
     try:
         with open(path, "rb") as f:
@@ -70,8 +85,16 @@ def load(path=None):
 
 
 class Config:
+    """The config, read on first use: commands that never ask for a value never read the file."""
+
     def __init__(self, data=None):
-        self.data = load() if data is None else data
+        self._data = data
+
+    @property
+    def data(self):
+        if self._data is None:
+            self._data = load()
+        return self._data
 
     def get(self, *path):
         """The value at path, else the default, else None."""

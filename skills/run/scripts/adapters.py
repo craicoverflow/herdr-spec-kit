@@ -128,7 +128,7 @@ def lean_parts(role, lean):
 
 
 def build(base, role, prompt, *, session=None, effort=None, lean=None, env=(), settings=None,
-          extra_args=(), placeholder="{prompt}"):
+          extra_args=(), placeholder="{prompt}", resume=None):
     """The full argv: `env` with the kit's variables, the program with its effort, session id, lean
     flags and one --settings JSON (Claude only), extra args, then the prompt (in place of
     `{prompt}` when the base has it, else last).
@@ -151,7 +151,12 @@ def build(base, role, prompt, *, session=None, effort=None, lean=None, env=(), s
             envs += e
             all_settings = dict(s, **all_settings)
             applied["lean"] = True
-        if session:
+        if resume:
+            # Probe 8: --resume <id> --effort <level> continues the conversation at the new effort,
+            # in the same session id, and leaves the person's settings.json alone (unlike /effort).
+            argv = without(without(argv, "--session-id"), "--resume") + ["--resume", resume]
+            applied["session_id"] = True
+        elif session:
             argv = without(argv, "--session-id") + ["--session-id", session]
             applied["session_id"] = True
         if option(argv, "--settings") is not None:
