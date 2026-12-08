@@ -120,7 +120,8 @@ def register(key, role, session, program="claude", **fields):
 
 def update(key, session, **fields):
     """Add fields (term, label...) to a registered session."""
-    return append(key, dict({"session": session, "update": True}, **{k: v for k, v in fields.items() if v is not None}))
+    return append(key, dict({"session": session, "update": True, "time": stamp()},
+                            **{k: v for k, v in fields.items() if v is not None}))
 
 
 def coordinator_session():
@@ -175,7 +176,12 @@ def sessions(recs):
     """(launched, windows): launched agents merged by session; coordinator windows [since, until)."""
     launched, order = {}, []
     windows, open_ = [], {}
-    for r in recs:
+    # Records come from several files (a short name's and its prefix's): take them in time order, so a
+    # close record cannot end a window that opens after it. At one time, a close comes before an open.
+    def when(r):
+        t = (r.get("until") if r.get("close") else (r.get("time") if r.get("update") else r.get("since"))) or ""
+        return (t, 0 if r.get("close") else 1)
+    for r in sorted(recs, key=when):
         if r.get("role") == "coordinator":
             sid = r.get("session")
             if r.get("close"):
@@ -311,6 +317,8 @@ def session_lines(recs, frozen=None):
     launched, windows = sessions(recs)
     seen, out = set(), []
     for r in launched:
+        if r.get("failed"):
+            continue  # registered, but the agent never started: no line, not a phantom $0
         base = {k: r.get(k) for k in ("run", "role", "session", "coordinator_session", "term", "program",
                                       "model", "effort", "task", "round", "label", "since")}
         program = r.get("program") or "claude"
@@ -321,7 +329,8 @@ def session_lines(recs, frozen=None):
         files = session_files(r.get("session"), follow=True)
         if not files:
             old = frozen.get((r.get("role"), r.get("session"), r.get("since")))
-            out.append(dict(old, frozen=True) if old else dict(base, requests=0, dollars=0.0, note="no transcript"))
+            out.append(dict(old, frozen=True) if old else dict(base, requests=None, dollars=None,
+                                                                 note="not measured: no transcript"))
             continue
         out.append(finish_line(base, price(files, None, None, seen)))
     for w in windows:
@@ -329,10 +338,12 @@ def session_lines(recs, frozen=None):
         if not w.get("session"):
             out.append(dict(base, requests=None, dollars=None, note="coordinator not measured (no Claude Code session id)"))
             continue
-        files = session_files(w["session"], follow=False)
+        # Follow /clear: the window's bounds keep other phases out.
+        files = session_files(w["session"], follow=True)
         if not files:
             old = frozen.get(("coordinator", w["session"], w.get("since")))
-            out.append(dict(old, frozen=True) if old else dict(base, requests=0, dollars=0.0, note="no transcript"))
+            out.append(dict(old, frozen=True) if old else dict(base, requests=None, dollars=None,
+                                                             note="not measured: no transcript"))
             continue
         tot = price(files, tasks.parse_iso(w.get("since")), tasks.parse_iso(w.get("until")) if w.get("until") else None, seen)
         out.append(finish_line(base, tot))
@@ -355,7 +366,7 @@ def summarise(lines, billing):
             if isinstance(ln.get(k), (int, float)):
                 r[k] += ln[k]
         if ln.get("dollars") is None and ln.get("requests") is None:
-            r["unmeasured"] = True
+            r["unmeasured"] = r.get("unmeasured", 0) + 1
         elif ln.get("dollars") is None:
             r["dollars"] = None
             r["unpriced"] = True
@@ -386,6 +397,7 @@ def summarise(lines, billing):
                 del r[k]
         out.append(r)
     return {"billing": billing, "dollars": round(total, 4), "roles": out, "unpriced": unpriced,
+            "unmeasured": sum(r.get("unmeasured", 0) for r in out),
             "minutes": round(sum(r["minutes"] for r in out), 1)}
 
 
@@ -459,7 +471,7 @@ def text(out):
     lines = ["%s   $%.2f %s   %s min of agent time" % (head, out["dollars"], LABELS.get(out["billing"], ""), out["minutes"])]
     for r in out["roles"]:
         if r.get("unmeasured") and not r["requests"]:
-            lines.append("  %-12s not measured" % r["role"])
+            lines.append("  %-12s not measured (%d sessions)" % (r["role"], r["unmeasured"]))
             continue
         d = "$%.2f" % r["dollars"] if isinstance(r["dollars"], (int, float)) else "$?"
         extra = []
@@ -473,6 +485,8 @@ def text(out):
         lines.append("  %-12s %-14s %7s %4s %5d req   %s" % (
             r["role"], ",".join(r.get("models", [])) or "-", d,
             ("%d%%" % r["share"]) if r.get("share") is not None else "", r["requests"], "   ".join(extra)))
+    if out.get("unmeasured"):
+        lines.append("  %d sessions not measured (no transcript); not in the total" % out["unmeasured"])
     for u in out["unpriced"]:
         lines.append("  + %s on %s (%s)%s, billed by %s" % (
             u["role"], u["program"], u.get("model") or "?", " round %s" % u["round"] if u.get("round") else "",

@@ -282,6 +282,55 @@ class Cost(unittest.TestCase):
         _, out, _ = self.e.hsk("cost", "a")
         self.assertEqual([r for r in out["roles"] if r["role"] == "planner"][0]["requests"], 1)
 
+    def test_missing_transcript_is_not_measured_not_zero(self):
+        s = self.start("spec")
+        p = self.start("planner")
+        self.e.transcript(p, [entry("p1", "2026-12-08T10:00:00Z")])
+        code, out, err = self.e.hsk("cost", "a")
+        self.assertEqual(code, 0, err)
+        spec = [r for r in out["roles"] if r["role"] == "spec"][0]
+        self.assertEqual((spec["unmeasured"], spec["requests"]), (1, 0))
+        self.assertGreaterEqual(out["unmeasured"], 1)
+        self.e.hsk("cost", "a", "--freeze")
+        with open(os.path.join(self.e.state, "herdr-spec-kit", "ledger.jsonl")) as f:
+            line = [x for x in map(json.loads, f.read().splitlines()) if x["session"] == s][0]
+        self.assertIsNone(line["dollars"])
+        self.assertIn("not measured", self.e.hsk("cost", "a", "--text")[1])
+
+    def test_failed_start_has_no_line(self):
+        s = self.start("spec")
+        sys.path.insert(0, SCRIPTS)
+        old = os.environ.get("XDG_STATE_HOME")
+        os.environ["XDG_STATE_HOME"] = self.e.state
+        try:
+            import ledger
+            ledger.update("a", s, failed=True)
+        finally:
+            os.environ["XDG_STATE_HOME"] = old or ""
+        _, out, _ = self.e.hsk("cost", "a")
+        self.assertNotIn("spec", [r["role"] for r in out["roles"]])
+
+    def test_coordinator_window_follows_clear(self):
+        self.start("spec")
+        nxt = "d0000000-0000-0000-0000-00000000000c"
+        self.e.transcript(COORD, [entry("c1", "2099-01-01T00:00:00Z")])
+        derived = json.dumps({"type": "derived-from", "sessions": [{"id": COORD, "via": "clear"}]})
+        self.e.transcript(nxt, [derived, entry("c2", "2099-01-01T00:01:00Z")])
+        _, out, _ = self.e.hsk("cost", "a")
+        coord = [r for r in out["roles"] if r["role"] == "coordinator"][0]
+        self.assertEqual(coord["requests"], 2)
+
+    def test_windows_in_time_order_across_linked_files(self):
+        runs = os.path.join(self.e.state, "herdr-spec-kit", "runs")
+        rec = lambda **k: json.dumps(dict({"role": "coordinator", "session": COORD, "program": "claude"}, **k))
+        write(os.path.join(runs, "short", "sessions.jsonl"),
+              rec(since="2026-12-08T10:00:00Z") + "\n" + rec(until="2026-12-08T11:00:00Z", close=True) + "\n")
+        write(os.path.join(runs, "short", "link"), "HS-1\n")
+        write(os.path.join(runs, "HS-1", "sessions.jsonl"), rec(since="2026-12-08T11:00:00Z") + "\n")
+        self.e.transcript(COORD, [entry("c1", "2026-12-08T10:30:00Z"), entry("c2", "2026-12-08T11:30:00Z")])
+        _, out, _ = self.e.hsk("cost", "HS-1")
+        self.assertEqual([r["requests"] for r in out["roles"] if r["role"] == "coordinator"], [2])
+
     def test_billing_mode_and_bad_key(self):
         self.e.config('[ledger]\nbilling = "subscription"\n')
         _, out, _ = self.e.hsk("cost", "a")
