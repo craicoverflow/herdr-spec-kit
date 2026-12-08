@@ -111,8 +111,10 @@ no `herdr-app`): a 5.5 minute wait, the retry ladder (effort raise, triage, a ti
 gate with a stub `gh`, a spec review with two `review.rounds`, and `verify`. Not tested live: a wait longer than the
 1 hour prompt cache, a natural `capability` triage and an advisor call, the `pr` gate against a real PR and CI (or
 a rule that runs for an hour), `/clear` recovery, a non-Claude reviewer, a coordinator on Haiku, the spec agent's
-interview relayed through `ask:` messages, and anything that needs `herdr-app` (the spec agent's `pane.split`
-reviewers and tabs). Design notes:
+interview relayed through `hsk ask`, and anything that needs `herdr-app` (the spec agent's `pane.split`
+reviewers and tabs). That live run predates the `hsk` commands: `hsk` is tested against a fake `hc` and
+`herdr-app` (`tests/fake_hc.py`), and its `hc` calls were checked against the real `hc` 0.1.18 with a shell
+child, but no live run has used it yet. Design notes:
 [docs/ideas/herdr-task-runner.md](docs/ideas/herdr-task-runner.md).
 
 ## Config
