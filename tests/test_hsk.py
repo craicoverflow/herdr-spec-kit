@@ -188,6 +188,20 @@ class Windows(unittest.TestCase):
         self.e.hsk("cost", "b", "--freeze")
         self.assertTrue(self.e.registry("b")[-1].get("close"))
 
+    def test_approve_closes_the_window_it_opens_in_the_same_second(self):
+        # approve opens the window on the prefix and freeze closes it at once: both stamps are one
+        # second, so the close must not sort before the open and leave the window open.
+        spec = os.path.join(self.e.root, "specs", "HS-1-x-spec.md")
+        write(spec, "---\nstatus: draft\n---\n# x\n")
+        code, _, err = self.e.hsk("approve", "spec", spec)
+        self.assertEqual(code, 0, err)
+        recs = self.e.registry("HS-1-x")
+        self.assertEqual(recs[0]["since"], recs[-1]["until"])  # the case under test: one second
+        sys.path.insert(0, SCRIPTS)
+        import ledger
+        _, windows = ledger.sessions(recs)
+        self.assertEqual([w["until"] for w in windows], [recs[-1]["until"]])
+
     def test_no_session_id_registers_unknown_once(self):
         env = {"CLAUDE_CODE_SESSION_ID": None}
         self.e.hsk("argv", "--role", "spec", "--run", "a", "--prompt", "p", env=env)
@@ -324,9 +338,10 @@ class Cost(unittest.TestCase):
         runs = os.path.join(self.e.state, "herdr-spec-kit", "runs")
         rec = lambda **k: json.dumps(dict({"role": "coordinator", "session": COORD, "program": "claude"}, **k))
         write(os.path.join(runs, "short", "sessions.jsonl"),
-              rec(since="2026-12-08T10:00:00Z") + "\n" + rec(until="2026-12-08T11:00:00Z", close=True) + "\n")
+              rec(since="2026-12-08T10:00:00Z", seq=1) + "\n" + rec(until="2026-12-08T11:00:00Z", close=True, seq=2)
+              + "\n")
         write(os.path.join(runs, "short", "link"), "HS-1\n")
-        write(os.path.join(runs, "HS-1", "sessions.jsonl"), rec(since="2026-12-08T11:00:00Z") + "\n")
+        write(os.path.join(runs, "HS-1", "sessions.jsonl"), rec(since="2026-12-08T11:00:00Z", seq=3) + "\n")
         self.e.transcript(COORD, [entry("c1", "2026-12-08T10:30:00Z"), entry("c2", "2026-12-08T11:30:00Z")])
         _, out, _ = self.e.hsk("cost", "HS-1")
         self.assertEqual([r["requests"] for r in out["roles"] if r["role"] == "coordinator"], [2])

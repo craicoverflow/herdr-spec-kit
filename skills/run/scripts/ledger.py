@@ -21,6 +21,7 @@ import glob
 import json
 import os
 import re
+import time
 
 import tasks
 
@@ -55,7 +56,9 @@ def run_dir(key):
 def append(key, record):
     folder = run_dir(key)
     os.makedirs(folder, exist_ok=True)
-    record = dict(record, run=key)
+    # seq: when it was written, in nanoseconds. Stamps are whole seconds; seq orders records that
+    # share one (an open and a close written in the same second by `hsk approve`).
+    record = dict(record, run=key, seq=time.time_ns())
     with open(os.path.join(folder, "sessions.jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
     return record
@@ -177,10 +180,11 @@ def sessions(recs):
     launched, order = {}, []
     windows, open_ = [], {}
     # Records come from several files (a short name's and its prefix's): take them in time order, so a
-    # close record cannot end a window that opens after it. At one time, a close comes before an open.
+    # close record cannot end a window that opens after it. At one time, in the order they were written
+    # (seq; older records without one keep their file order).
     def when(r):
         t = (r.get("until") if r.get("close") else (r.get("time") if r.get("update") else r.get("since"))) or ""
-        return (t, 0 if r.get("close") else 1)
+        return (t, r.get("seq") or 0)
     for r in sorted(recs, key=when):
         if r.get("role") == "coordinator":
             sid = r.get("session")
@@ -198,7 +202,7 @@ def sessions(recs):
         key = sid or ("%s-%s-%s" % (r.get("role"), r.get("term"), r.get("since")))
         if r.get("update"):
             if key in launched:
-                launched[key].update({k: v for k, v in r.items() if k not in ("update", "since", "run")})
+                launched[key].update({k: v for k, v in r.items() if k not in ("update", "since", "run", "seq")})
             continue
         if key not in launched:
             launched[key] = dict(r)
