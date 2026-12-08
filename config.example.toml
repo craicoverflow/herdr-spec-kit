@@ -27,9 +27,9 @@ model = "opus"
 extra_args = []
 
 # Tabs for the agents the kit starts. Default when unset: true.
-# true: the spec drafter and the plan planner each get a tab in your space, and each reviewer a pane
+# true: the spec agent and the planner each get a tab in your space, and each reviewer a pane
 # beside its agent. false: they start with no tab, so the spaces list stays clean. Open them from the
-# agents list. Interview and idea-refine always get a tab, because you talk to them.
+# agents list. Either way you talk only to your own session, the coordinator, which relays for them.
 [layout]
 agent_tabs = true
 
@@ -45,7 +45,8 @@ effort = "high"
 model = "sonnet"
 effort = "low"
 
-# Model and effort for the spec drafter that the spec skill starts. Passed as `--model` and `--effort`.
+# Model and effort for the spec agent that the spec skill starts: it interviews you through the
+# coordinator, then drafts the spec. Passed as `--model` and `--effort`.
 # Default effort when unset: "medium"
 [spec]
 model = "opus"
