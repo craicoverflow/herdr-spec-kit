@@ -1020,6 +1020,8 @@ class GitAndGateTests(unittest.TestCase):
         self.assertEqual((code, out["passed"]), (5, False))
         with open(out["log"]) as f:
             self.assertEqual(f.read(), "out\n")
+        with open(out["tail"]) as f:
+            self.assertIn("out", f.read())
         open(os.path.join(self.repo, "ok"), "w").close()
         code, out = self.run_cli("gate", self.f.path, "T1")
         self.assertEqual((code, out["passed"]), (0, True))
@@ -1507,6 +1509,7 @@ class Board(unittest.TestCase):
         code, lines = self.board()
         self.assertEqual(code, 0)
         self.assertEqual(lines, [
+            "demo  run total $-",
             "T1  done  haiku  $0.50  ctx -%",
             "T2  running  sonnet:high  $1.00  ctx 42%",
             "T3  pending  opus  $-  ctx -%  T2",
@@ -1522,13 +1525,27 @@ class Board(unittest.TestCase):
             f.write(json.dumps({"spec": "demo", "task": "T2", "dollars": 2.0}) + "\n")
         with open(os.path.join(base, "sessions", self.SESSION + ".json"), "w") as f:
             json.dump({"cost": 0.5, "context_pct": 10}, f)
-        self.assertIn("T2  running  sonnet:high  $2.00  ctx 10%", self.board()[1])
+        self.assertIn("T2  running  sonnet:high  $2.00  ctx 10%", self.board()[1][2])
 
     def test_missing_files(self):
         code, lines = self.board()
         self.assertEqual(code, 0)
-        self.assertEqual(len(lines), 6)
-        self.assertEqual(lines[1], "T2  running  sonnet:high  $-  ctx -%")
+        self.assertEqual(len(lines), 7)
+        self.assertEqual(lines[2], "T2  running  sonnet:high  $-  ctx -%")
+
+    def test_budget_ratio_and_run_header(self):
+        base = os.path.join(self.state, "herdr-spec-kit")
+        os.makedirs(os.path.join(base, "sessions"))
+        with open(os.path.join(base, "sessions", self.SESSION + ".json"), "w") as f:
+            json.dump({"cost": 0.9, "context_pct": 10}, f)
+        self.fx.write_brief(2, GOOD_BRIEF.format(n=2) + "\n## Sizing\nD1 S0 V0 R0 N0 C0 → sonnet:high · advisor opus · budget $0.30\n")
+        os.makedirs(os.path.join(base, "runs", "demo"))
+        with open(os.path.join(base, "runs", "demo", "sessions.jsonl"), "w") as f:
+            f.write(json.dumps({"run": "demo", "role": "planner", "session": "p1", "program": "claude"}) + "\n")
+            f.write(json.dumps({"run": "demo", "role": "plan-review", "session": None, "program": "agent"}) + "\n")
+        lines = self.board()[1]
+        self.assertEqual(lines[0], "demo  run total $0.00  1 roles  + 1 unpriced")
+        self.assertEqual(lines[2], "T2  running  sonnet:high  $0.90  ctx 10%  3.0× budget")
 
     def test_watch_arguments_parse(self):
         p = subprocess.run([sys.executable, SCRIPT, "board", self.fx.path, "--interval", "x"],
@@ -1588,3 +1605,93 @@ class Stats(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Tail(unittest.TestCase):
+    def test_tail_keeps_error_lines_and_the_last_80(self):
+        sys.path.insert(0, os.path.dirname(SCRIPT))
+        import tasks
+        d = tempfile.mkdtemp(prefix="tail-test-")
+        self.addCleanup(shutil.rmtree, d)
+        log = os.path.join(d, "T1-gate.log")
+        with open(log, "w") as f:
+            f.write("\n".join(["ok %d" % i for i in range(100)] + ["ERROR: boom"] + ["x %d" % i for i in range(100)]))
+        with open(tasks.write_tail(log)) as f:
+            text = f.read()
+        self.assertIn("101: ERROR: boom", text)
+        self.assertIn("x 99", text)
+        self.assertNotIn("ok 5\n", text)
+        self.assertIn("The last 80 of 201 lines", text)
+
+
+class PlanTools(unittest.TestCase):
+    def setUp(self):
+        body = (line(1, "worker W1 · repo . · tier sonnet · effort medium · gate cmd:python3 -m unittest · status pending")
+                + line(2, "needs T1, T3 · worker W1 · repo . · tier haiku · effort low · gate cmd:nosuchtool-xyz run · status pending")
+                + line(3, "repo . · tier opus · effort high · advisor none · gate pr · status pending"))
+        self.fx = Fixture(self, body, prefix="p")
+        for n, title, branch in ((1, "Add | API", "p/T1"), (2, "Wire it", "p/T1"), (3, "Docs", "p/T1")):
+            self.fx.write_brief(n, "# T%d: %s\n\nSize: S.\n\n## Scope\n- Branch: `%s`, from `main`\n\n## Handoff\nx\n"
+                                % (n, title, branch))
+        with open(os.path.join(self.fx.plans, "p-plan.md"), "w") as f:
+            f.write("# Plan\n\n## Coverage\n| Criterion | Task |\n|---|---|\n| a | T1 |\n| b | |\n| c | T9 |\n\n## Risks\n")
+
+    def test_table(self):
+        p = subprocess.run([sys.executable, SCRIPT, "table", self.fx.path], capture_output=True, text=True)
+        rows = p.stdout.splitlines()
+        self.assertEqual(rows[0], "| ID | Title | Needs | Worker | Repo | Size | Tier | Gate |")
+        self.assertEqual(rows[2], "| [[p-briefs/T1\\|T1]] | Add / API | none | W1 | `.` | S | sonnet:medium | cmd |")
+        self.assertEqual(rows[3], "| [[p-briefs/T2\\|T2]] | Wire it | T1, T3 | W1 | `.` | S | haiku:low | cmd |")
+
+    def test_lint_plan(self):
+        code, out, _ = run("lint", self.fx.path, "--plan")
+        errors = "\n".join(out["errors"])
+        warnings = "\n".join(out["warnings"])
+        self.assertIn("plan: T2: needs T3, which comes after it", errors)
+        self.assertIn("plan: T3: the brief's branch p/T1 is not its group's branch p/T3", errors)
+        self.assertIn("plan: Coverage row with no task: | b | |", errors)
+        self.assertIn("plan: Coverage names T9, which is not a task", errors)
+        self.assertIn("plan: T2: the gate's first word 'nosuchtool-xyz'", warnings)
+        self.assertNotIn("python3", warnings)
+        self.assertIn("plan: T3 covers no acceptance criterion", warnings)
+        code, out, _ = run("lint", self.fx.path)
+        self.assertFalse(any(e.startswith("plan:") for e in out["errors"]))
+
+    def test_size_card_from_table_and_ledger(self):
+        sys.path.insert(0, os.path.dirname(SCRIPT))
+        import tasks
+        d = tempfile.mkdtemp(prefix="size-test-")
+        self.addCleanup(shutil.rmtree, d)
+        old = os.environ.get("XDG_STATE_HOME")
+        os.environ["XDG_STATE_HOME"] = d
+        self.addCleanup(lambda: os.environ.__setitem__("XDG_STATE_HOME", old) if old else os.environ.pop("XDG_STATE_HOME"))
+        f = {"D": 1, "S": 0, "V": 1, "R": 0, "N": 0, "C": 0}
+        out = tasks.size_card(f, "api")
+        self.assertEqual(out["card"], "D1 S0 V1 R0 N0 C0 → sonnet:medium · advisor opus · budget $0.63")
+        self.assertEqual(out["segments"], "tier sonnet · effort medium · advisor opus · kind api")
+        self.assertIn("next figure up", out["note"])
+        os.makedirs(os.path.join(d, "herdr-spec-kit"))
+        with open(os.path.join(d, "herdr-spec-kit", "ledger.jsonl"), "w") as fh:
+            for x in (0.1, 0.2, 0.3, 0.4, 0.5):
+                fh.write(json.dumps({"kind": "api", "tier": "sonnet", "effort": "medium", "dollars": x}) + "\n")
+            fh.write(json.dumps({"role": "planner", "kind": "api", "tier": "sonnet", "effort": "medium", "dollars": 9}) + "\n")
+        out = tasks.size_card(f, "api")
+        self.assertEqual((out["budget"], out["budget_source"]), (0.3, "ledger median, n=5"))
+        self.assertEqual(tasks.size_card({"D": 0, "S": 0, "V": 0, "R": 0, "N": 0, "C": 0})["card"],
+                         "D0 S0 V0 R0 N0 C0 → haiku:medium · advisor none · budget $0.02")
+
+
+class RoleStats(unittest.TestCase):
+    def test_role_lines_apart_from_worker_stats(self):
+        d = tempfile.mkdtemp(prefix="stats-test-")
+        self.addCleanup(shutil.rmtree, d)
+        os.makedirs(os.path.join(d, "herdr-spec-kit"))
+        with open(os.path.join(d, "herdr-spec-kit", "ledger.jsonl"), "w") as f:
+            f.write(json.dumps({"role": "worker", "kind": "api", "tier": "sonnet", "effort": "low", "dollars": 0.1, "attempt": 1, "result": "pass"}) + "\n")
+            f.write(json.dumps({"role": "spec", "model": "opus", "effort": "medium", "dollars": 2.0}) + "\n")
+        env = dict(os.environ, XDG_STATE_HOME=d)
+        p = subprocess.run([sys.executable, SCRIPT, "stats"], capture_output=True, text=True, env=env)
+        self.assertEqual(len(p.stdout.splitlines()), 1)
+        self.assertTrue(p.stdout.startswith("api  sonnet:low  n=1"))
+        p = subprocess.run([sys.executable, SCRIPT, "stats", "--role", "spec"], capture_output=True, text=True, env=env)
+        self.assertTrue(p.stdout.startswith("spec  opus:medium  n=1  first-try pass=-  median $2.0000"))
