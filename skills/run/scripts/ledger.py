@@ -1,0 +1,480 @@
+"""The whole-session ledger: which sessions belong to a run, and what they cost.
+
+Registry: $XDG_STATE_HOME/herdr-spec-kit/runs/<key>/sessions.jsonl, one JSON line per event, written
+only by scripts. <key> is the spec prefix, or the draft's short name before the spec is named
+(`link` ties the short name to the prefix). Lines:
+
+  launched agent  {run, role, session, coordinator_session, term, program, model, effort, task, round,
+                   label, since}; a later line with the same session adds fields (e.g. term).
+  coordinator     {run, role: coordinator, session, program, since, until: null}: a window opened by a
+                   state-changing command; {run, role: coordinator, session, until, close: true} ends it.
+
+Cost is computed from the Claude Code transcripts ($CLAUDE_CONFIG_DIR/projects/*/<session>.jsonl), never
+written by a model: each launched session with its /clear chain and subagents, each coordinator window
+with its session's subagents, de-duplicated by requestId. Agents on other CLIs are listed unpriced.
+`freeze` writes runs/<key>/cost.json and adds one ledger line per role session, because transcripts are
+deleted after 30 days. Standard library only, Python 3.9+.
+"""
+
+import datetime
+import glob
+import json
+import os
+import re
+
+import tasks
+
+KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
+ROLE_ORDER = ("coordinator", "spec", "idea", "spec-review", "planner", "plan-review", "worker",
+              "code-review", "triage", "worker-agent")
+BILLED_BY = {"agent": "Cursor", "cursor-agent": "Cursor", "codex": "OpenAI", "agy": "Google"}
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+
+
+def stamp(t=None):
+    return (t or now()).strftime(tasks.TIME_FMT)
+
+
+def state_dir():
+    return os.path.dirname(tasks.ledger_path())
+
+
+def check_key(key):
+    if not key or not KEY_RE.match(key):
+        raise ValueError("bad run key %r: a spec prefix or short name" % key)
+    return key
+
+
+def run_dir(key):
+    return os.path.join(state_dir(), "runs", check_key(key))
+
+
+def append(key, record):
+    folder = run_dir(key)
+    os.makedirs(folder, exist_ok=True)
+    record = dict(record, run=key)
+    with open(os.path.join(folder, "sessions.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+    return record
+
+
+def read_lines(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read().splitlines()
+    except OSError:
+        return []
+    out = []
+    for ln in raw:
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(e, dict):
+            out.append(e)
+    return out
+
+
+def linked_keys(key):
+    """The key and every short name linked to it."""
+    keys = [key]
+    for path in sorted(glob.glob(os.path.join(glob.escape(state_dir()), "runs", "*", "link"))):
+        try:
+            with open(path, encoding="utf-8") as f:
+                target = f.read().strip()
+        except OSError:
+            continue
+        name = os.path.basename(os.path.dirname(path))
+        if target == key and name not in keys:
+            keys.append(name)
+    return keys
+
+
+def link(short, prefix):
+    """Tie a draft's short name to the spec prefix it became."""
+    if short == prefix:
+        return
+    folder = run_dir(short)
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "link"), "w", encoding="utf-8") as f:
+        f.write(check_key(prefix) + "\n")
+
+
+def records(key):
+    out = []
+    for k in linked_keys(key):
+        out.extend(read_lines(os.path.join(run_dir(k), "sessions.jsonl")))
+    return out
+
+
+def register(key, role, session, program="claude", **fields):
+    """Register a launched agent. The caller is the coordinator, or an agent the kit started."""
+    rec = {"role": role, "session": session, "coordinator_session": coordinator_session(),
+           "program": program, "since": stamp()}
+    rec.update({k: v for k, v in fields.items() if v is not None})
+    return append(key, rec)
+
+
+def update(key, session, **fields):
+    """Add fields (term, label...) to a registered session."""
+    return append(key, dict({"session": session, "update": True}, **{k: v for k, v in fields.items() if v is not None}))
+
+
+def coordinator_session():
+    """The coordinator's Claude Code session id, as seen from here: an agent the kit started carries it
+    in HSK_COORDINATOR_SESSION; the coordinator itself has CLAUDE_CODE_SESSION_ID."""
+    if os.environ.get("HSK_ROLE"):
+        return os.environ.get("HSK_COORDINATOR_SESSION") or None
+    return os.environ.get("CLAUDE_CODE_SESSION_ID") or None
+
+
+def open_window(key):
+    """Called by state-changing commands only. Opens a window for the calling coordinator session on
+    this run, closing its window on any other run first. Agents the kit started (HSK_ROLE set) are
+    not coordinators and open nothing. A coordinator with no session id (not Claude Code) is
+    registered once as program unknown."""
+    if os.environ.get("HSK_ROLE"):
+        return None
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        if not any(r.get("role") == "coordinator" and r.get("program") == "unknown" for r in records(key)):
+            return append(key, {"role": "coordinator", "session": None, "program": "unknown", "since": stamp()})
+        return None
+    index = os.path.join(state_dir(), "coordinators", sid + ".json")
+    current = tasks.read_json(index)
+    if current and current.get("run") == key:
+        return None
+    t = stamp()
+    if current and current.get("run"):
+        try:
+            append(current["run"], {"role": "coordinator", "session": sid, "until": t, "close": True})
+        except ValueError:
+            pass
+    os.makedirs(os.path.dirname(index), exist_ok=True)
+    with open(index, "w", encoding="utf-8") as f:
+        json.dump({"run": key, "since": t}, f)
+    return append(key, {"role": "coordinator", "session": sid, "program": "claude", "since": t, "until": None})
+
+
+def close_windows(key):
+    """Close every coordinator window open on this run (at the phase-end freeze)."""
+    t = stamp()
+    keys = linked_keys(key)
+    for path in glob.glob(os.path.join(glob.escape(state_dir()), "coordinators", "*.json")):
+        cur = tasks.read_json(path)
+        if cur and cur.get("run") in keys:
+            sid = os.path.basename(path)[:-len(".json")]
+            append(cur["run"], {"role": "coordinator", "session": sid, "until": t, "close": True})
+            os.unlink(path)
+
+
+def sessions(recs):
+    """(launched, windows): launched agents merged by session; coordinator windows [since, until)."""
+    launched, order = {}, []
+    windows, open_ = [], {}
+    for r in recs:
+        if r.get("role") == "coordinator":
+            sid = r.get("session")
+            if r.get("close"):
+                w = open_.pop(sid, None)
+                if w is not None:
+                    w["until"] = r.get("until")
+            elif sid is None or sid not in open_:
+                w = dict(r)
+                windows.append(w)
+                if sid is not None:
+                    open_[sid] = w
+            continue
+        sid = r.get("session")
+        key = sid or ("%s-%s-%s" % (r.get("role"), r.get("term"), r.get("since")))
+        if r.get("update"):
+            if key in launched:
+                launched[key].update({k: v for k, v in r.items() if k not in ("update", "since", "run")})
+            continue
+        if key not in launched:
+            launched[key] = dict(r)
+            order.append(key)
+    return [launched[k] for k in order], windows
+
+
+# Parsed transcripts, by path: (mtime, size, [(rid, time, record)]). Keeps `board --watch` cheap.
+_CACHE = {}
+
+
+def file_requests(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return []
+    hit = _CACHE.get(path)
+    if hit and hit[0] == st.st_mtime and hit[1] == st.st_size:
+        return hit[2]
+    best = {}
+    try:
+        tasks.read_file_requests(path, None, best)
+    except OSError:
+        return []
+    times = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                if '"requestId"' not in raw:
+                    continue
+                try:
+                    e = json.loads(raw)
+                except ValueError:
+                    continue
+                rid = e.get("requestId") if isinstance(e, dict) else None
+                if rid and rid not in times:
+                    times[rid] = tasks.parse_iso(e.get("timestamp"))
+    except OSError:
+        pass
+    out = [(rid, times.get(rid), rec) for rid, rec in best.items()]
+    _CACHE[path] = (st.st_mtime, st.st_size, out)
+    return out
+
+
+def session_files(session, follow):
+    first = tasks.find_transcript(session)
+    if not first:
+        return []
+    if follow:
+        return tasks.transcript_files(first)
+    return [first] + tasks.subagent_files(first)
+
+
+def empty_totals():
+    return {"requests": 0, "input": 0, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0,
+            "output": 0, "dollars": 0.0, "unpriced_models": [], "first": None, "last": None}
+
+
+def add_request(tot, ts, rec):
+    tot["requests"] += 1
+    tot["input"] += rec["input"]
+    tot["cache_write_5m"] += rec["w5"]
+    tot["cache_write_1h"] += rec["w1"]
+    tot["cache_read"] += rec["read"]
+    tot["output"] += rec["output"]
+    d = tasks.request_dollars(rec)
+    if d is None:
+        tot["unpriced_models"] = sorted(set(tot["unpriced_models"]) | {rec["model"] or "?"})
+    else:
+        tot["dollars"] += d
+    if ts:
+        tot["first"] = ts if tot["first"] is None or ts < tot["first"] else tot["first"]
+        tot["last"] = ts if tot["last"] is None or ts > tot["last"] else tot["last"]
+
+
+def price(files, since, until, seen):
+    """Totals of the requests in files inside [since, until), skipping requestIds in `seen`."""
+    tot = empty_totals()
+    for path in files:
+        for rid, ts, rec in file_requests(path):
+            if rid in seen:
+                continue
+            if since is not None and (ts is None or ts < since):
+                continue
+            if until is not None and ts is not None and ts >= until:
+                continue
+            seen.add(rid)
+            add_request(tot, ts, rec)
+    return tot
+
+
+def frozen_entries(key):
+    data = tasks.read_json(os.path.join(run_dir(key), "cost.json"))
+    out = {}
+    for e in (data or {}).get("sessions", []):
+        out[(e.get("role"), e.get("session"), e.get("since"))] = e
+    return out
+
+
+def finish_line(base, tot):
+    line = dict(base)
+    minutes = None
+    if tot["first"] and tot["last"]:
+        minutes = round((tot["last"] - tot["first"]).total_seconds() / 60, 1)
+    line.update({k: tot[k] for k in ("requests", "input", "cache_write_5m", "cache_write_1h", "cache_read", "output")})
+    line["dollars"] = None if tot["unpriced_models"] else round(tot["dollars"], 6)
+    line["minutes"] = minutes
+    if tot["unpriced_models"]:
+        line["note"] = "unknown model: " + ", ".join(tot["unpriced_models"])
+    return line
+
+
+def session_lines(recs, frozen=None):
+    """One priced line per launched session and per coordinator window."""
+    frozen = frozen or {}
+    launched, windows = sessions(recs)
+    seen, out = set(), []
+    for r in launched:
+        base = {k: r.get(k) for k in ("run", "role", "session", "coordinator_session", "term", "program",
+                                      "model", "effort", "task", "round", "label", "since")}
+        program = r.get("program") or "claude"
+        if program != "claude":
+            base.update(dollars=None, requests=None, billed_by=BILLED_BY.get(program, program))
+            out.append(base)
+            continue
+        files = session_files(r.get("session"), follow=True)
+        if not files:
+            old = frozen.get((r.get("role"), r.get("session"), r.get("since")))
+            out.append(dict(old, frozen=True) if old else dict(base, requests=0, dollars=0.0, note="no transcript"))
+            continue
+        out.append(finish_line(base, price(files, None, None, seen)))
+    for w in windows:
+        base = {k: w.get(k) for k in ("run", "role", "session", "program", "since", "until")}
+        if not w.get("session"):
+            out.append(dict(base, requests=None, dollars=None, note="coordinator not measured (no Claude Code session id)"))
+            continue
+        files = session_files(w["session"], follow=False)
+        if not files:
+            old = frozen.get(("coordinator", w["session"], w.get("since")))
+            out.append(dict(old, frozen=True) if old else dict(base, requests=0, dollars=0.0, note="no transcript"))
+            continue
+        tot = price(files, tasks.parse_iso(w.get("since")), tasks.parse_iso(w.get("until")) if w.get("until") else None, seen)
+        out.append(finish_line(base, tot))
+    return out
+
+
+def summarise(lines, billing):
+    """Per-role totals, priced Claude lines apart from unpriced other CLIs."""
+    roles = {}
+    unpriced = []
+    for ln in lines:
+        if ln.get("billed_by"):
+            unpriced.append({k: ln.get(k) for k in ("role", "program", "model", "round", "task", "billed_by")})
+            continue
+        r = roles.setdefault(ln.get("role"), {"role": ln.get("role"), "sessions": 0, "requests": 0, "dollars": 0.0,
+                                              "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0,
+                                              "input": 0, "minutes": 0.0, "models": [], "rounds": [], "tasks": []})
+        r["sessions"] += 1
+        for k in ("requests", "cache_write_5m", "cache_write_1h", "cache_read", "input", "minutes"):
+            if isinstance(ln.get(k), (int, float)):
+                r[k] += ln[k]
+        if ln.get("dollars") is None and ln.get("requests") is None:
+            r["unmeasured"] = True
+        elif ln.get("dollars") is None:
+            r["dollars"] = None
+            r["unpriced"] = True
+        elif r["dollars"] is not None:
+            r["dollars"] += ln["dollars"]
+        m = ln.get("model")
+        if m:
+            m = m + (":" + ln["effort"] if ln.get("effort") else "")
+            if m not in r["models"]:
+                r["models"].append(m)
+        if ln.get("round") is not None and ln["round"] not in r["rounds"]:
+            r["rounds"].append(ln["round"])
+        if ln.get("task") and ln["task"] not in r["tasks"]:
+            r["tasks"].append(ln["task"])
+    total = sum(r["dollars"] for r in roles.values() if isinstance(r["dollars"], (int, float)))
+    out = []
+    for role in sorted(roles, key=lambda x: (ROLE_ORDER.index(x) if x in ROLE_ORDER else 99, str(x))):
+        r = roles[role]
+        if isinstance(r["dollars"], float):
+            r["dollars"] = round(r["dollars"], 4)
+        r["share"] = round(100 * r["dollars"] / total) if total and isinstance(r["dollars"], (int, float)) else None
+        reads = r["cache_read"]
+        prompt = reads + r["cache_write_5m"] + r["cache_write_1h"] + r["input"]
+        r["cache_hit"] = round(100 * reads / prompt) if prompt else None
+        r["minutes"] = round(r["minutes"], 1)
+        for k in ("models", "rounds", "tasks"):
+            if not r[k]:
+                del r[k]
+        out.append(r)
+    return {"billing": billing, "dollars": round(total, 4), "roles": out, "unpriced": unpriced,
+            "minutes": round(sum(r["minutes"] for r in out), 1)}
+
+
+def run_cost(key, billing):
+    lines = session_lines(records(key), frozen_entries(key))
+    out = summarise(lines, billing)
+    out["run"] = key
+    return out, lines
+
+
+def session_cost(session, billing):
+    """Everything one coordinator session drove, across runs."""
+    lines, runs = [], []
+    for folder in sorted(glob.glob(os.path.join(glob.escape(state_dir()), "runs", "*"))):
+        key = os.path.basename(folder)
+        recs = read_lines(os.path.join(folder, "sessions.jsonl"))
+        mine = [r for r in recs if r.get("coordinator_session") == session
+                or (r.get("role") == "coordinator" and r.get("session") == session)]
+        if not mine:
+            continue
+        runs.append(key)
+        lines.extend(session_lines(mine, frozen_entries(key)))
+    out = summarise(lines, billing)
+    out.update(session=session, runs=runs)
+    return out, lines
+
+
+def freeze(key, billing, phase=None):
+    """Close the coordinator windows, write cost.json and add a ledger line per role session that has
+    none yet. Worker attempts already have their own lines (tasks.py cost)."""
+    close_windows(key)
+    out, lines = run_cost(key, billing)
+    folder = run_dir(key)
+    os.makedirs(folder, exist_ok=True)
+    data = dict(out, frozen=stamp(), sessions=lines)
+    tmp = os.path.join(folder, "cost.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, os.path.join(folder, "cost.json"))
+    have = set()
+    for e in read_lines(tasks.ledger_path()):
+        if e.get("run") == key:
+            have.add((e.get("role"), e.get("session"), e.get("since")))
+    added = 0
+    with open(tasks.ledger_path(), "a", encoding="utf-8") as f:
+        for ln in lines:
+            if ln.get("role") == "worker" or ln.get("frozen"):
+                continue
+            k = (ln.get("role"), ln.get("session"), ln.get("since"))
+            if k in have:
+                continue
+            entry = {"run": key, "phase": phase, "billing": billing, "result": None}
+            entry.update({x: ln.get(x) for x in ("role", "session", "coordinator_session", "program", "model", "effort",
+                                                  "task", "round", "since", "until", "requests", "input", "cache_write_5m",
+                                                  "cache_write_1h", "cache_read", "output", "dollars", "minutes",
+                                                  "billed_by", "note")})
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            added += 1
+    out["frozen"] = data["frozen"]
+    out["ledger_lines"] = added
+    return out
+
+
+LABELS = {"api": "at API list price", "subscription": "notional, at API list price (subscription)",
+          "cursor": "at API list price (Claude part only)"}
+
+
+def text(out):
+    """The person's view of `hsk cost`."""
+    head = out.get("run") or "session %s" % out.get("session")
+    lines = ["%s   $%.2f %s   %s min of agent time" % (head, out["dollars"], LABELS.get(out["billing"], ""), out["minutes"])]
+    for r in out["roles"]:
+        if r.get("unmeasured") and not r["requests"]:
+            lines.append("  %-12s not measured" % r["role"])
+            continue
+        d = "$%.2f" % r["dollars"] if isinstance(r["dollars"], (int, float)) else "$?"
+        extra = []
+        if r.get("tasks"):
+            extra.append("%d tasks" % len(r["tasks"]))
+        if r.get("rounds"):
+            extra.append("%d rounds" % len(r["rounds"]))
+        if r.get("cache_hit") is not None:
+            extra.append("cache hit %d%%" % r["cache_hit"])
+        extra.append("1h writes %d, 5m writes %d" % (r["cache_write_1h"], r["cache_write_5m"]))
+        lines.append("  %-12s %-14s %7s %4s %5d req   %s" % (
+            r["role"], ",".join(r.get("models", [])) or "-", d,
+            ("%d%%" % r["share"]) if r.get("share") is not None else "", r["requests"], "   ".join(extra)))
+    for u in out["unpriced"]:
+        lines.append("  + %s on %s (%s)%s, billed by %s" % (
+            u["role"], u["program"], u.get("model") or "?", " round %s" % u["round"] if u.get("round") else "",
+            u["billed_by"]))
+    return "\n".join(lines)
