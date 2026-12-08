@@ -11,7 +11,7 @@ A review of a drafted spec, run by an agent that has not seen the interview. It 
 
 Pick the mode from your prompt.
 
-- **In Herdr.** Your prompt ends with `Drafter: <address>.` The spec drafter started you as its own hc child. Follow "In Herdr" below.
+- **In Herdr.** Your prompt ends with `Drafter: <address>.` The spec agent, which drafted the spec, started you as its own hc child. Follow "In Herdr" below.
 - **Subagent.** No `Drafter:` address. Run it in a fresh subagent where your CLI has one. Pass it the spec path, the paths of any specs it builds on, and this skill. Do not pass the interview or your own notes: the reviewer's value is that it only knows what the spec says.
 - **No subagent?** Tell the user to run the review in a new session: open a fresh session in the same project and run `review` on the spec path.
 - **Model.** In Herdr the config, `~/.config/herdr-spec-kit/config.toml`, sets the reviewer command, and so the model. Plan and code reviews use `[review] argv`. Spec reviews use the `[[review.rounds]]` entry for the round, or `[review] argv` when there are none. As a subagent, use a cost-aware default: in Claude Code, Sonnet 5.5 at medium, and step up to Opus 5.5 only for a spec that is hard or high-stakes. The Herdr default `[review] argv` is `["claude", "--model", "sonnet", "--effort", "medium"]`. See `../run/cost-guidance.md`.
