@@ -15,7 +15,7 @@ you: you relay its questions and their answers word for word, by the relay rules
    message in place of the spec one:
 
    ```text
-   Follow the herdr-spec-kit:idea-refine skill on the idea in <absolute brief path>. Coordinator: $HC_TERMINAL_ID. You never talk to the person directly. For each question, write it to specs/.drafts/<short-name>-ask.md with your Write tool, run hc send $HC_TERMINAL_ID 'ask: <that path>' and end your turn: the reply comes back as the coordinator's next message. When the person confirms the direction, write the one-pager where they chose to save it, or else to specs/.drafts/<short-name>-result.md, run hc send $HC_TERMINAL_ID 'done: <that path>' and stop.
+   Follow the herdr-spec-kit:idea-refine skill on the idea in <absolute brief path>. Coordinator: $HC_TERMINAL_ID. You never talk to the person directly. For each question, write it to specs/.drafts/<short-name>-ask.md with your Write tool, run hc send $HC_TERMINAL_ID 'ask: <that path>' and end your turn: the reply comes back as the coordinator's next message. After the skill's last step, write the one-pager to specs/.drafts/<short-name>-result.md as well, run hc send $HC_TERMINAL_ID 'done: <that path>' and stop.
    ```
 
    Then write the dispatch file as in that step.
