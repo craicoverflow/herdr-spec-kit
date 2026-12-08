@@ -53,7 +53,13 @@ returns are looped over inside `hsk`, not in the coordinator's context.
 - A turn end with no report: one nudge, then `failed` (`silent`). Not while the agent is busy: an
   agent that ends its turn while a background command of its own runs (`hsk review round`, or a
   worker's code review between `hsk busy on` and `hsk busy off`) has a marker in
-  `$XDG_STATE_HOME/herdr-spec-kit/busy/`, and the wait keeps waiting; the cap still applies.
+  `$XDG_STATE_HOME/herdr-spec-kit/busy/`, and the wait keeps waiting; the cap still applies. The
+  marker is named by the session id the agent was started with (`$HSK_BUSY` in the agent, the task's
+  or dispatch file's `session` for the coordinator), so it does not depend on terminal ids in tab
+  mode. It holds the pid of the process that is waiting (the review round's `hsk`, or the agent's
+  `claude` for `hsk busy on`); once that process is gone the marker is ignored and removed.
+- Agents get the coordinator's `PATH`, `XDG_STATE_HOME` and `CLAUDE_CONFIG_DIR`, so their markers,
+  registrations and transcripts land where the coordinator reads them.
 - A dialog: `dialog` with the screen's last lines. A question dialog blocks the task.
 - The cap (`agent_timeout_minutes`, or `[gates.pr] timeout_minutes` for a gate rule): `failed`. It
   counts from the attempt's start, or from the last `hsk answer`.

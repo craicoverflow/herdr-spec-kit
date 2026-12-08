@@ -29,19 +29,22 @@ def norm_name(name):
     return n or "agent"
 
 
-def busy_path(term):
-    """The busy marker of a terminal: while it exists the agent has ended its turn on purpose, to let a
-    background command of its own run (a review round), so a turn end is not a silent end."""
+def busy_path(key):
+    """The busy marker of an agent: while it exists the agent has ended its turn on purpose, to let a
+    background command of its own run (a review round), so a turn end is not a silent end.
+    key: the session id the agent was started with. Both sides know it (the agent as $HSK_BUSY, the
+    coordinator from the tasks or dispatch file), in hc and tab mode alike."""
     base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
-    return os.path.join(base, "herdr-spec-kit", "busy", term)
+    return os.path.join(base, "herdr-spec-kit", "busy", re.sub(r"[^A-Za-z0-9_.-]", "-", key))
 
 
-def set_busy(term, on):
-    path = busy_path(term)
+def set_busy(key, on, pid=None):
+    """pid: a process that lives while the agent is busy; once it is gone the marker is stale."""
+    path = busy_path(key)
     if on:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
-            f.write("%f\n" % time.time())
+            json.dump({"pid": pid, "ts": time.time()}, f)
     else:
         try:
             os.unlink(path)
@@ -49,8 +52,32 @@ def set_busy(term, on):
             pass
 
 
-def busy(term):
-    return bool(term) and os.path.exists(busy_path(term))
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, OSError):
+        return True
+    return True
+
+
+def busy(key):
+    """Whether the marker is there and its process (if it named one) still runs. The caller's
+    timeout stays the backstop for a marker that is never cleared."""
+    if not key:
+        return False
+    path = busy_path(key)
+    try:
+        with open(path, encoding="utf-8") as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        return os.path.exists(path)
+    pid = m.get("pid") if isinstance(m, dict) else None
+    if isinstance(pid, int) and not pid_alive(pid):
+        set_busy(key, False)
+        return False
+    return True
 
 
 def call(args, unset_id=False, timeout=None):
@@ -195,7 +222,6 @@ def end(term, tab=None, pane=None):
         call(["herdr-app", "do", "pane.close", "--pane", pane])
     if not term:
         return
-    set_busy(term, False)
     call(["hc", "kill", term])
     call(["hc", "wait", term, "--timeout", "10"])
     code, data, err = call(["hc", "rm", term])
@@ -212,19 +238,20 @@ def send(term, text, raw=False):
     return before
 
 
-def wait_report(term, deadline, since_turn, report, nudge=None, check=None):
+def wait_report(term, deadline, since_turn, report, nudge=None, check=None, busy_key=None):
     """Wait until report() gives a result, or an event that needs the caller.
 
     report(): None, or the report (a dict) once its file is in place.
     nudge: text sent once on a silent turn end; a second silent end is a failure.
     check(): None, or an event dict raised while waiting (the live budget check).
+    busy_key: the agent's busy marker key (its start session id), or None.
     Returns a dict with "event": the report's, or dialog, exited, silent, timeout."""
     nudged = False
     seen_file_at = None
     while True:
         r = report()
         live, s, kind, msg, turn = state(term)
-        if r is None and live and busy(term):
+        if r is None and live and busy(busy_key):
             # The agent ended its turn to wait on its own background command: not silent. A turn end
             # counts again only after the marker is gone and a new turn has ended.
             since_turn = max(since_turn, turn)
@@ -251,7 +278,7 @@ def wait_report(term, deadline, since_turn, report, nudge=None, check=None):
             r = report()
             if r is not None:
                 return r
-            if busy(term):
+            if busy(busy_key):
                 continue
             if nudge and not nudged:
                 since_turn = send(term, nudge)

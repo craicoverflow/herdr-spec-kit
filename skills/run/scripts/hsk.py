@@ -91,9 +91,12 @@ def kit_env(role, key, drafts=None, cfg=None, extra=None):
         # The parsed config, so hsk inside the agent needs no TOML reader (Python 3.9, 3.10).
         env.append("%s=%s" % (kitconfig.ENV_JSON, json.dumps(cfg.data, separators=(",", ":"), sort_keys=True)))
     env += ["%s=%s" % kv for kv in sorted((extra or {}).items())]
-    if os.environ.get("PATH"):
-        # An agent started by the hc core may lack hc and claude on its PATH (probe 2): pass ours.
-        env.append("PATH=%s" % os.environ["PATH"])
+    # An agent started by the hc core may lack hc and claude on its PATH (probe 2): pass ours. The
+    # state and Claude folders too, so its busy marker, registrations and transcripts land where this
+    # coordinator reads them.
+    for var in ("PATH", "XDG_STATE_HOME", "CLAUDE_CONFIG_DIR"):
+        if os.environ.get(var):
+            env.append("%s=%s" % (var, os.environ[var]))
     cs = ledger.coordinator_session()
     if cs:
         env.append("HSK_COORDINATOR_SESSION=%s" % cs)
@@ -150,6 +153,10 @@ def make_argv(cfg, role, key, prompt, model=None, effort=None, round_=None, task
         raise kitconfig.ConfigError("[workers] extra_args must be a list of strings")
     if "--disable-slash-commands" in extra:
         raise kitconfig.ConfigError("[workers] extra_args: --disable-slash-commands breaks /clear and /effort")
+    if session:
+        # The agent's busy marker key: its start session, which the coordinator keeps with the task or
+        # in the dispatch file (hcio.busy_path).
+        env_extra = dict(env_extra or {}, HSK_BUSY=session)
     try:
         argv, info = adapters.build(base, role, prompt, session=session, effort=eff, resume=resume,
                                     lean=cfg.lean(role) if ad["lean"] else None,
@@ -564,7 +571,8 @@ def cmd_wait(a, cfg):
             return {"event": "done"}
         nudge = ("No report received. Write your handoff and run python3 \"$HSK\" finish %s %s --status done|blocked "
                  "< <handoff file>, then end your turn." % (o["tasks"], t.id))
-    r = hcio.wait_report(term, deadline, w.get("turn", 0), report, nudge, budget_check(tf, t))
+    r = hcio.wait_report(term, deadline, w.get("turn", 0), report, nudge, budget_check(tf, t),
+                         busy_key=o.get("session"))
     ev = r["event"]
     if ev == "blocked":
         r = blocked(a.file, a.id, r["why"])
@@ -859,14 +867,35 @@ def cmd_submit(a, cfg):
     return 0
 
 
+def agent_pid():
+    """The Claude process this command runs under (an ancestor named claude), or None: a busy marker
+    with its pid is ignored once the agent is gone."""
+    pid = os.getppid()
+    for _ in range(12):
+        if pid <= 1:
+            return None
+        try:
+            p = subprocess.run(["ps", "-o", "ppid=", "-o", "comm=", "-p", str(pid)], capture_output=True,
+                               text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        parts = p.stdout.split(None, 1)
+        if len(parts) < 2:
+            return None
+        if os.path.basename(parts[1].strip()).startswith("claude"):
+            return pid
+        pid = int(parts[0])
+    return None
+
+
 def cmd_busy(a, cfg):
-    """Inside an agent: mark its own terminal busy while it waits on a background command of its own
-    (a code review), so the coordinator's wait does not nudge it or call its turn end silent."""
-    term = os.environ.get("HC_TERMINAL_ID")
-    if not term:
-        raise Fail("HC_TERMINAL_ID is not set: run this inside an agent the kit started")
-    hcio.set_busy(term, a.state == "on")
-    out({"ok": True, "busy": a.state == "on", "term": term})
+    """Inside an agent: mark it busy while it waits on a background command of its own (a code
+    review), so the coordinator's wait does not nudge it or call its turn end silent."""
+    key = os.environ.get("HSK_BUSY")
+    if not key:
+        raise Fail("HSK_BUSY is not set: run this inside an agent the kit started")
+    hcio.set_busy(key, a.state == "on", pid=agent_pid() if a.state == "on" else None)
+    out({"ok": True, "busy": a.state == "on"})
     return 0
 
 
@@ -958,7 +987,8 @@ def agent_event(d, timeout):
         return r
     nudge = ("No report received. Run python3 \"$HSK\" ask, done or done --blocked with your text on stdin, then "
              "end your turn.")
-    return hcio.wait_report(d["term"], time.time() + timeout, int(d.get("turn") or 0), report, nudge)
+    return hcio.wait_report(d["term"], time.time() + timeout, int(d.get("turn") or 0), report, nudge,
+                            busy_key=d.get("session"))
 
 
 def cmd_agent_wait(a, cfg):
@@ -1138,24 +1168,27 @@ def cmd_review_round(a, cfg):
     words.append("Write the review with python3 \"$HSK\" submit --out %s (the review on stdin), then end your turn. "
                  "Message nobody." % review)
     role = "spec-review" if a.target == "spec" else "plan-review"
-    r = make_argv(cfg, role, key, " ".join(words), round_=n if role == "spec-review" else None)
-    mode_ = "pane" if cfg.agent_tabs() else "hc"
-    s = hcio.start(r["argv"], "review-%d-%s" % (n, key), os.path.dirname(os.path.dirname(drafts)), mode=mode_,
-                   notify=False, keep=True)
-    if r["session"]:
-        ledger.update(key, r["session"], term=s["term"])
 
     def report():
         return {"event": "review"} if os.path.exists(submit_marker(review)) and os.path.exists(review) else None
-    # This agent ends its turn while the round runs in the background: mark it busy, so the
-    # coordinator's wait neither nudges it nor calls the turn end silent.
-    me = os.environ.get("HC_TERMINAL_ID")
-    if me:
-        hcio.set_busy(me, True)
+    # This agent ends its turn while the round runs in the background: mark it busy from the start,
+    # so the coordinator's wait neither nudges it nor calls the turn end silent. This process lives
+    # for the whole round, so its pid tells a stale marker.
+    me = os.environ.get("HSK_BUSY")
+    s = {}
     try:
+        if me:
+            hcio.set_busy(me, True, pid=os.getpid())
+        r = make_argv(cfg, role, key, " ".join(words), round_=n if role == "spec-review" else None)
+        mode_ = "pane" if cfg.agent_tabs() else "hc"
+        s = hcio.start(r["argv"], "review-%d-%s" % (n, key), os.path.dirname(os.path.dirname(drafts)),
+                       mode=mode_, notify=False, keep=True)
+        if r["session"]:
+            ledger.update(key, r["session"], term=s["term"])
         w = hcio.wait_report(s["term"], time.time() + a.timeout, 0, report, None)
     finally:
-        hcio.end(s["term"], pane=s.get("pane"))
+        if s.get("term"):
+            hcio.end(s["term"], pane=s.get("pane"))
         if me:
             hcio.set_busy(me, False)
     for f in (submit_marker(review),):

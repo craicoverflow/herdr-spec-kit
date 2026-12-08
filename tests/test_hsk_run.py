@@ -393,8 +393,13 @@ class Run(unittest.TestCase):
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
         self.rules([{"on": "run", "name": "^t1-", "status": "working"},
                     {"on": "send", "match": "No report", "status": "done", "turn_add": 1}])
-        self.hsk("dispatch", self.tasks, "T1")
-        self.hsk("busy", "on", env={"HC_TERMINAL_ID": "f1"})
+        out = self.hsk("dispatch", self.tasks, "T1")
+        argv = self.state()["terminals"]["f1"]["argv"]
+        self.assertIn("HSK_BUSY=" + out["session"], argv)
+        # Keyed on the start session, not the terminal id: inside a tab the agent's own HC_TERMINAL_ID
+        # need not be the id the coordinator holds (D).
+        agent = {"HSK_BUSY": out["session"], "HC_TERMINAL_ID": "tab-terminal"}
+        self.hsk("busy", "on", env=agent)
         s = self.state()
         s["terminals"]["f1"].update(status="done", turn=1)
         with open(self.fake, "w") as f:
@@ -405,7 +410,7 @@ class Run(unittest.TestCase):
         self.assertIsNone(p.poll())
         self.assertEqual(self.sent(), [])
         # The review ends: the marker goes, the agent's next turn ends with its report.
-        self.hsk("busy", "off", env={"HC_TERMINAL_ID": "f1"})
+        self.hsk("busy", "off", env=agent)
         s = self.state()
         s["terminals"]["f1"].update(status="done", turn=2)
         with open(self.fake, "w") as f:
@@ -414,6 +419,21 @@ class Run(unittest.TestCase):
         out, _ = p.communicate(timeout=30)
         self.assertEqual(json.loads(out)["event"], "done")
         self.assertEqual(self.sent(), [])
+
+    def test_stale_busy_marker_is_ignored(self):
+        # E: the marker names a process that is gone: the turn end is silent after all. (Without the
+        # pid check, the wait would sit out the cap: 3 seconds here.)
+        self.e.config("agent_timeout_minutes = 0.05\n")
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "done", "turn_add": 1},
+                    {"on": "send", "match": "No report", "status": "done", "turn_add": 1}])
+        out = self.hsk("dispatch", self.tasks, "T1")
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        write(os.path.join(self.e.state, "herdr-spec-kit", "busy", out["session"]),
+              json.dumps({"pid": gone.pid, "ts": time.time()}))
+        out = self.hsk("wait", self.tasks, "T1")
+        self.assertEqual((out["event"], out["reason"]), ("failed", "silent"))
 
     def test_answer_moves_the_cap(self):
         # #2: a late answer gets a full window, not the rest of the attempt's.
@@ -558,7 +578,7 @@ class PhaseAgents(unittest.TestCase):
     def test_review_round_marks_its_agent_busy(self):
         # #1: the spec agent ends its turn while the round runs; its terminal is busy until the end.
         self.e.config("[layout]\nagent_tabs = false\n")
-        env = {"HSK_ROLE": "spec", "HSK_RUN": "home", "HSK_DRAFTS": self.drafts(), "HC_TERMINAL_ID": "t5"}
+        env = {"HSK_ROLE": "spec", "HSK_RUN": "home", "HSK_DRAFTS": self.drafts(), "HSK_BUSY": "s5"}
         spec = os.path.join(self.spec_dir, "specs", "HS-1-home-spec.md")
         write(spec, "---\nstatus: draft\n---\n# x\n")
         review = self.drafts("home-review-1.md")
@@ -568,7 +588,7 @@ class PhaseAgents(unittest.TestCase):
         e = dict(self.e.env, **env)
         p = subprocess.Popen([sys.executable, os.path.join(SCRIPTS, "hsk.py"), "review", "round", "1", "--target",
                               "spec", spec], stdout=subprocess.PIPE, text=True, env=e)
-        busy = os.path.join(self.e.state, "herdr-spec-kit", "busy", "t5")
+        busy = os.path.join(self.e.state, "herdr-spec-kit", "busy", "s5")
         seen = False
         for _ in range(60):
             seen = seen or os.path.exists(busy)
@@ -578,6 +598,8 @@ class PhaseAgents(unittest.TestCase):
         out, _ = p.communicate(timeout=30)
         self.assertTrue(seen)
         self.assertFalse(os.path.exists(busy))
+        # C: already busy when the reviewer is started.
+        self.assertEqual([r["busy"] for r in self.state()["log"] if "review-1-home" in r["argv"]], [["s5"]])
         self.assertEqual(json.loads(out)["event"], "review")
 
     def test_own_drafts_only(self):

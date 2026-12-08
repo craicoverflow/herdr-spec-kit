@@ -8,7 +8,7 @@ Rules: [{"on": "run"|"send", "name": regex, "match": regex on the sent text, "on
 A rule's effects apply at once; with "delay", they apply that many seconds later (checked on every
 call), and "then" lists further effects, each with its own delay from the one before.
 Names are checked as hc 0.1.18 does: 1 to 32 of a-z 0-9 - _ .
-Each call is logged in "log" as {"argv": [...], "unset_id": bool}.
+Each call is logged in "log" as {"argv": [...], "unset_id": bool, "busy": [busy markers present]}.
 """
 
 import json
@@ -111,7 +111,9 @@ def main():
     s = load()
     prog = os.path.basename(sys.argv[0])
     args = sys.argv[1:]
-    s.setdefault("log", []).append({"prog": prog, "argv": args, "unset_id": "HC_TERMINAL_ID" not in os.environ})
+    bdir = os.path.join(os.environ.get("XDG_STATE_HOME", ""), "herdr-spec-kit", "busy")
+    s.setdefault("log", []).append({"prog": prog, "argv": args, "unset_id": "HC_TERMINAL_ID" not in os.environ,
+                                    "busy": sorted(os.listdir(bdir)) if os.path.isdir(bdir) else []})
     s.setdefault("terminals", {})
     run_pending(s)
     me = os.environ.get("HC_TERMINAL_ID")

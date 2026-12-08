@@ -92,6 +92,7 @@ class Argv(unittest.TestCase):
         argv = r["argv"]
         self.assertEqual(argv[0], "env")
         for v in ("HSK_RUN=clean-home", "HSK_ROLE=spec", "HSK_COORDINATOR_SESSION=" + COORD,
+                  "XDG_STATE_HOME=" + self.e.state, "CLAUDE_CONFIG_DIR=" + self.e.claude,
                   "CLAUDE_CODE_PROMPT_CACHE_TTL=1h", "ENABLE_CLAUDEAI_MCP_SERVERS=false",
                   "SLASH_COMMAND_TOOL_CHAR_BUDGET=1500"):
             self.assertIn(v, argv)
