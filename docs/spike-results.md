@@ -336,3 +336,15 @@ what a worker needs most. The kit does not set `bashOutputMaxChars` (report §5.
 Result: pass. A hook could check `background_tasks` at a report. Not used yet: the spec agent and the planner end
 turns with a legitimate background wait on their reviewer, so a blanket check would block them. The no-timers rule
 is in every agent file and in the output of `hsk done` and `hsk finish`.
+
+### Check: `hcio.py` against the real `hc`
+
+`hcio.start` (`hc run --bg --json --cwd --name --parent --keep --no-notify -- argv`), `hcio.send`
+(`hc send <term> --json -- <text>`), `hcio.screen` (`hc read <term> --lines 5`, plain text) and `hcio.end`
+(`hc kill`, `hc wait --timeout 10`, `hc rm`) were run on `hc` 0.1.18 with a `bash` child that reads one line.
+The child got the text, the screen showed it, and after `end` the terminal was gone. No Claude child, no spend.
+`hc get` gives no status object for a plain shell, so the status and turn logic is tested only against the fake
+`hc` in `tests/fake_hc.py`, built from probes 2 and 3.
+
+Not checked live: `herdr-app` (not installed here). `hcio.own_pane` assumes `herdr-app ls --json` lists panes
+with their `terminal` and `id`; that shape is a guess, marked `[verify]` in the code.
