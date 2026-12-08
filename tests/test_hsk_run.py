@@ -198,6 +198,31 @@ class Run(unittest.TestCase):
         out = self.hsk("wait", self.tasks, "T1")
         self.assertEqual((out["event"], out["ratio"], out["say"]), ("over_budget", 3.5, "T1 at 3.5× budget ($0.35 of $0.10)"))
 
+    def test_blocked_then_answer(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        blocked = "# T1 handoff\n**Status:** blocked\nwhich db?\n"
+        self.rules([{"on": "run", "name": "^t1-", "status": "done", "turn_add": 1,
+                     "write": [[self.handoff(1), blocked]]},
+                    {"on": "send", "match": "^postgres$", "status": "working", "turn_add": 0}])
+        self.hsk("dispatch", self.tasks, "T1")
+        out = self.hsk("wait", self.tasks, "T1")
+        self.assertEqual((out["event"], self.task(1)["status"]), ("blocked", "blocked"))
+        self.assertIn("which db?", out["why"])
+        out = self.hsk("answer", self.tasks, "T1", stdin="postgres\n")
+        self.assertEqual(self.task(1)["status"], "running")
+        self.assertEqual(self.state()["sent"][-1]["text"], "postgres")
+        import time
+        time.sleep(1.1)
+        self.add_rules([])
+        s = self.state()
+        s["terminals"]["f1"].update(status="done", turn=2)
+        with open(self.fake, "w") as f:
+            json.dump(s, f)
+        os.utime(self.handoff(1), (time.time() - 5, time.time() - 5))
+        self.add_rules([{"on": "send", "match": "No report", "status": "done", "turn_add": 1}])
+        out = self.hsk("wait", self.tasks, "T1")
+        self.assertEqual(out["event"], "failed")  # the old blocked handoff is not a new report
+
     def test_trust_dialog_at_start(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
         self.rules([{"on": "run", "name": "^t1-", "status": "blocked", "kind": "permission",

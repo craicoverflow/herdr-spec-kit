@@ -459,6 +459,7 @@ def cmd_wait(a, cfg):
         raise Fail("%s has no running agent (no term)" % a.id)
     w = read_wait(tf, t)
     started = tasks.parse_time(o["started"])
+    since = tasks.parse_time(w.get("since")) or started
     if w.get("kind") == "gate":
         sent = tasks.parse_time(w.get("sent"))
         deadline = (sent.timestamp() if sent else time.time()) + 60 * (cfg.get("gates", "pr", "timeout_minutes") or 120)
@@ -476,7 +477,7 @@ def cmd_wait(a, cfg):
         deadline = (started.timestamp() if started else time.time()) + 60 * cfg.timeout_minutes()
 
         def report():
-            if not fresh_file(o["handoff"], started):
+            if not fresh_file(o["handoff"], since):
                 return None
             text = read_text(o["handoff"])
             st = handoff_status(text)
@@ -682,6 +683,25 @@ def cmd_settle(a, cfg):
 
 def cmd_triage(a, cfg):
     out(triage(a.file, a.id, cfg, a.result))
+    return 0
+
+
+def cmd_answer(a, cfg):
+    """The person's answer to a blocked worker, word for word; the task runs again."""
+    tf, t = load(a.file, a.id)
+    o = tf.obj(t)
+    if not o["term"] or not hcio.alive(o["term"]):
+        raise Fail("%s has no live agent; set it pending and dispatch again" % a.id)
+    words = sys.stdin.read()
+    if words.endswith("\n"):
+        words = words[:-1]
+    if not words.strip():
+        raise Fail("no words on stdin")
+    since = stamp()
+    turn = hcio.send(o["term"], words)
+    tset(a.file, a.id, status="running")
+    save_wait(tf, t, kind="report", turn=turn, since=since)
+    out({"ok": True, "task": a.id, "sent": len(words), "next": "python3 %s wait %s %s" % (HSK, o["tasks"], a.id)})
     return 0
 
 
@@ -1266,6 +1286,10 @@ def parser():
     s.add_argument("--status", choices=("done", "blocked"))
     s.add_argument("--gate", choices=("pass", "fail"))
     s.set_defaults(fn=cmd_finish)
+    s = sub.add_parser("answer", help="send the person's answer (stdin) to a blocked task's agent; it runs again")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_answer)
     s = sub.add_parser("end", help="end an agent: close its tab or pane, kill, wait, remove")
     s.add_argument("term")
     s.add_argument("--tab")

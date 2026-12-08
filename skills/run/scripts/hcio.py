@@ -207,6 +207,8 @@ def wait_report(term, deadline, since_turn, report, nudge=None, check=None):
             if nudge and not nudged:
                 since_turn = send(term, nudge)
                 nudged = True
+                if confirm_start(term, since_turn)[0] == "no-start":
+                    return {"event": "silent", "turn": turn}
                 continue
             return {"event": "silent", "turn": turn}
         if check:
