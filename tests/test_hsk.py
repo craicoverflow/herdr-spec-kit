@@ -183,7 +183,7 @@ ROLE_TTL = {"spec": "1h", "idea": "1h", "planner": "1h", "worker": "5m", "spec-r
 
 
 class ToolsAndCache(unittest.TestCase):
-    """--tools per role and a cache lifetime per role."""
+    """--tools per role, a cache lifetime per role, the lean coordinator."""
 
     def setUp(self):
         self.e = Env(self)
@@ -276,6 +276,37 @@ class ToolsAndCache(unittest.TestCase):
         self.assertEqual(self.tools(resumed), "Bash,Read,WebFetch")
         lean = [x for x in fresh if x.startswith("--") and x not in ("--session-id", "--effort")]
         self.assertEqual(lean, [x for x in resumed if x.startswith("--") and x not in ("--resume", "--effort")])
+
+    def coordinator(self, *extra, code=0):
+        p = subprocess.run([sys.executable, HSK, "coordinator"] + list(extra), capture_output=True, text=True,
+                           env=self.e.env)
+        self.assertEqual(p.returncode, code, p.stderr)
+        return p.stdout.strip() if code == 0 else p.stderr
+
+    def test_coordinator_line_defaults(self):
+        self.assertEqual(self.coordinator(),
+                         "CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude --model haiku "
+                         "--effort low --settings '{\"disableClaudeAiConnectors\":true}' "
+                         "--tools Bash,Read,Write,Edit --strict-mcp-config")
+        self.assertNotIn("--disable-slash-commands", self.coordinator())
+        self.assertNotIn("SLASH_COMMAND_TOOL_CHAR_BUDGET", self.coordinator())
+
+    def test_coordinator_line_follows_config(self):
+        # The config skill writes every [lean] key out: the coordinator's own defaults still hold.
+        self.e.config('[tiers.haiku]\nmodel = "claude-haiku-5-5"\n\n[lean]\nconnectors = false\nskill_budget = 1500\n'
+                      'exclude_dynamic = true\nstrict_mcp = false\n')
+        line = self.coordinator("--effort", "medium")
+        self.assertTrue(line.startswith("CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude "
+                                        "--model claude-haiku-5-5 --effort medium "), line)
+        self.assertIn("--strict-mcp-config", line)
+        self.assertNotIn("--exclude-dynamic", line)
+        self.e.config('[cache]\nworker = "1h"\n\n[lean]\nconnectors = true\n\n[lean.coordinator]\n'
+                      'tools = ["Bash", "Read", "Write", "Edit", "ToolSearch"]\nstrict_mcp = false\n')
+        line = self.coordinator()
+        self.assertEqual(line, "CLAUDE_CODE_PROMPT_CACHE_TTL=1h claude --model haiku --effort low "
+                               "--tools Bash,Read,Write,Edit,ToolSearch")
+        self.e.config('[lean.coordinator]\ntools = "Bash"\n')
+        self.assertIn("tools", self.coordinator(code=2))
 
 
 class Windows(unittest.TestCase):

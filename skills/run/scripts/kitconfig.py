@@ -12,6 +12,13 @@ import os
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ROLES = ("spec", "idea", "planner", "spec-review", "plan-review", "code-review", "triage", "worker")
 CACHE_TTLS = ("5m", "1h")
+# The person's own session, printed by `hsk coordinator`. It is not an agent the kit starts, so it is
+# not in ROLES, but [lean.coordinator] overrides its lean start like any role's.
+COORDINATOR = "coordinator"
+# Lean defaults that differ for one role. They sit above [lean] and below [lean.<role>], because the
+# config skill writes every [lean] key out. The coordinator keeps its skills list whole (the person
+# types kit skills there) and its dynamic sections, and drops MCP servers.
+ROLE_LEAN = {COORDINATOR: {"skill_budget": 0, "exclude_dynamic": False, "strict_mcp": True}}
 BILLING = ("subscription", "api", "cursor")
 
 DEFAULTS = {
@@ -141,6 +148,7 @@ class Config:
         for k, v in top.items():
             if not isinstance(v, dict):
                 out[k] = v
+        out.update(ROLE_LEAN.get(role, {}))
         per = top.get(role)
         if isinstance(per, dict):
             out.update(per)

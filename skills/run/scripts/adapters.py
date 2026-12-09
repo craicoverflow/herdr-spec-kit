@@ -42,6 +42,8 @@ READ_TOOLS = ("Bash", "Read", "Glob", "Grep", "ToolSearch")
 ROLE_TOOLS = {
     "worker": WRITE_TOOLS, "spec": WRITE_TOOLS, "idea": WRITE_TOOLS, "planner": WRITE_TOOLS,
     "spec-review": READ_TOOLS, "plan-review": READ_TOOLS, "code-review": READ_TOOLS, "triage": READ_TOOLS,
+    # The person's own session: runs hsk and relays text. config asks with a numbered list.
+    "coordinator": ("Bash", "Read", "Write", "Edit"),
 }
 
 

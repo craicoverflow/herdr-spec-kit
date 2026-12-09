@@ -9,6 +9,7 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk cost <key> [--freeze [--phase p]] [--text]  what a run cost, by role
     hsk cost --session [<id>] [--text]              what one coordinator session drove, across runs
     hsk link <short-name> <prefix>                  tie a draft's short name to its spec prefix
+    hsk coordinator [--effort <level>]              the shell line that starts the person's lean coordinator
 
 Exit codes: 0 ok, 1 usage or a refused step, 2 bad config, 3 the agent or gate failed (see output).
 """
@@ -190,6 +191,28 @@ def cmd_argv(a, cfg):
         print(" ".join(shlex.quote(x) for x in r["argv"]))
     else:
         out(r)
+    return 0
+
+
+def coordinator_argv(cfg, effort="low"):
+    """The argv of the person's coordinator session: the haiku tier's model, low effort and the
+    coordinator's lean start ([lean.coordinator] overrides it), built by the agents' own code so the
+    two cannot drift. Never --disable-slash-commands: the person types the kit's skills there."""
+    lean = cfg.lean(kitconfig.COORDINATOR)
+    base = ["claude", "--model", cfg.tier_model("haiku")]
+    try:
+        argv, _ = adapters.build(base, kitconfig.COORDINATOR, None, effort=effort, lean=lean,
+                                 # It waits on agents for long stretches: an hour on every login.
+                                 env=["CLAUDE_CODE_PROMPT_CACHE_TTL=1h"])
+    except adapters.AdapterError as e:
+        raise kitconfig.ConfigError(str(e))
+    # For the person to type: the bare program name, and no leading `env`.
+    argv = ["claude" if x == adapters.claude_path() else x for x in argv]
+    return argv[1:] if argv[0] == "env" else argv
+
+
+def cmd_coordinator(a, cfg):
+    print(" ".join(shlex.quote(x) for x in coordinator_argv(cfg, a.effort)))
     return 0
 
 
@@ -1373,6 +1396,11 @@ def parser():
     s.add_argument("--prompt-file")
     s.add_argument("--print", choices=("json", "argv", "sh"), default="json")
     s.set_defaults(fn=cmd_argv)
+
+    s = sub.add_parser("coordinator", help="print the shell line that starts your lean coordinator session")
+    s.add_argument("--effort", choices=kitconfig.EFFORTS, default="low",
+                   help="default low; use medium if it starts misrouting")
+    s.set_defaults(fn=cmd_coordinator)
 
     s = sub.add_parser("cost", help="what a run, or a coordinator session, cost by role")
     s.add_argument("run", nargs="?")
