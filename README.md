@@ -25,15 +25,23 @@ is `false`), which a plugin cannot install for you.
 
 ### Prompt cache
 
-Agents wait a long time between turns, so a 5-minute prompt cache expires. The spec agent and the
-planner start with `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`. On API-key billing, start
-your own coordinator session the same way: `CLAUDE_CODE_PROMPT_CACHE_TTL=1h claude` (Claude Code 2.1.242
-or later). A subscription already gets a 1-hour cache in the main session, but the role agents are
-sessions of their own, so they get the variable explicitly. On the installed 2.1.337 the setting was
-confirmed to give 1-hour cache writes (see `docs/spike-results.md`, V5).
+Every Claude agent the kit starts gets `CLAUDE_CODE_PROMPT_CACHE_TTL`, so a run behaves the same on a
+subscription (default 1 hour) and an API key (default 5 minutes). The spec agent, the idea agent and the
+planner wait on you, so they get `1h`. Workers, reviewers and triage get `5m`: a 1-hour write costs 2x input,
+a 5-minute one 1.25x, and they rarely wait 5 minutes between requests. `[cache] <role>` changes one role
+(Claude Code 2.1.242 or later; see `docs/spike-results.md`, V5).
 
 One phase per session: `spec` and `plan` end by telling you to `/clear` before the next skill, and `run` is best
-in a dedicated session started with `claude --model haiku`, because its coordinator only runs commands and relays.
+in a dedicated session, because its coordinator only runs commands and relays. `hsk coordinator` prints the
+line that starts it, from your config. With the defaults:
+
+```sh
+CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude --model haiku --effort low \
+  --settings '{"disableClaudeAiConnectors":true}' --tools Bash,Read,Write,Edit --strict-mcp-config
+```
+
+That is about 13k tokens per request instead of 41–55k for `claude --model haiku`, and low effort whatever
+you saved for Haiku. `[lean.coordinator]` changes it (see [docs/run.md](docs/run.md)).
 
 After you change the skills, reinstall the plugin or bump its version first.
 
@@ -92,6 +100,7 @@ and exits non-zero with a one-line reason. `tasks.py` stays the only reader and 
 | `ask`, `done`, `review round\|finish`, `bundle`, `size`, `baseline` | the spec agent and the planner |
 | `finish`, `submit` | workers, triage and reviewers, to report by file |
 | `argv`, `cost`, `link` | building an agent's command, the cost ledger |
+| `coordinator` | you: the line that starts your lean `run` session |
 
 `hsk wait` and `hsk agent wait` loop over startup idle, `working` and early returns themselves and come back
 only on a report, a dialog, an exit, a silent turn end after one nudge, a cap, or (for workers) a task at 3x
@@ -159,6 +168,12 @@ Every Claude agent the kit launches starts lean: claude.ai connectors off, the s
 `--disable-slash-commands`. Probe 1 measured about 10k fewer tokens on every request. `[lean]` in the config
 changes this, for all roles or one (`[lean.spec] connectors = true` keeps connectors for the spec agent, for a
 profile that needs one). Project MCP servers are kept unless `strict_mcp = true`.
+
+Each role also gets a `--tools` list. Workers, the spec agent, the idea agent and the planner get
+`Bash,Read,Edit,Write,Glob,Grep,ToolSearch`; reviewers and triage get `Bash,Read,Glob,Grep,ToolSearch`, so they
+are read-only by construction. A lean worker's request went from 44.6k tokens to about 11k. `ToolSearch` keeps
+MCP tools usable, loaded when needed. `[lean.<role>] tools = [...]` replaces a role's list (add `WebFetch` for
+workers that need the web), and `tools = false` drops the flag. Only `claude` agents get it.
 
 ### Worker arguments
 

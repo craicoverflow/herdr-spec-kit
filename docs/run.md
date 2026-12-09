@@ -4,6 +4,32 @@ The `run` coordinator only reads `event` fields and relays. The mechanics below 
 `skills/run/scripts/hsk.py` (on `hcio.py` for `hc` and `herdr-app`, and `tasks.py` for the tasks
 file). This page is for people and for anyone changing the kit; no agent reads it at run time.
 
+## The coordinator session
+
+Run `run` in a session of its own, started with the line `hsk coordinator` prints (the README shows it
+for the default config). It uses the haiku tier's model and the same lean code as the agents, so the two cannot drift.
+`[lean.coordinator]` changes it: for example `tools = ["Bash", "Read", "Write", "Edit", "ToolSearch"]` and
+`strict_mcp = false` keep your MCP servers. `--effort low` fits a coordinator that runs `hsk` and relays
+text; `hsk coordinator --effort medium` if it starts misrouting. It keeps slash commands, since you type the
+kit's skills there. A default `claude --model haiku` session carries every tool, plugin and connector,
+about 41–55k tokens per request, against about 13k for this one, and runs at your saved effort for Haiku.
+
+## Tools and cache per role
+
+Each Claude agent starts with `--tools`: workers, the spec agent, the idea agent and the planner get
+`Bash,Read,Edit,Write,Glob,Grep,ToolSearch`; reviewers and triage get `Bash,Read,Glob,Grep,ToolSearch`.
+Tool definitions were most of each request: a lean worker sent 44.6k tokens per request with every tool and
+about 11k with its list. `ToolSearch` keeps MCP tools usable but loads their schemas only when needed. No
+agent gets `Agent`, `AskUserQuestion`, `Skill` or a timer tool: they start agents with `hc run`, ask through
+`hsk ask`, read skill files by path and leave no timer running. A resume one effort level up gets the same
+list, so its cached prefix still matches.
+
+Each Claude agent also starts with `CLAUDE_CODE_PROMPT_CACHE_TTL`, on every login: `1h` for the spec agent,
+the idea agent and the planner, which wait on you or on a review round, and `5m` for workers, reviewers and
+triage, which in the 0.10.0 run never waited more than about 3 minutes between requests. A 1-hour write
+costs 2x input and a 5-minute one 1.25x. `[cache] <role>` changes one role, for example `worker = "1h"` in a
+repo whose gates take longer than 5 minutes.
+
 ## Workers and groups
 
 Tasks with the same `worker` run on one agent, in order, on one branch with one PR. A task without

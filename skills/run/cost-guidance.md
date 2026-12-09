@@ -40,11 +40,15 @@ model, Haiku 5.5 included. `tasks.py` (`PRICES`) prices transcripts with these f
   freeze, one per role session. Dollars are list prices: real on an API key, notional on a subscription
   (`[ledger] billing`).
 - **Lean starts.** Every Claude agent the kit launches starts with claude.ai connectors off and the skills
-  list capped (`[lean]` in the config): about 10k fewer tokens on every request (probe 1).
+  list capped (`[lean]` in the config): about 10k fewer tokens on every request (probe 1). Each role also
+  gets its own `--tools` list: a lean worker's request goes from 44.6k tokens to about 11k.
+- **Cache lifetime per role.** `1h` for the spec agent, the idea agent and the planner, `5m` for workers,
+  reviewers and triage, on every login (`[cache]`). A 1-hour write costs 2x input, a 5-minute one 1.25x.
 - **No timers.** An agent must leave no background command or timer pending when it reports: a timer that
   fires later re-writes the agent's whole context (0.10.0 run: $0.85 for one `sleep 900`).
-- **One phase per session.** End `spec` and `plan` with `/clear`, and run `run` in a dedicated session on
-  Haiku: the coordinator only runs commands and relays.
+- **One phase per session.** End `spec` and `plan` with `/clear`, and run `run` in a dedicated session
+  started with the line `hsk coordinator` prints: Haiku at low effort, four tools, about 13k tokens per
+  request instead of 41–55k.
 - **One wake per event.** Agents report by file (`hsk finish`, `hsk done`, `hsk submit`), and `hsk wait`
   loops over startup idle and early returns itself, so each report costs the coordinator one turn, not two
   or three. The skills shrank with it: the run coordinator reads about 100 lines instead of 360.
