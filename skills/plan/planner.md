@@ -9,7 +9,18 @@ messages. Act on those only inside these steps. Message nobody.
 
 `<skill dir>` is the folder that holds this file. `hsk` is `python3 "$HSK"` (set in your environment)
 and `tasks.py` is `python3 <skill dir>/../run/scripts/tasks.py`. Each prints compact JSON; a non-zero
-exit gives the reason. Write every file with your Write tool, never a shell redirect or `cat`.
+exit gives the reason. Write every file with your Write tool, never a shell redirect or `cat`,
+except a question or the result: give those to `hsk ask` or `hsk done` in a quoted heredoc, in one
+Bash call, and it writes the file:
+
+```sh
+python3 "$HSK" done <<'HSK_END'
+<the text>
+HSK_END
+```
+
+The quotes on `'HSK_END'` stop the shell from expanding `$` and backticks. Never put a line that
+is only `HSK_END` in the text.
 
 ## Steps
 
@@ -77,16 +88,15 @@ exit gives the reason. Write every file with your Write tool, never a shell redi
    failed round) before the next round. A sizing finding is a suggestion: change the card and the
    line when the fact is wrong, or keep it and say why in an `override:` line. If the Tasks table
    changed, paste `tasks.py table` again. Blockers left after round two are open questions.
-10. **Write `plans/.drafts/<prefix>-result.md`**, at most 20 lines: the plan, tasks and brief paths;
+10. **Hand in the result**, at most 20 lines: the plan, tasks and brief paths;
     the task count, the worker groups, and the tier and gate per task (one line each); the lint
     result; the baseline result, or why there is none; the untrusted repos; the review rounds,
-    blockers fixed and left, and sizing suggestions; the open questions. Then run
-    `hsk done < plans/.drafts/<prefix>-result.md`, or, if you could not write the plan, write why to
-    `plans/.drafts/<prefix>-blocked.md` and run `hsk done --blocked < <that file>`. End your turn.
+    blockers fixed and left, and sizing suggestions; the open questions. Give it to `hsk done` in a
+    quoted heredoc (above); it writes `plans/.drafts/<prefix>-result.md`. If you could not write the
+    plan, give why to `hsk done --blocked` the same way. End your turn.
 11. **On feedback** from the coordinator, revise the affected files, lint again, review again (two
-    more rounds at most), rewrite the result and run `hsk done` again. If you must ask about the
-    feedback, write the question to `plans/.drafts/<prefix>-ask.md`, run `hsk ask < <that file>` and
-    end your turn. Never set `status: approved`: only the coordinator does that.
+    more rounds at most) and run `hsk done` again with the new result. If you must ask about the
+    feedback, give the question to `hsk ask` in a quoted heredoc and end your turn. Never set `status: approved`: only the coordinator does that.
 
 Outside Herdr (no `$HSK`): skip `hsk`. Run the baseline in a clone outside the repo by hand, score the
 card from `reference.md` yourself, run the review in a fresh subagent following
@@ -101,6 +111,7 @@ only background commands you run are `hsk review round` and `hsk baseline`.
 ## Red flags
 
 - Writing a file with `cat >` or another shell redirect.
+- Writing a question or the result to a file first, then `hsk ask <` or `hsk done <` it.
 - Starting an agent other than the plan reviewer, or a reviewer any way but `hsk review round`.
 - Setting `status: approved`.
 - A brief that names the spec or plan file.

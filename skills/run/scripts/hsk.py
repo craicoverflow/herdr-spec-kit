@@ -981,8 +981,9 @@ def cmd_agent_start(a, cfg):
         # The absolute path, not the skill's name: the capped skills list may not show it.
         prompt = ("Read %s/skills/idea-refine/SKILL.md and follow it on the idea in %s. Coordinator: %s. You never "
                   "talk to the person directly. Skip examples.md. For each question, run python3 \"$HSK\" ask with "
-                  "the question on stdin and end your turn: the reply comes back as the coordinator's next message. "
-                  "After the skill's last step, run python3 \"$HSK\" done with the one-pager on stdin and stop. %s"
+                  "the question in a quoted heredoc (<<'HSK_END', so $ and backticks stay as written) and end your "
+                  "turn: the reply comes back as the coordinator's next message. After the skill's last step, run "
+                  "python3 \"$HSK\" done with the one-pager in a quoted heredoc and stop. %s"
                   % (KIT, brief, me, NO_TIMERS))
     else:
         prompt = "Read %s/%s and follow it. Brief: %s. Coordinator: %s." % (KIT, ROLE_FILES[a.role], brief, me)
@@ -1024,8 +1025,8 @@ def agent_event(d, timeout):
     r = report()
     if r:
         return r
-    nudge = ("No report received. Run python3 \"$HSK\" ask, done or done --blocked with your text on stdin, then "
-             "end your turn.")
+    nudge = ("No report received. Run python3 \"$HSK\" ask, done or done --blocked with your text in a quoted "
+             "heredoc (<<'HSK_END'), then end your turn.")
     return hcio.wait_report(d["term"], time.time() + timeout, int(d.get("turn") or 0), report, nudge,
                             busy_key=d.get("session"))
 
