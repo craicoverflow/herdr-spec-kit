@@ -51,13 +51,19 @@ class AdapterError(Exception):
     pass
 
 
-def program_of(argv):
-    """The program name of an argv, skipping a leading `env NAME=value...`."""
+def program_index(argv):
+    """The index of the program in an argv, skipping a leading `env NAME=value...`."""
     i = 0
     if argv and os.path.basename(argv[0]) == "env":
         i = 1
         while i < len(argv) and "=" in argv[i] and not argv[i].startswith("-"):
             i += 1
+    return i
+
+
+def program_of(argv):
+    """The program name of an argv, skipping a leading `env NAME=value...`."""
+    i = program_index(argv)
     return os.path.basename(argv[i]) if i < len(argv) else ""
 
 
@@ -196,17 +202,17 @@ def build(base, role, prompt, *, session=None, effort=None, lean=None, env=(), s
             argv = without(argv, "--settings")
         if all_settings:
             argv += ["--settings", json.dumps(all_settings, separators=(",", ":"))]
-        i = 0
-        while i < len(flags):
-            if flags[i] == "--tools":
-                # A --tools already in the configured argv wins.
-                if option(argv, "--tools") is None:
-                    argv += flags[i:i + 2]
-                i += 2
-                continue
-            if flags[i] not in argv:
-                argv.append(flags[i])
-            i += 1
+        tools = None
+        if "--tools" in flags:
+            i = flags.index("--tools")
+            tools, flags = flags[i:i + 2], flags[:i] + flags[i + 2:]
+        argv += [f for f in flags if f not in argv]
+        if tools and option(argv, "--tools") is None:
+            # Right after the program, never last: --tools takes every value up to the next option, so
+            # a prompt after it is read as a tool name and claude exits (live check, 2.1.340). Kit
+            # agents always have --model or --session-id after it. A --tools in the configured argv wins.
+            p = program_index(argv) + 1
+            argv[p:p] = tools
     argv += list(extra_args)
     if any(placeholder in a for a in argv):
         argv = [a.replace(placeholder, prompt) for a in argv]

@@ -97,7 +97,8 @@ class Argv(unittest.TestCase):
                   "SLASH_COMMAND_TOOL_CHAR_BUDGET=1500"):
             self.assertIn(v, argv)
         prog = argv.index(os.path.join(self.e.bin, "claude"))
-        self.assertEqual(argv[prog + 1:prog + 3], ["--model", "opus"])
+        self.assertEqual(argv[prog + 1:prog + 3], ["--tools", "Bash,Read,Edit,Write,Glob,Grep,ToolSearch"])
+        self.assertEqual(argv[prog + 3:prog + 5], ["--model", "opus"])
         self.assertIn("--effort", argv)
         self.assertEqual(argv[argv.index("--effort") + 1], "medium")
         self.assertEqual(argv[argv.index("--session-id") + 1], r["session"])
@@ -207,7 +208,8 @@ class ToolsAndCache(unittest.TestCase):
             a = self.argv(role)
             self.assertEqual(self.tools(a), tools, role)
             self.assertEqual(a.count("--tools"), 1, role)
-            self.assertLess(a.index("--tools"), len(a) - 1)
+            # --tools takes values up to the next option: an option must follow its list, not the prompt.
+            self.assertTrue(a[a.index("--tools") + 2].startswith("--"), role)
             self.assertEqual(a[-1], "p", role)
             for never in ("Agent", "AskUserQuestion", "Skill", "ScheduleWakeup", "Monitor"):
                 self.assertNotIn(never, tools.split(","), role)
@@ -285,9 +287,9 @@ class ToolsAndCache(unittest.TestCase):
 
     def test_coordinator_line_defaults(self):
         self.assertEqual(self.coordinator(),
-                         "CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude --model haiku "
-                         "--effort low --settings '{\"disableClaudeAiConnectors\":true}' "
-                         "--tools Bash,Read,Write,Edit --strict-mcp-config")
+                         "CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude "
+                         "--tools Bash,Read,Write,Edit --model haiku --effort low "
+                         "--settings '{\"disableClaudeAiConnectors\":true}' --strict-mcp-config")
         self.assertNotIn("--disable-slash-commands", self.coordinator())
         self.assertNotIn("SLASH_COMMAND_TOOL_CHAR_BUDGET", self.coordinator())
 
@@ -297,14 +299,15 @@ class ToolsAndCache(unittest.TestCase):
                       'exclude_dynamic = true\nstrict_mcp = false\n')
         line = self.coordinator("--effort", "medium")
         self.assertTrue(line.startswith("CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude "
-                                        "--model claude-haiku-5-5 --effort medium "), line)
+                                        "--tools Bash,Read,Write,Edit --model claude-haiku-5-5 --effort medium "),
+                        line)
         self.assertIn("--strict-mcp-config", line)
         self.assertNotIn("--exclude-dynamic", line)
         self.e.config('[cache]\nworker = "1h"\n\n[lean]\nconnectors = true\n\n[lean.coordinator]\n'
                       'tools = ["Bash", "Read", "Write", "Edit", "ToolSearch"]\nstrict_mcp = false\n')
         line = self.coordinator()
-        self.assertEqual(line, "CLAUDE_CODE_PROMPT_CACHE_TTL=1h claude --model haiku --effort low "
-                               "--tools Bash,Read,Write,Edit,ToolSearch")
+        self.assertEqual(line, "CLAUDE_CODE_PROMPT_CACHE_TTL=1h claude --tools Bash,Read,Write,Edit,ToolSearch "
+                               "--model haiku --effort low")
         self.e.config('[lean.coordinator]\ntools = "Bash"\n')
         self.assertIn("tools", self.coordinator(code=2))
 
