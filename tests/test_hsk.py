@@ -47,7 +47,7 @@ class Env:
         os.makedirs(self.project)
         os.makedirs(self.bin)
         write(os.path.join(self.bin, "claude"), "#!/bin/sh\nexit 0\n", 0o755)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("HSK", "HC_", "CLAUDE"))}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("HSK", "HC_", "CLAUDE", "ANTHROPIC"))}
         self.env.update(XDG_STATE_HOME=self.state, CLAUDE_CONFIG_DIR=self.claude, HSK_CONFIG=self.conf,
                         PATH=self.bin + os.pathsep + os.environ.get("PATH", ""),
                         CLAUDE_CODE_SESSION_ID=COORD)
@@ -388,7 +388,7 @@ class Cost(unittest.TestCase):
         self.assertEqual(roles["plan-review"]["requests"], 0)
         self.assertEqual(out["unpriced"], [{"role": "code-review", "program": "agent", "model": "m-low",
                                             "round": None, "task": "T1", "billed_by": "Cursor"}])
-        self.assertEqual(out["billing"], "api")
+        self.assertEqual(out["billing"], "subscription")  # the login's: no API key in this environment
         per = (1000 * 2 * 0.05 + 100 * 2 * 2 + 10 * 10) / 1e6
         self.assertAlmostEqual(roles["spec"]["dollars"], round(3 * per + (1000 * 2 * 0.05 + 50 * 2 * 1.25 + 100) / 1e6, 4), 4)
         self.assertTrue(since)
@@ -429,7 +429,7 @@ class Cost(unittest.TestCase):
         with open(os.path.join(self.e.state, "herdr-spec-kit", "ledger.jsonl")) as f:
             lines = [json.loads(x) for x in f.read().splitlines()]
         planner = [x for x in lines if x["role"] == "planner"][0]
-        self.assertEqual((planner["run"], planner["phase"], planner["billing"], planner["requests"]), ("a", "plan", "api", 1))
+        self.assertEqual((planner["run"], planner["phase"], planner["billing"], planner["requests"]), ("a", "plan", "subscription", 1))
         self.assertTrue(os.path.exists(os.path.join(self.e.state, "herdr-spec-kit", "runs", "a", "cost.json")))
         os.unlink(os.path.join(self.e.project, s + ".jsonl"))
         _, out, _ = self.e.hsk("cost", "a")
@@ -526,3 +526,44 @@ class Cost(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+class LoginBilling(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, SCRIPTS)
+        import kitconfig
+        self.k = kitconfig
+        self.root = tempfile.mkdtemp(prefix="hsk-bill-")
+        self.addCleanup(shutil.rmtree, self.root)
+        self.home = os.path.join(self.root, "claude")
+        self.cwd = os.path.join(self.root, "repo")
+        os.makedirs(self.cwd)
+        self.addCleanup(setattr, kitconfig, "MANAGED_SETTINGS", kitconfig.MANAGED_SETTINGS)
+        kitconfig.MANAGED_SETTINGS = (os.path.join(self.root, "managed.json"),)
+
+    def bill(self, **env):
+        return self.k.login_billing(env=dict(env, CLAUDE_CONFIG_DIR=self.home), cwd=self.cwd)
+
+    def test_subscription_without_signs(self):
+        self.assertEqual(self.bill(), "subscription")
+        self.assertEqual(self.bill(CLAUDE_CODE_USE_BEDROCK="0", ANTHROPIC_API_KEY=""), "subscription")
+
+    def test_api_key_gateway_token_and_cloud_providers(self):
+        for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+                  "CLAUDE_CODE_USE_FOUNDRY"):
+            self.assertEqual(self.bill(**{k: "1"}), "api", k)
+
+    def test_settings_files_and_console_login(self):
+        cases = [(os.path.join(self.home, "settings.json"), {"apiKeyHelper": "~/bin/key"}),
+                 (os.path.join(self.cwd, ".claude", "settings.local.json"), {"env": {"CLAUDE_CODE_USE_VERTEX": "1"}}),
+                 (os.path.join(self.root, "managed.json"), {"env": {"ANTHROPIC_API_KEY": "sk"}}),
+                 (os.path.join(self.home, ".claude.json"), {"primaryApiKey": "sk"})]
+        for path, data in cases:
+            write(path, json.dumps(data))
+            self.assertEqual(self.bill(), "api", path)
+            os.unlink(path)
+        write(os.path.join(self.home, "settings.json"), json.dumps({"env": {"OTHER": "1"}}))
+        self.assertEqual(self.bill(), "subscription")
+
+    def test_config_wins(self):
+        c = self.k.Config({"ledger": {"billing": "cursor"}})
+        self.assertEqual(c.billing(), "cursor")

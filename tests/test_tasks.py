@@ -1195,7 +1195,8 @@ class Cost(unittest.TestCase):
         self.state = os.path.join(self.fx.root, "state")
         os.makedirs(os.path.join(self.cfg, "projects", "-some-slug"))
         self.conf = os.path.join(self.fx.root, "config.toml")
-        self.env = dict(os.environ, CLAUDE_CONFIG_DIR=self.cfg, XDG_STATE_HOME=self.state, HSK_CONFIG=self.conf)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC", "CLAUDE_CODE_USE"))}
+        self.env.update(CLAUDE_CONFIG_DIR=self.cfg, XDG_STATE_HOME=self.state, HSK_CONFIG=self.conf)
         self.ledger = os.path.join(self.state, "herdr-spec-kit", "ledger.jsonl")
 
     def entry(self, rid, ts, out, model="claude-sonnet-5-5", inp=10, read=1000, w5=100, w1=200):
@@ -1352,7 +1353,10 @@ class Cost(unittest.TestCase):
         _, out, _ = self.cost()
         self.assertEqual((out["requests"], out["output"]), (2, 16))
 
-    def test_billing_comes_from_config(self):
+    def test_billing_comes_from_the_login_then_the_config(self):
+        _, out, _ = self.cost()
+        self.assertEqual(out["billing"], "subscription")  # no API key, helper or cloud provider
+        self.env["ANTHROPIC_API_KEY"] = "sk-test"
         _, out, _ = self.cost()
         self.assertEqual(out["billing"], "api")
         with open(self.conf, "w") as f:
