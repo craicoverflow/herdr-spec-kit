@@ -153,11 +153,15 @@ def make_argv(cfg, role, key, prompt, model=None, effort=None, round_=None, task
         raise kitconfig.ConfigError("[workers] extra_args must be a list of strings")
     if "--disable-slash-commands" in extra:
         raise kitconfig.ConfigError("[workers] extra_args: --disable-slash-commands breaks /clear and /effort")
+    if any(a == "--tools" or a.startswith("--tools=") for a in extra):
+        raise kitconfig.ConfigError("[workers] extra_args: set the tool list with [lean.worker] tools")
     if session:
         # The agent's busy marker key: its start session, which the coordinator keeps with the task or
         # in the dispatch file (hcio.busy_path).
         env_extra = dict(env_extra or {}, HSK_BUSY=session)
     try:
+        # A resume gets the same lean flags as the start, --tools included: the list depends only on the
+        # role and the config, so the cached prefix still matches.
         argv, info = adapters.build(base, role, prompt, session=session, effort=eff, resume=resume,
                                     lean=cfg.lean(role) if ad["lean"] else None,
                                     env=kit_env(role, key, drafts, cfg, env_extra), settings=settings,

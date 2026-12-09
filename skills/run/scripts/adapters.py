@@ -33,6 +33,16 @@ UNKNOWN = {"effort": None, "session_id": None, "lean": False, "slash": None, "co
 SUFFIX_RE = re.compile(r"-(none|low|medium)$")
 # Reviewers and triage never need a slash command and read their skill by path.
 NO_SLASH_ROLES = ("spec-review", "plan-review", "code-review", "triage")
+# --tools per role, for `claude` only. Tool definitions are most of an agent's prompt: a lean worker sent
+# 44.6k tokens per request with every tool and about 11k with its list (measured on Haiku 5.5). ToolSearch keeps MCP tools usable but deferred.
+# No role gets Agent (sub-agents go through hc run), AskUserQuestion (questions go through hsk ask),
+# Skill (hsk names skill files by path) or timers. The advisor is a server tool and needs no entry.
+WRITE_TOOLS = ("Bash", "Read", "Edit", "Write", "Glob", "Grep", "ToolSearch")
+READ_TOOLS = ("Bash", "Read", "Glob", "Grep", "ToolSearch")
+ROLE_TOOLS = {
+    "worker": WRITE_TOOLS, "spec": WRITE_TOOLS, "idea": WRITE_TOOLS, "planner": WRITE_TOOLS,
+    "spec-review": READ_TOOLS, "plan-review": READ_TOOLS, "code-review": READ_TOOLS, "triage": READ_TOOLS,
+}
 
 
 class AdapterError(Exception):
@@ -105,13 +115,25 @@ def claude_path():
     return shutil.which("claude") or "claude"
 
 
+def role_tools(role, lean):
+    """The --tools list for a role, or None for no flag. lean["tools"]: True is the role's default
+    list (none for a role without one), False is no flag, a list replaces the default."""
+    t = lean.get("tools", True)
+    if t is True:
+        t = ROLE_TOOLS.get(role)
+    if not t:
+        return None
+    return ",".join(t)
+
+
 def lean_parts(role, lean):
     """(env, flags, settings) for a Claude agent's lean start.
 
     Connectors off (ENABLE_CLAUDEAI_MCP_SERVERS=false and disableClaudeAiConnectors) unless kept;
     SLASH_COMMAND_TOOL_CHAR_BUDGET caps the skills list (built-in /clear and /effort still work, probe 1);
     --exclude-dynamic-system-prompt-sections for all; --disable-slash-commands for reviewers and
-    triage only (it breaks /clear and /effort, probe V2); --strict-mcp-config only when asked."""
+    triage only (it breaks /clear and /effort, probe V2); --strict-mcp-config only when asked;
+    --tools <the role's list> (role_tools). A resume gets the same list: tools come first in the cache."""
     env, flags, settings = [], [], {}
     if not lean["connectors"]:
         env.append("ENABLE_CLAUDEAI_MCP_SERVERS=false")
@@ -122,6 +144,9 @@ def lean_parts(role, lean):
         flags.append("--exclude-dynamic-system-prompt-sections")
     if role in NO_SLASH_ROLES:
         flags.append("--disable-slash-commands")
+    tools = role_tools(role, lean)
+    if tools:
+        flags += ["--tools", tools]
     if lean["strict_mcp"]:
         flags.append("--strict-mcp-config")
     return env, flags, settings
@@ -169,7 +194,17 @@ def build(base, role, prompt, *, session=None, effort=None, lean=None, env=(), s
             argv = without(argv, "--settings")
         if all_settings:
             argv += ["--settings", json.dumps(all_settings, separators=(",", ":"))]
-        argv += [f for f in flags if f not in argv]
+        i = 0
+        while i < len(flags):
+            if flags[i] == "--tools":
+                # A --tools already in the configured argv wins.
+                if option(argv, "--tools") is None:
+                    argv += flags[i:i + 2]
+                i += 2
+                continue
+            if flags[i] not in argv:
+                argv.append(flags[i])
+            i += 1
     argv += list(extra_args)
     if any(placeholder in a for a in argv):
         argv = [a.replace(placeholder, prompt) for a in argv]

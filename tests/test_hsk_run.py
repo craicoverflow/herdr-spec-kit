@@ -203,6 +203,10 @@ class Run(unittest.TestCase):
                          ("retry", "haiku:medium", "f2", session))
         argv = self.state()["terminals"]["f2"]["argv"]
         self.assertEqual(argv[argv.index("--resume") + 1], session)
+        # The same tool list as the start, or the cached prefix is lost.
+        first = [a for a in self.runs("t1-t1") if "--resume" not in a][0]
+        self.assertEqual(argv[argv.index("--tools") + 1], first[first.index("--tools") + 1])
+        self.assertEqual(argv[argv.index("--tools") + 1], "Bash,Read,Edit,Write,Glob,Grep,ToolSearch")
         self.assertEqual(argv[argv.index("--effort") + 1], "medium")
         self.assertNotIn("--session-id", argv)
         self.assertIn("T1-gate.tail.log", argv[-1])

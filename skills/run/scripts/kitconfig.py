@@ -26,7 +26,10 @@ DEFAULTS = {
     "layout": {"agent_tabs": True},
     "gates": {"pr": {"timeout_minutes": 120}},
     "ledger": {"billing": "api"},
-    "lean": {"connectors": False, "skill_budget": 1500, "exclude_dynamic": True, "strict_mcp": False},
+    # tools: true is each role's default --tools list (adapters.ROLE_TOOLS), false no --tools flag, a
+    # list of tool names replaces the list.
+    "lean": {"connectors": False, "skill_budget": 1500, "exclude_dynamic": True, "strict_mcp": False,
+             "tools": True},
 }
 
 
@@ -142,6 +145,12 @@ class Config:
         budget = out.get("skill_budget")
         if isinstance(budget, bool) or not isinstance(budget, int) or budget < 0:
             raise ConfigError("[lean] skill_budget must be a whole number (0: leave it unset)")
+        tools = out.get("tools")
+        if not isinstance(tools, bool):
+            if (not isinstance(tools, list) or not tools
+                    or not all(isinstance(t, str) and t and not any(c in t for c in ", \t") for t in tools)):
+                raise ConfigError("[lean] tools must be true (the role's list), false (no --tools) or a non-empty "
+                                  "list of tool names such as [\"Bash\", \"Read\"]")
         return out
 
     def agent_tabs(self):

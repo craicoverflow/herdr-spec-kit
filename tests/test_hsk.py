@@ -174,6 +174,90 @@ class Argv(unittest.TestCase):
         self.assertIn("'it'\"'\"'s'", out)
 
 
+WRITE = "Bash,Read,Edit,Write,Glob,Grep,ToolSearch"
+READ = "Bash,Read,Glob,Grep,ToolSearch"
+ROLE_TOOLS = {"worker": WRITE, "spec": WRITE, "idea": WRITE, "planner": WRITE,
+              "spec-review": READ, "plan-review": READ, "code-review": READ, "triage": READ}
+
+
+class Tools(unittest.TestCase):
+    """--tools per role."""
+
+    def setUp(self):
+        self.e = Env(self)
+
+    def argv(self, role, *extra, code=0):
+        args = ["argv", "--role", role, "--run", "x", "--prompt", "p"] + list(extra)
+        if role == "worker" and "--model" not in extra:
+            args += ["--model", "haiku"]
+        c, r, err = self.e.hsk(*args)
+        self.assertEqual(c, code, err)
+        return r["argv"] if c == 0 else err
+
+    def tools(self, argv):
+        return argv[argv.index("--tools") + 1] if "--tools" in argv else None
+
+    def test_every_role_has_its_default_list(self):
+        sys.path.insert(0, SCRIPTS)
+        import kitconfig
+        self.assertEqual(set(ROLE_TOOLS), set(kitconfig.ROLES))
+        for role, tools in ROLE_TOOLS.items():
+            a = self.argv(role)
+            self.assertEqual(self.tools(a), tools, role)
+            self.assertEqual(a.count("--tools"), 1, role)
+            self.assertLess(a.index("--tools"), len(a) - 1)
+            self.assertEqual(a[-1], "p", role)
+            for never in ("Agent", "AskUserQuestion", "Skill", "ScheduleWakeup", "Monitor"):
+                self.assertNotIn(never, tools.split(","), role)
+
+    def test_tools_config_replaces_a_list_or_turns_it_off(self):
+        self.e.config('[lean.worker]\ntools = ["Bash", "Read", "Edit", "Write", "WebFetch"]\n\n'
+                      '[lean.triage]\ntools = false\n')
+        self.assertEqual(self.tools(self.argv("worker")), "Bash,Read,Edit,Write,WebFetch")
+        self.assertIsNone(self.tools(self.argv("triage")))
+        self.assertEqual(self.tools(self.argv("code-review")), READ)
+        self.e.config('[lean]\ntools = false\n')
+        for role in ROLE_TOOLS:
+            self.assertIsNone(self.tools(self.argv(role)), role)
+        self.e.config('[lean]\ntools = true\n')
+        self.assertEqual(self.tools(self.argv("planner")), WRITE)
+
+    def test_tools_config_is_validated(self):
+        for bad in ('"Bash"', "[]", '["Bash,Read"]', '["Bash", 3]', '["Bash Read"]', '[""]'):
+            self.e.config("[lean.spec]\ntools = %s\n" % bad)
+            err = self.argv("spec", code=2)
+            self.assertIn("tools", err, bad)
+        self.e.config('[workers]\nextra_args = ["--tools", "Bash"]\n')
+        self.assertIn("[lean.worker] tools", self.argv("worker", code=2))
+
+    def test_tools_in_the_configured_argv_win(self):
+        self.e.config('[review]\nargv = ["claude", "--model", "sonnet", "--tools", "Read"]\n')
+        a = self.argv("plan-review")
+        self.assertEqual(a.count("--tools"), 1)
+        self.assertEqual(self.tools(a), "Read")
+
+    def test_cursor_and_codex_argv_do_not_change(self):
+        for argv in (["agent", "--model", "gpt-5.6-sol-medium"], ["codex", "--no-daemon"]):
+            self.e.config("[review]\nargv = %s\n" % json.dumps(argv))
+            a = self.argv("code-review", "--session", "s1")
+            self.assertNotIn("--tools", a)
+            prog = a.index(argv[0])
+            self.assertEqual(a[prog:], argv + ["p"])
+
+    def test_resume_gets_the_same_lean_flags(self):
+        sys.path.insert(0, SCRIPTS)
+        import adapters
+        import kitconfig
+        cfg = kitconfig.Config({"lean": {"worker": {"tools": ["Bash", "Read", "WebFetch"]}}})
+        base = ["claude", "--model", "haiku"]
+        fresh, _ = adapters.build(base, "worker", "go", session="s1", effort="low", lean=cfg.lean("worker"))
+        resumed, _ = adapters.build(base, "worker", "go on", resume="s1", effort="medium", lean=cfg.lean("worker"))
+        self.assertEqual(resumed[resumed.index("--resume") + 1], "s1")
+        self.assertEqual(self.tools(resumed), "Bash,Read,WebFetch")
+        lean = [x for x in fresh if x.startswith("--") and x not in ("--session-id", "--effort")]
+        self.assertEqual(lean, [x for x in resumed if x.startswith("--") and x not in ("--resume", "--effort")])
+
+
 class Windows(unittest.TestCase):
     def setUp(self):
         self.e = Env(self)
