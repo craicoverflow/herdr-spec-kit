@@ -9,6 +9,7 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk cost <key> [--freeze [--phase p]] [--text]  what a run cost, by role
     hsk cost --session [<id>] [--text]              what one coordinator session drove, across runs
     hsk link <short-name> <prefix>                  tie a draft's short name to its spec prefix
+    hsk coordinator [--effort <level>]              the shell line that starts the person's lean coordinator
 
 Exit codes: 0 ok, 1 usage or a refused step, 2 bad config, 3 the agent or gate failed (see output).
 """
@@ -40,7 +41,6 @@ KIT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 HSK = os.path.abspath(__file__)
 TASKS_PY = os.path.join(HERE, "tasks.py")
 REVIEW_ROLES = ("spec-review", "plan-review", "code-review")
-CACHE_1H_ROLES = ("spec", "idea", "planner")
 
 
 class Fail(Exception):
@@ -84,7 +84,7 @@ def stdin_text():
 
 # ---------------------------------------------------------------- argv
 
-def kit_env(role, key, drafts=None, cfg=None, extra=None):
+def kit_env(role, key, drafts=None, cfg=None, extra=None, program="claude"):
     """The variables every agent the kit starts carries, so its own hsk calls know their run."""
     env = ["HSK_RUN=%s" % key, "HSK_ROLE=%s" % role, "HSK=%s" % HSK]
     if cfg is not None:
@@ -102,9 +102,10 @@ def kit_env(role, key, drafts=None, cfg=None, extra=None):
         env.append("HSK_COORDINATOR_SESSION=%s" % cs)
     if drafts:
         env.append("HSK_DRAFTS=%s" % os.path.abspath(drafts))
-    if role in CACHE_1H_ROLES:
-        # Long waits on the person and on reviewers: keep the prompt cache for an hour.
-        env.append("CLAUDE_CODE_PROMPT_CACHE_TTL=1h")
+    if program == "claude":
+        # Always set, so a run behaves the same on a subscription (default 1h) and an API key (default
+        # 5m): 1h for roles that wait on the person or a review round, 5m for the rest ([cache]).
+        env.append("CLAUDE_CODE_PROMPT_CACHE_TTL=%s" % (cfg or kitconfig.Config({})).cache_ttl(role))
     return env
 
 
@@ -153,14 +154,18 @@ def make_argv(cfg, role, key, prompt, model=None, effort=None, round_=None, task
         raise kitconfig.ConfigError("[workers] extra_args must be a list of strings")
     if "--disable-slash-commands" in extra:
         raise kitconfig.ConfigError("[workers] extra_args: --disable-slash-commands breaks /clear and /effort")
+    if any(a == "--tools" or a.startswith("--tools=") for a in extra):
+        raise kitconfig.ConfigError("[workers] extra_args: set the tool list with [lean.worker] tools")
     if session:
         # The agent's busy marker key: its start session, which the coordinator keeps with the task or
         # in the dispatch file (hcio.busy_path).
         env_extra = dict(env_extra or {}, HSK_BUSY=session)
     try:
+        # A resume gets the same lean flags as the start, --tools included: the list depends only on the
+        # role and the config, so the cached prefix still matches.
         argv, info = adapters.build(base, role, prompt, session=session, effort=eff, resume=resume,
                                     lean=cfg.lean(role) if ad["lean"] else None,
-                                    env=kit_env(role, key, drafts, cfg, env_extra), settings=settings,
+                                    env=kit_env(role, key, drafts, cfg, env_extra, prog), settings=settings,
                                     extra_args=extra)
     except adapters.AdapterError as e:
         raise kitconfig.ConfigError(str(e))
@@ -186,6 +191,28 @@ def cmd_argv(a, cfg):
         print(" ".join(shlex.quote(x) for x in r["argv"]))
     else:
         out(r)
+    return 0
+
+
+def coordinator_argv(cfg, effort="low"):
+    """The argv of the person's coordinator session: the haiku tier's model, low effort and the
+    coordinator's lean start ([lean.coordinator] overrides it), built by the agents' own code so the
+    two cannot drift. Never --disable-slash-commands: the person types the kit's skills there."""
+    lean = cfg.lean(kitconfig.COORDINATOR)
+    base = ["claude", "--model", cfg.tier_model("haiku")]
+    try:
+        argv, _ = adapters.build(base, kitconfig.COORDINATOR, None, effort=effort, lean=lean,
+                                 # It waits on agents for long stretches: an hour on every login.
+                                 env=["CLAUDE_CODE_PROMPT_CACHE_TTL=1h"])
+    except adapters.AdapterError as e:
+        raise kitconfig.ConfigError(str(e))
+    # For the person to type: the bare program name, and no leading `env`.
+    argv = ["claude" if x == adapters.claude_path() else x for x in argv]
+    return argv[1:] if argv[0] == "env" else argv
+
+
+def cmd_coordinator(a, cfg):
+    print(" ".join(shlex.quote(x) for x in coordinator_argv(cfg, a.effort)))
     return 0
 
 
@@ -1369,6 +1396,11 @@ def parser():
     s.add_argument("--prompt-file")
     s.add_argument("--print", choices=("json", "argv", "sh"), default="json")
     s.set_defaults(fn=cmd_argv)
+
+    s = sub.add_parser("coordinator", help="print the shell line that starts your lean coordinator session")
+    s.add_argument("--effort", choices=kitconfig.EFFORTS, default="low",
+                   help="default low; use medium if it starts misrouting")
+    s.set_defaults(fn=cmd_coordinator)
 
     s = sub.add_parser("cost", help="what a run, or a coordinator session, cost by role")
     s.add_argument("run", nargs="?")

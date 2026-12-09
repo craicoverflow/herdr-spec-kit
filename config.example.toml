@@ -33,15 +33,38 @@ extra_args = []
 #                    /clear and /effort still work. 0 leaves it unset.
 #   exclude_dynamic  --exclude-dynamic-system-prompt-sections, so a new agent reads a shared prefix.
 #   strict_mcp       --strict-mcp-config: also drops the project's own MCP servers. Off by default.
+#   tools            --tools for each role. true: the role's list (workers, spec, idea, planner:
+#                    Bash,Read,Edit,Write,Glob,Grep,ToolSearch; reviewers, triage:
+#                    Bash,Read,Glob,Grep,ToolSearch). false: no --tools, every tool. A list in a role
+#                    table replaces that role's list, for example when workers need the web:
+#                    [lean.worker] tools = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "ToolSearch", "WebFetch"]
 # Reviewers and triage also get --disable-slash-commands (not configurable: they need no commands).
 # A role table overrides the defaults for that role only, for example when a profile's agents need
 # a connector: [lean.spec] connectors = true. Roles: spec, idea, planner, spec-review, plan-review,
 # code-review, triage, worker. Project MCP servers are kept unless strict_mcp is true.
+# [lean.coordinator] changes the line `hsk coordinator` prints for your own run session. Its defaults:
+# tools Bash,Read,Write,Edit, strict_mcp true, skill_budget 0, exclude_dynamic false.
 [lean]
 connectors = false
 skill_budget = 1500
 exclude_dynamic = true
 strict_mcp = false
+tools = true
+
+# The prompt cache lifetime each Claude agent starts with (CLAUDE_CODE_PROMPT_CACHE_TTL), "5m" or
+# "1h". Always set, so a subscription (default 1h) and an API key (default 5m) behave the same. A
+# 1-hour write costs 2x input, a 5-minute one 1.25x. The spec, idea and planner agents wait on you;
+# workers, reviewers and triage rarely wait 5 minutes between requests. Give workers "1h" if your gates
+# run longer than that. Your own coordinator session always gets 1h.
+[cache]
+spec = "1h"
+idea = "1h"
+planner = "1h"
+worker = "5m"
+spec-review = "5m"
+plan-review = "5m"
+code-review = "5m"
+triage = "5m"
 
 # How the dollars in `hsk cost` and the ledger are billed: "api" (real, at list price),
 # "subscription" (notional: the same list-price figures, labelled as what the work would cost on

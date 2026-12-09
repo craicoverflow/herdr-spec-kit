@@ -11,6 +11,14 @@ import os
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ROLES = ("spec", "idea", "planner", "spec-review", "plan-review", "code-review", "triage", "worker")
+CACHE_TTLS = ("5m", "1h")
+# The person's own session, printed by `hsk coordinator`. It is not an agent the kit starts, so it is
+# not in ROLES, but [lean.coordinator] overrides its lean start like any role's.
+COORDINATOR = "coordinator"
+# Lean defaults that differ for one role. They sit above [lean] and below [lean.<role>], because the
+# config skill writes every [lean] key out. The coordinator keeps its skills list whole (the person
+# types kit skills there) and its dynamic sections, and drops MCP servers.
+ROLE_LEAN = {COORDINATOR: {"skill_budget": 0, "exclude_dynamic": False, "strict_mcp": True}}
 BILLING = ("subscription", "api", "cursor")
 
 DEFAULTS = {
@@ -26,7 +34,14 @@ DEFAULTS = {
     "layout": {"agent_tabs": True},
     "gates": {"pr": {"timeout_minutes": 120}},
     "ledger": {"billing": "api"},
-    "lean": {"connectors": False, "skill_budget": 1500, "exclude_dynamic": True, "strict_mcp": False},
+    # tools: true is each role's default --tools list (adapters.ROLE_TOOLS), false no --tools flag, a
+    # list of tool names replaces the list.
+    "lean": {"connectors": False, "skill_budget": 1500, "exclude_dynamic": True, "strict_mcp": False,
+             "tools": True},
+    # The prompt cache lifetime each agent is started with (CLAUDE_CODE_PROMPT_CACHE_TTL), set on every
+    # login: an hour for roles that wait on the person or a review round, 5 minutes for the rest.
+    "cache": {"spec": "1h", "idea": "1h", "planner": "1h", "worker": "5m", "spec-review": "5m",
+              "plan-review": "5m", "code-review": "5m", "triage": "5m"},
 }
 
 
@@ -133,6 +148,7 @@ class Config:
         for k, v in top.items():
             if not isinstance(v, dict):
                 out[k] = v
+        out.update(ROLE_LEAN.get(role, {}))
         per = top.get(role)
         if isinstance(per, dict):
             out.update(per)
@@ -142,7 +158,25 @@ class Config:
         budget = out.get("skill_budget")
         if isinstance(budget, bool) or not isinstance(budget, int) or budget < 0:
             raise ConfigError("[lean] skill_budget must be a whole number (0: leave it unset)")
+        tools = out.get("tools")
+        if not isinstance(tools, bool):
+            if (not isinstance(tools, list) or not tools
+                    or not all(isinstance(t, str) and t and not any(c in t for c in ", \t") for t in tools)):
+                raise ConfigError("[lean] tools must be true (the role's list), false (no --tools) or a non-empty "
+                                  "list of tool names such as [\"Bash\", \"Read\"]")
         return out
+
+    def cache_ttl(self, role):
+        """The prompt cache lifetime a role's agent starts with: [cache] <role>, else the default."""
+        table = self.data.get("cache", {})
+        if not isinstance(table, dict):
+            raise ConfigError("[cache] must be a table of role = \"5m\" or \"1h\"")
+        for k, v in table.items():
+            if k not in ROLES:
+                raise ConfigError("[cache] %s: not a role (roles: %s)" % (k, ", ".join(ROLES)))
+            if v not in CACHE_TTLS:
+                raise ConfigError("[cache] %s must be \"5m\" or \"1h\"" % k)
+        return table.get(role) or DEFAULTS["cache"][role]
 
     def agent_tabs(self):
         return self.get("layout", "agent_tabs") is not False

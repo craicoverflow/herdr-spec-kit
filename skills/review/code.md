@@ -20,8 +20,9 @@ Read-only: never edit code.
    Verdict: approve | fix blockers first
    ```
 
-4. Pipe it to the `hsk submit` command your prompt gives (or write it to the path it names), then end
-   your turn. Message nobody. Leave no background command or timer running.
+4. Pipe it to the `hsk submit` command your prompt gives (or write it to the path it names, from Bash
+   with a heredoc if you have no Write tool), then end your turn. Message nobody. Leave no background
+   command or timer running.
 
 ## Reviewer model and effort
 

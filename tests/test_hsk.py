@@ -97,7 +97,8 @@ class Argv(unittest.TestCase):
                   "SLASH_COMMAND_TOOL_CHAR_BUDGET=1500"):
             self.assertIn(v, argv)
         prog = argv.index(os.path.join(self.e.bin, "claude"))
-        self.assertEqual(argv[prog + 1:prog + 3], ["--model", "opus"])
+        self.assertEqual(argv[prog + 1:prog + 3], ["--tools", "Bash,Read,Edit,Write,Glob,Grep,ToolSearch"])
+        self.assertEqual(argv[prog + 3:prog + 5], ["--model", "opus"])
         self.assertIn("--effort", argv)
         self.assertEqual(argv[argv.index("--effort") + 1], "medium")
         self.assertEqual(argv[argv.index("--session-id") + 1], r["session"])
@@ -172,6 +173,143 @@ class Argv(unittest.TestCase):
         code, out, _ = self.e.hsk("argv", "--role", "triage", "--run", "x", "--prompt", "it's", "--print", "sh")
         self.assertEqual(code, 0)
         self.assertIn("'it'\"'\"'s'", out)
+
+
+WRITE = "Bash,Read,Edit,Write,Glob,Grep,ToolSearch"
+READ = "Bash,Read,Glob,Grep,ToolSearch"
+ROLE_TOOLS = {"worker": WRITE, "spec": WRITE, "idea": WRITE, "planner": WRITE,
+              "spec-review": READ, "plan-review": READ, "code-review": READ, "triage": READ}
+ROLE_TTL = {"spec": "1h", "idea": "1h", "planner": "1h", "worker": "5m", "spec-review": "5m",
+            "plan-review": "5m", "code-review": "5m", "triage": "5m"}
+
+
+class ToolsAndCache(unittest.TestCase):
+    """--tools per role, a cache lifetime per role, the lean coordinator."""
+
+    def setUp(self):
+        self.e = Env(self)
+
+    def argv(self, role, *extra, code=0):
+        args = ["argv", "--role", role, "--run", "x", "--prompt", "p"] + list(extra)
+        if role == "worker" and "--model" not in extra:
+            args += ["--model", "haiku"]
+        c, r, err = self.e.hsk(*args)
+        self.assertEqual(c, code, err)
+        return r["argv"] if c == 0 else err
+
+    def tools(self, argv):
+        return argv[argv.index("--tools") + 1] if "--tools" in argv else None
+
+    def test_every_role_has_its_default_list(self):
+        sys.path.insert(0, SCRIPTS)
+        import kitconfig
+        self.assertEqual(set(ROLE_TOOLS), set(kitconfig.ROLES))
+        for role, tools in ROLE_TOOLS.items():
+            a = self.argv(role)
+            self.assertEqual(self.tools(a), tools, role)
+            self.assertEqual(a.count("--tools"), 1, role)
+            # --tools takes values up to the next option: an option must follow its list, not the prompt.
+            self.assertTrue(a[a.index("--tools") + 2].startswith("--"), role)
+            self.assertEqual(a[-1], "p", role)
+            for never in ("Agent", "AskUserQuestion", "Skill", "ScheduleWakeup", "Monitor"):
+                self.assertNotIn(never, tools.split(","), role)
+
+    def test_tools_config_replaces_a_list_or_turns_it_off(self):
+        self.e.config('[lean.worker]\ntools = ["Bash", "Read", "Edit", "Write", "WebFetch"]\n\n'
+                      '[lean.triage]\ntools = false\n')
+        self.assertEqual(self.tools(self.argv("worker")), "Bash,Read,Edit,Write,WebFetch")
+        self.assertIsNone(self.tools(self.argv("triage")))
+        self.assertEqual(self.tools(self.argv("code-review")), READ)
+        self.e.config('[lean]\ntools = false\n')
+        for role in ROLE_TOOLS:
+            self.assertIsNone(self.tools(self.argv(role)), role)
+        self.e.config('[lean]\ntools = true\n')
+        self.assertEqual(self.tools(self.argv("planner")), WRITE)
+
+    def test_tools_config_is_validated(self):
+        for bad in ('"Bash"', "[]", '["Bash,Read"]', '["Bash", 3]', '["Bash Read"]', '[""]'):
+            self.e.config("[lean.spec]\ntools = %s\n" % bad)
+            err = self.argv("spec", code=2)
+            self.assertIn("tools", err, bad)
+        self.e.config('[workers]\nextra_args = ["--tools", "Bash"]\n')
+        self.assertIn("[lean.worker] tools", self.argv("worker", code=2))
+
+    def test_tools_in_the_configured_argv_win(self):
+        self.e.config('[review]\nargv = ["claude", "--model", "sonnet", "--tools", "Read"]\n')
+        a = self.argv("plan-review")
+        self.assertEqual(a.count("--tools"), 1)
+        self.assertEqual(self.tools(a), "Read")
+
+    def test_cursor_and_codex_argv_do_not_change(self):
+        for argv in (["agent", "--model", "gpt-5.6-sol-medium"], ["codex", "--no-daemon"]):
+            self.e.config("[review]\nargv = %s\n" % json.dumps(argv))
+            a = self.argv("code-review", "--session", "s1")
+            self.assertNotIn("--tools", a)
+            self.assertFalse([x for x in a if x.startswith("CLAUDE_CODE_PROMPT_CACHE_TTL")], argv[0])
+            prog = a.index(argv[0])
+            self.assertEqual(a[prog:], argv + ["p"])
+
+    def test_cache_lifetime_per_role_always_set(self):
+        for role, ttl in ROLE_TTL.items():
+            a = self.argv(role)
+            self.assertEqual([x for x in a if x.startswith("CLAUDE_CODE_PROMPT_CACHE_TTL=")],
+                             ["CLAUDE_CODE_PROMPT_CACHE_TTL=" + ttl], role)
+
+    def test_cache_config_overrides_one_role_and_is_validated(self):
+        self.e.config('[cache]\nworker = "1h"\nspec = "5m"\n')
+        self.assertIn("CLAUDE_CODE_PROMPT_CACHE_TTL=1h", self.argv("worker"))
+        self.assertIn("CLAUDE_CODE_PROMPT_CACHE_TTL=5m", self.argv("spec"))
+        self.assertIn("CLAUDE_CODE_PROMPT_CACHE_TTL=1h", self.argv("planner"))
+        self.assertIn("CLAUDE_CODE_PROMPT_CACHE_TTL=5m", self.argv("triage"))
+        self.e.config('[cache]\nworker = "2h"\n')
+        self.assertIn("[cache] worker", self.argv("worker", code=2))
+        self.e.config('[cache]\nwrker = "1h"\n')
+        self.assertIn("not a role", self.argv("spec", code=2))
+
+    def test_resume_gets_the_same_lean_flags(self):
+        sys.path.insert(0, SCRIPTS)
+        import adapters
+        import kitconfig
+        cfg = kitconfig.Config({"lean": {"worker": {"tools": ["Bash", "Read", "WebFetch"]}}})
+        base = ["claude", "--model", "haiku"]
+        fresh, _ = adapters.build(base, "worker", "go", session="s1", effort="low", lean=cfg.lean("worker"))
+        resumed, _ = adapters.build(base, "worker", "go on", resume="s1", effort="medium", lean=cfg.lean("worker"))
+        self.assertEqual(resumed[resumed.index("--resume") + 1], "s1")
+        self.assertEqual(self.tools(resumed), "Bash,Read,WebFetch")
+        lean = [x for x in fresh if x.startswith("--") and x not in ("--session-id", "--effort")]
+        self.assertEqual(lean, [x for x in resumed if x.startswith("--") and x not in ("--resume", "--effort")])
+
+    def coordinator(self, *extra, code=0):
+        p = subprocess.run([sys.executable, HSK, "coordinator"] + list(extra), capture_output=True, text=True,
+                           env=self.e.env)
+        self.assertEqual(p.returncode, code, p.stderr)
+        return p.stdout.strip() if code == 0 else p.stderr
+
+    def test_coordinator_line_defaults(self):
+        self.assertEqual(self.coordinator(),
+                         "CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude "
+                         "--tools Bash,Read,Write,Edit --model haiku --effort low "
+                         "--settings '{\"disableClaudeAiConnectors\":true}' --strict-mcp-config")
+        self.assertNotIn("--disable-slash-commands", self.coordinator())
+        self.assertNotIn("SLASH_COMMAND_TOOL_CHAR_BUDGET", self.coordinator())
+
+    def test_coordinator_line_follows_config(self):
+        # The config skill writes every [lean] key out: the coordinator's own defaults still hold.
+        self.e.config('[tiers.haiku]\nmodel = "claude-haiku-5-5"\n\n[lean]\nconnectors = false\nskill_budget = 1500\n'
+                      'exclude_dynamic = true\nstrict_mcp = false\n')
+        line = self.coordinator("--effort", "medium")
+        self.assertTrue(line.startswith("CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude "
+                                        "--tools Bash,Read,Write,Edit --model claude-haiku-5-5 --effort medium "),
+                        line)
+        self.assertIn("--strict-mcp-config", line)
+        self.assertNotIn("--exclude-dynamic", line)
+        self.e.config('[cache]\nworker = "1h"\n\n[lean]\nconnectors = true\n\n[lean.coordinator]\n'
+                      'tools = ["Bash", "Read", "Write", "Edit", "ToolSearch"]\nstrict_mcp = false\n')
+        line = self.coordinator()
+        self.assertEqual(line, "CLAUDE_CODE_PROMPT_CACHE_TTL=1h claude --tools Bash,Read,Write,Edit,ToolSearch "
+                               "--model haiku --effort low")
+        self.e.config('[lean.coordinator]\ntools = "Bash"\n')
+        self.assertIn("tools", self.coordinator(code=2))
 
 
 class Windows(unittest.TestCase):
