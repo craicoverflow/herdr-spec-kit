@@ -178,10 +178,12 @@ WRITE = "Bash,Read,Edit,Write,Glob,Grep,ToolSearch"
 READ = "Bash,Read,Glob,Grep,ToolSearch"
 ROLE_TOOLS = {"worker": WRITE, "spec": WRITE, "idea": WRITE, "planner": WRITE,
               "spec-review": READ, "plan-review": READ, "code-review": READ, "triage": READ}
+ROLE_TTL = {"spec": "1h", "idea": "1h", "planner": "1h", "worker": "5m", "spec-review": "5m",
+            "plan-review": "5m", "code-review": "5m", "triage": "5m"}
 
 
-class Tools(unittest.TestCase):
-    """--tools per role."""
+class ToolsAndCache(unittest.TestCase):
+    """--tools per role and a cache lifetime per role."""
 
     def setUp(self):
         self.e = Env(self)
@@ -241,8 +243,26 @@ class Tools(unittest.TestCase):
             self.e.config("[review]\nargv = %s\n" % json.dumps(argv))
             a = self.argv("code-review", "--session", "s1")
             self.assertNotIn("--tools", a)
+            self.assertFalse([x for x in a if x.startswith("CLAUDE_CODE_PROMPT_CACHE_TTL")], argv[0])
             prog = a.index(argv[0])
             self.assertEqual(a[prog:], argv + ["p"])
+
+    def test_cache_lifetime_per_role_always_set(self):
+        for role, ttl in ROLE_TTL.items():
+            a = self.argv(role)
+            self.assertEqual([x for x in a if x.startswith("CLAUDE_CODE_PROMPT_CACHE_TTL=")],
+                             ["CLAUDE_CODE_PROMPT_CACHE_TTL=" + ttl], role)
+
+    def test_cache_config_overrides_one_role_and_is_validated(self):
+        self.e.config('[cache]\nworker = "1h"\nspec = "5m"\n')
+        self.assertIn("CLAUDE_CODE_PROMPT_CACHE_TTL=1h", self.argv("worker"))
+        self.assertIn("CLAUDE_CODE_PROMPT_CACHE_TTL=5m", self.argv("spec"))
+        self.assertIn("CLAUDE_CODE_PROMPT_CACHE_TTL=1h", self.argv("planner"))
+        self.assertIn("CLAUDE_CODE_PROMPT_CACHE_TTL=5m", self.argv("triage"))
+        self.e.config('[cache]\nworker = "2h"\n')
+        self.assertIn("[cache] worker", self.argv("worker", code=2))
+        self.e.config('[cache]\nwrker = "1h"\n')
+        self.assertIn("not a role", self.argv("spec", code=2))
 
     def test_resume_gets_the_same_lean_flags(self):
         sys.path.insert(0, SCRIPTS)

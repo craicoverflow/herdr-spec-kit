@@ -11,6 +11,7 @@ import os
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ROLES = ("spec", "idea", "planner", "spec-review", "plan-review", "code-review", "triage", "worker")
+CACHE_TTLS = ("5m", "1h")
 BILLING = ("subscription", "api", "cursor")
 
 DEFAULTS = {
@@ -30,6 +31,10 @@ DEFAULTS = {
     # list of tool names replaces the list.
     "lean": {"connectors": False, "skill_budget": 1500, "exclude_dynamic": True, "strict_mcp": False,
              "tools": True},
+    # The prompt cache lifetime each agent is started with (CLAUDE_CODE_PROMPT_CACHE_TTL), set on every
+    # login: an hour for roles that wait on the person or a review round, 5 minutes for the rest.
+    "cache": {"spec": "1h", "idea": "1h", "planner": "1h", "worker": "5m", "spec-review": "5m",
+              "plan-review": "5m", "code-review": "5m", "triage": "5m"},
 }
 
 
@@ -152,6 +157,18 @@ class Config:
                 raise ConfigError("[lean] tools must be true (the role's list), false (no --tools) or a non-empty "
                                   "list of tool names such as [\"Bash\", \"Read\"]")
         return out
+
+    def cache_ttl(self, role):
+        """The prompt cache lifetime a role's agent starts with: [cache] <role>, else the default."""
+        table = self.data.get("cache", {})
+        if not isinstance(table, dict):
+            raise ConfigError("[cache] must be a table of role = \"5m\" or \"1h\"")
+        for k, v in table.items():
+            if k not in ROLES:
+                raise ConfigError("[cache] %s: not a role (roles: %s)" % (k, ", ".join(ROLES)))
+            if v not in CACHE_TTLS:
+                raise ConfigError("[cache] %s must be \"5m\" or \"1h\"" % k)
+        return table.get(role) or DEFAULTS["cache"][role]
 
     def agent_tabs(self):
         return self.get("layout", "agent_tabs") is not False

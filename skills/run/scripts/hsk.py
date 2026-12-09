@@ -40,7 +40,6 @@ KIT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 HSK = os.path.abspath(__file__)
 TASKS_PY = os.path.join(HERE, "tasks.py")
 REVIEW_ROLES = ("spec-review", "plan-review", "code-review")
-CACHE_1H_ROLES = ("spec", "idea", "planner")
 
 
 class Fail(Exception):
@@ -84,7 +83,7 @@ def stdin_text():
 
 # ---------------------------------------------------------------- argv
 
-def kit_env(role, key, drafts=None, cfg=None, extra=None):
+def kit_env(role, key, drafts=None, cfg=None, extra=None, program="claude"):
     """The variables every agent the kit starts carries, so its own hsk calls know their run."""
     env = ["HSK_RUN=%s" % key, "HSK_ROLE=%s" % role, "HSK=%s" % HSK]
     if cfg is not None:
@@ -102,9 +101,10 @@ def kit_env(role, key, drafts=None, cfg=None, extra=None):
         env.append("HSK_COORDINATOR_SESSION=%s" % cs)
     if drafts:
         env.append("HSK_DRAFTS=%s" % os.path.abspath(drafts))
-    if role in CACHE_1H_ROLES:
-        # Long waits on the person and on reviewers: keep the prompt cache for an hour.
-        env.append("CLAUDE_CODE_PROMPT_CACHE_TTL=1h")
+    if program == "claude":
+        # Always set, so a run behaves the same on a subscription (default 1h) and an API key (default
+        # 5m): 1h for roles that wait on the person or a review round, 5m for the rest ([cache]).
+        env.append("CLAUDE_CODE_PROMPT_CACHE_TTL=%s" % (cfg or kitconfig.Config({})).cache_ttl(role))
     return env
 
 
@@ -164,7 +164,7 @@ def make_argv(cfg, role, key, prompt, model=None, effort=None, round_=None, task
         # role and the config, so the cached prefix still matches.
         argv, info = adapters.build(base, role, prompt, session=session, effort=eff, resume=resume,
                                     lean=cfg.lean(role) if ad["lean"] else None,
-                                    env=kit_env(role, key, drafts, cfg, env_extra), settings=settings,
+                                    env=kit_env(role, key, drafts, cfg, env_extra, prog), settings=settings,
                                     extra_args=extra)
     except adapters.AdapterError as e:
         raise kitconfig.ConfigError(str(e))
