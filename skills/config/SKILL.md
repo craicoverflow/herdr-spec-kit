@@ -31,7 +31,7 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `lean.strict_mcp` | Pass `--strict-mcp-config`, which also drops the project's own MCP servers | `false` |
 | `lean.tools` | `--tools` for launched agents: `true` gives each role its list (workers, spec, idea, planner: `Bash,Read,Edit,Write,Glob,Grep,ToolSearch`; reviewers and triage: `Bash,Read,Glob,Grep,ToolSearch`), `false` no flag. `[lean.<role>] tools = [...]` replaces one role's list | `true` |
 | `cache.<role>` | Prompt cache lifetime a role's agent starts with (`CLAUDE_CODE_PROMPT_CACHE_TTL`): `5m` or `1h` | `1h` for `spec`, `idea`, `planner`; `5m` for `worker`, `spec-review`, `plan-review`, `code-review`, `triage` |
-| `ledger.billing` | How `hsk cost` labels dollars: `api` (real, at list price), `subscription` (notional) or `cursor` | `api` |
+| `ledger.billing` | How `hsk cost` labels dollars: `api` (real, at list price), `subscription` (notional) or `cursor` | from the login: `api` with an API key, an `apiKeyHelper`, a Console login or Bedrock, Vertex or Foundry; else `subscription` |
 | `layout.agent_tabs` | Whether the spec agent and the planner get a tab in your space, with each reviewer a pane beside its agent (`true`). `false` starts them with no tab, so the spaces list stays clean; open them from the agents list. Either way the person talks only to the coordinator | `true` |
 | `agent_timeout_minutes` | How long one attempt may run before it fails (then triage); also the wait timeout | `60` |
 | `gates.pr.timeout_minutes` | How long the `run` skill waits for a `pr` gate rule to report | `120` |
@@ -81,7 +81,7 @@ you write the file.
      coordinator's `[lean.coordinator]`) is not set by this skill: the person edits the file, and you keep it
      when you write the file.
    - `cache.<role>`: `5m` or `1h`, for one of the roles in the table above.
-   - `ledger.billing`: one of `api`, `subscription`, `cursor`.
+   - `ledger.billing`: one of `api`, `subscription`, `cursor`. To go back to the login's value, remove the key.
    - `planner.effort`, `spec.effort` and `triage.effort`: one of `low`, `medium`, `high`, `xhigh`, `max`. Per-task effort is
      not config: refuse any other key ending in `effort` (not `triage.effort`) and say `plan` sets it on each task.
 3. Show the old and new value, write the file (step 6), and confirm.
@@ -90,7 +90,8 @@ you write the file.
 
 Read the file first, so existing values are kept. Then write the whole file with the **Write tool** (never a
 shell redirect or `cat`: in this person's shell `cat` is an alias for `bat`, and a redirect has written empty
-files before). Use this layout, with every key set explicitly:
+files before). Use this layout, with every key set explicitly except `[ledger] billing`: write that table only
+when the person set it, so the default keeps following their login:
 
 ```toml
 # Machine-local herdr-spec-kit settings. Written by the config skill. Never commit this file.
@@ -149,8 +150,7 @@ plan-review = "5m"
 code-review = "5m"
 triage = "5m"
 
-[ledger]
-billing = "api"
+# [ledger] billing only if the person set it; unset, it follows the login.
 
 [layout]
 agent_tabs = true

@@ -10,7 +10,8 @@ Run `run` in a session of its own, started with the line `hsk coordinator` print
 for the default config). It uses the haiku tier's model and the same lean code as the agents, so the two cannot drift.
 `[lean.coordinator]` changes it: for example `tools = ["Bash", "Read", "Write", "Edit", "ToolSearch"]` and
 `strict_mcp = false` keep your MCP servers. `--effort low` fits a coordinator that runs `hsk` and relays
-text; `hsk coordinator --effort medium` if it starts misrouting. It keeps slash commands, since you type the
+text, and it has worked well in use: it relays word for word and picks the right `hsk` command.
+`hsk coordinator --effort medium` is there if yours starts misrouting. It keeps slash commands, since you type the
 kit's skills there. A default `claude --model haiku` session carries every tool, plugin and connector,
 about 41–55k tokens per request, against about 13k for this one, and runs at your saved effort for Haiku.
 
@@ -29,6 +30,15 @@ the idea agent and the planner, which wait on you or on a review round, and `5m`
 triage, which in the 0.10.0 run never waited more than about 3 minutes between requests. A 1-hour write
 costs 2x input and a 5-minute one 1.25x. `[cache] <role>` changes one role, for example `worker = "1h"` in a
 repo whose gates take longer than 5 minutes.
+
+`hsk cost` shows, per role, the waits over 5 minutes between two requests, the cache tokens written on the
+request after each, and the longest wait. A wait is timed from when one request was sent to when the next was:
+the entry just before a request's first answer entry (your prompt or a tool result) marks when it was sent. Many
+long waits with large writes after them mean that role should get `1h`; none mean `5m` is enough.
+
+The spec agent, the idea agent and the planner hand questions and results to `hsk ask` and `hsk done` in one
+Bash call with a quoted heredoc (`<<'HSK_END'`); `hsk` writes the drafts file itself. That is one model turn
+less than writing the file first.
 
 ## Workers and groups
 
