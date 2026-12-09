@@ -21,9 +21,9 @@ The ladder, the hand-over and the cost rules are inside `hsk`; `docs/run.md` exp
 ## Preconditions
 
 - **A dedicated session.** If this session carries a spec or plan relay, or runs on Sonnet or Opus,
-  suggest once that the person starts a new session with `claude --model haiku` (add
-  `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` on API-key billing) and runs `/herdr-spec-kit:run` there.
-  Switching with `/model` drops the cache.
+  run `hsk coordinator` and suggest once that the person starts a new session with the line it
+  prints, unedited, and runs `/herdr-spec-kit:run` there. It is a lean Haiku session at low effort
+  with a one-hour cache. Switching with `/model` drops the cache.
 - `test -n "${HC_TERMINAL_SOCKET:-}"`, else say you are not in Herdr and stop. `python3` on PATH.
 - `tasks next <file>` exits 3 if the tasks file is not approved: send the person to `plan`.
 - Before the first dispatch, run `tasks repos <file>`. For each repo with `trusted: false`, ask the

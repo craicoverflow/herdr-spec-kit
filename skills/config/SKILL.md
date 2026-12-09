@@ -29,6 +29,8 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `lean.skill_budget` | `SLASH_COMMAND_TOOL_CHAR_BUDGET` for launched agents: caps the skills list; `0` leaves it unset | `1500` |
 | `lean.exclude_dynamic` | Pass `--exclude-dynamic-system-prompt-sections` to launched agents | `true` |
 | `lean.strict_mcp` | Pass `--strict-mcp-config`, which also drops the project's own MCP servers | `false` |
+| `lean.tools` | `--tools` for launched agents: `true` gives each role its list (workers, spec, idea, planner: `Bash,Read,Edit,Write,Glob,Grep,ToolSearch`; reviewers and triage: `Bash,Read,Glob,Grep,ToolSearch`), `false` no flag. `[lean.<role>] tools = [...]` replaces one role's list | `true` |
+| `cache.<role>` | Prompt cache lifetime a role's agent starts with (`CLAUDE_CODE_PROMPT_CACHE_TTL`): `5m` or `1h` | `1h` for `spec`, `idea`, `planner`; `5m` for `worker`, `spec-review`, `plan-review`, `code-review`, `triage` |
 | `ledger.billing` | How `hsk cost` labels dollars: `api` (real, at list price), `subscription` (notional) or `cursor` | `api` |
 | `layout.agent_tabs` | Whether the spec agent and the planner get a tab in your space, with each reviewer a pane beside its agent (`true`). `false` starts them with no tab, so the spaces list stays clean; open them from the agents list. Either way the person talks only to the coordinator | `true` |
 | `agent_timeout_minutes` | How long one attempt may run before it fails (then triage); also the wait timeout | `60` |
@@ -51,7 +53,7 @@ you write the file.
 
 1. Read the file. If it does not exist, say so and start from the defaults above.
 2. Show the current values as one table.
-3. Ask, with `AskUserQuestion` (or a numbered list outside Claude Code), one question per group:
+3. Ask, with `AskUserQuestion` (or a numbered list when you don't have that tool), one question per group:
    - **Models:** for each of the haiku, sonnet and opus tiers, the planner and the spec agent, the model to use, and the planner's and spec agent's effort. Offer the default first, marked
      "(Recommended)", and free text for any other model ID, for example one for the Cursor CLI.
    - **Reviewer command:** keep the current value, or type a new argv (a TOML array of strings, with no
@@ -74,9 +76,11 @@ you write the file.
      `{prompt}` is refused here: plan and code reviews append the prompt and would pass it through as text.
    - `workers.extra_args`: a TOML array of strings (may be empty). Refuse `--disable-slash-commands`: it breaks `/clear` and `/effort`.
    - `review.rounds`: refused; tell the person to edit the file.
-   - `lean.connectors`, `lean.exclude_dynamic`, `lean.strict_mcp`: `true` or `false`. `lean.skill_budget`: a
-     whole number, `0` or more. A per-role `[lean.<role>]` table is not set by this skill: the person edits the
-     file, and you keep it when you write the file.
+   - `lean.connectors`, `lean.exclude_dynamic`, `lean.strict_mcp`, `lean.tools`: `true` or `false`.
+     `lean.skill_budget`: a whole number, `0` or more. A per-role `[lean.<role>]` table (a tool list, or the
+     coordinator's `[lean.coordinator]`) is not set by this skill: the person edits the file, and you keep it
+     when you write the file.
+   - `cache.<role>`: `5m` or `1h`, for one of the roles in the table above.
    - `ledger.billing`: one of `api`, `subscription`, `cursor`.
    - `planner.effort`, `spec.effort` and `triage.effort`: one of `low`, `medium`, `high`, `xhigh`, `max`. Per-task effort is
      not config: refuse any other key ending in `effort` (not `triage.effort`) and say `plan` sets it on each task.
@@ -131,8 +135,19 @@ connectors = false
 skill_budget = 1500
 exclude_dynamic = true
 strict_mcp = false
+tools = true
 
 # Existing [lean.<role>] tables go here, copied unchanged.
+
+[cache]
+spec = "1h"
+idea = "1h"
+planner = "1h"
+worker = "5m"
+spec-review = "5m"
+plan-review = "5m"
+code-review = "5m"
+triage = "5m"
 
 [ledger]
 billing = "api"

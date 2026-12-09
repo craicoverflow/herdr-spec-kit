@@ -86,10 +86,10 @@ plans/<prefix>-handoffs/          (created by tasks.py when a task starts, fille
 7. **Approve.** On an explicit yes: `hsk approve plan plans/<prefix>-plan.md --dispatch <dispatch>`,
    with `--tasks` when the yes covers the tasks file too. It sets `status: approved` (the only edit to
    those files), ends the planner, deletes its draft files and freezes the phase's cost.
-8. **Next step.** Tell the person that the untrusted repos (if any) must be trusted first, and:
-   "Type `/clear`, then run `/herdr-spec-kit:run`. Better still, run it in a new session started
-   with `claude --model haiku` (and `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` on API-key billing): the run
-   coordinator only runs commands and relays."
+8. **Next step.** Run `hsk coordinator`: it prints one shell line. Tell the person that the
+   untrusted repos (if any) must be trusted first, and: "Type `/clear`, then run
+   `/herdr-spec-kit:run`. Better still, run it in a new session started with
+   `<the line, unedited>`: the run coordinator only runs commands and relays."
 
 **After a `/clear`:** for `plans/.drafts/<prefix>-dispatch.md`, `hsk agent wait <dispatch>` returns
 the planner's pending event at once, or waits for it.

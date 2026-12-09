@@ -12,5 +12,7 @@ and the person's answers word for word.
 
 Run only with a live person. In a non-interactive run, say the ask is underspecified and stop.
 
-Invoke the `spec` skill with the person's request in their own words: the message that started
-this and anything they added, unedited. Ask no questions of your own first.
+Read `../spec/SKILL.md` (relative to this skill's base directory) and follow it, with the person's
+request in their own words: the message that started this and anything they added, unedited. Ask no
+questions of your own first. Reading the file, not invoking the skill, works in a coordinator session
+without the `Skill` tool.
