@@ -36,8 +36,8 @@ in a dedicated session, because its coordinator only runs commands and relays. `
 line that starts it, from your config. With the defaults:
 
 ```sh
-CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude --model haiku --effort low \
-  --settings '{"disableClaudeAiConnectors":true}' --tools Bash,Read,Write,Edit --strict-mcp-config
+CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude --tools Bash,Read,Write,Edit \
+  --model haiku --effort low --settings '{"disableClaudeAiConnectors":true}' --strict-mcp-config
 ```
 
 That is about 13k tokens per request instead of 41–55k for `claude --model haiku`, and low effort whatever
