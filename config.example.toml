@@ -68,9 +68,11 @@ triage = "5m"
 
 # How the dollars in `hsk cost` and the ledger are billed: "api" (real, at list price),
 # "subscription" (notional: the same list-price figures, labelled as what the work would cost on
-# the API; your Pro or Max plan pays) or "cursor". Default when unset: "api"
+# the API; your Pro or Max plan pays) or "cursor". Default when unset: from the login. "api" with
+# ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, CLAUDE_CODE_USE_BEDROCK, _VERTEX or _FOUNDRY (in the
+# environment or a settings file's env), an apiKeyHelper, or a Console login; else "subscription".
 [ledger]
-billing = "api"
+# billing = "subscription"
 
 # Tabs for the agents the kit starts. Default when unset: true.
 # true: the spec agent and the planner each get a tab in your space, and each reviewer a pane

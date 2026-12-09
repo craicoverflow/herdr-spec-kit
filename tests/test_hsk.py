@@ -47,7 +47,7 @@ class Env:
         os.makedirs(self.project)
         os.makedirs(self.bin)
         write(os.path.join(self.bin, "claude"), "#!/bin/sh\nexit 0\n", 0o755)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("HSK", "HC_", "CLAUDE"))}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("HSK", "HC_", "CLAUDE", "ANTHROPIC"))}
         self.env.update(XDG_STATE_HOME=self.state, CLAUDE_CONFIG_DIR=self.claude, HSK_CONFIG=self.conf,
                         PATH=self.bin + os.pathsep + os.environ.get("PATH", ""),
                         CLAUDE_CODE_SESSION_ID=COORD)
@@ -388,7 +388,7 @@ class Cost(unittest.TestCase):
         self.assertEqual(roles["plan-review"]["requests"], 0)
         self.assertEqual(out["unpriced"], [{"role": "code-review", "program": "agent", "model": "m-low",
                                             "round": None, "task": "T1", "billed_by": "Cursor"}])
-        self.assertEqual(out["billing"], "api")
+        self.assertEqual(out["billing"], "subscription")  # the login's: no API key in this environment
         per = (1000 * 2 * 0.05 + 100 * 2 * 2 + 10 * 10) / 1e6
         self.assertAlmostEqual(roles["spec"]["dollars"], round(3 * per + (1000 * 2 * 0.05 + 50 * 2 * 1.25 + 100) / 1e6, 4), 4)
         self.assertTrue(since)
@@ -429,7 +429,7 @@ class Cost(unittest.TestCase):
         with open(os.path.join(self.e.state, "herdr-spec-kit", "ledger.jsonl")) as f:
             lines = [json.loads(x) for x in f.read().splitlines()]
         planner = [x for x in lines if x["role"] == "planner"][0]
-        self.assertEqual((planner["run"], planner["phase"], planner["billing"], planner["requests"]), ("a", "plan", "api", 1))
+        self.assertEqual((planner["run"], planner["phase"], planner["billing"], planner["requests"]), ("a", "plan", "subscription", 1))
         self.assertTrue(os.path.exists(os.path.join(self.e.state, "herdr-spec-kit", "runs", "a", "cost.json")))
         os.unlink(os.path.join(self.e.project, s + ".jsonl"))
         _, out, _ = self.e.hsk("cost", "a")
@@ -485,6 +485,33 @@ class Cost(unittest.TestCase):
         _, out, _ = self.e.hsk("cost", "HS-1")
         self.assertEqual([r["requests"] for r in out["roles"] if r["role"] == "coordinator"], [2])
 
+    def test_waits_over_five_minutes_per_role(self):
+        spec = self.start("spec")
+        user = lambda ts: json.dumps({"type": "user", "timestamp": ts, "message": {"role": "user", "content": "x"}})
+        # Sent at 10:00:00, 10:01:00 (answer time after it is not waiting), 10:09:00 (an 8-minute wait,
+        # which wrote 900 again) and 10:10:00. Two entries of one request count once.
+        self.e.transcript(spec, [user("2026-12-08T10:00:00Z"), entry("s1", "2026-12-08T10:00:30Z"),
+                                 user("2026-12-08T10:01:00Z"), entry("s2", "2026-12-08T10:04:00Z"),
+                                 entry("s2", "2026-12-08T10:04:10Z"),
+                                 user("2026-12-08T10:09:00Z"), entry("s3", "2026-12-08T10:09:20Z", w5=0, w1=900),
+                                 entry("s4", "2026-12-08T10:10:00Z", w1=5)])
+        worker = self.start("worker", task="T1", model="sonnet")
+        self.e.transcript(worker, [entry("w1", "2026-12-08T11:00:00Z"), entry("w2", "2026-12-08T11:02:00Z")])
+        code, out, err = self.e.hsk("cost", "a")
+        self.assertEqual(code, 0, err)
+        roles = {r["role"]: r for r in out["roles"]}
+        self.assertEqual((roles["spec"]["long_waits"], roles["spec"]["rewritten_after_wait"],
+                          roles["spec"]["longest_wait_s"]), (1, 900, 480))
+        self.assertEqual((roles["worker"]["long_waits"], roles["worker"]["rewritten_after_wait"],
+                          roles["worker"]["longest_wait_s"]), (0, 0, 120))
+        text = self.e.hsk("cost", "a", "--text")[1]
+        self.assertIn("waits over 5 min 1 (900 written after), longest 8.0 min", text)
+        self.assertIn("waits over 5 min 0 (0 written after), longest 2.0 min", text)
+        self.e.hsk("cost", "a", "--freeze")
+        with open(os.path.join(self.e.state, "herdr-spec-kit", "ledger.jsonl")) as f:
+            line = [json.loads(x) for x in f.read().splitlines() if '"spec"' in x][0]
+        self.assertEqual((line["long_waits"], line["rewritten_after_wait"], line["longest_wait_s"]), (1, 900, 480))
+
     def test_billing_mode_and_bad_key(self):
         self.e.config('[ledger]\nbilling = "subscription"\n')
         _, out, _ = self.e.hsk("cost", "a")
@@ -498,3 +525,45 @@ class Cost(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LoginBilling(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, SCRIPTS)
+        import kitconfig
+        self.k = kitconfig
+        self.root = tempfile.mkdtemp(prefix="hsk-bill-")
+        self.addCleanup(shutil.rmtree, self.root)
+        self.home = os.path.join(self.root, "claude")
+        self.cwd = os.path.join(self.root, "repo")
+        os.makedirs(self.cwd)
+        self.addCleanup(setattr, kitconfig, "MANAGED_SETTINGS", kitconfig.MANAGED_SETTINGS)
+        kitconfig.MANAGED_SETTINGS = (os.path.join(self.root, "managed.json"),)
+
+    def bill(self, **env):
+        return self.k.login_billing(env=dict(env, CLAUDE_CONFIG_DIR=self.home), cwd=self.cwd)
+
+    def test_subscription_without_signs(self):
+        self.assertEqual(self.bill(), "subscription")
+        self.assertEqual(self.bill(CLAUDE_CODE_USE_BEDROCK="0", ANTHROPIC_API_KEY=""), "subscription")
+
+    def test_api_key_gateway_token_and_cloud_providers(self):
+        for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+                  "CLAUDE_CODE_USE_FOUNDRY"):
+            self.assertEqual(self.bill(**{k: "1"}), "api", k)
+
+    def test_settings_files_and_console_login(self):
+        cases = [(os.path.join(self.home, "settings.json"), {"apiKeyHelper": "~/bin/key"}),
+                 (os.path.join(self.cwd, ".claude", "settings.local.json"), {"env": {"CLAUDE_CODE_USE_VERTEX": "1"}}),
+                 (os.path.join(self.root, "managed.json"), {"env": {"ANTHROPIC_API_KEY": "sk"}}),
+                 (os.path.join(self.home, ".claude.json"), {"primaryApiKey": "sk"})]
+        for path, data in cases:
+            write(path, json.dumps(data))
+            self.assertEqual(self.bill(), "api", path)
+            os.unlink(path)
+        write(os.path.join(self.home, "settings.json"), json.dumps({"env": {"OTHER": "1"}}))
+        self.assertEqual(self.bill(), "subscription")
+
+    def test_config_wins(self):
+        c = self.k.Config({"ledger": {"billing": "cursor"}})
+        self.assertEqual(c.billing(), "cursor")

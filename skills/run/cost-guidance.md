@@ -38,7 +38,8 @@ model, Haiku 5.5 included. `tasks.py` (`PRICES`) prices transcripts with these f
   shown as unpriced. `--session` gives one coordinator session across runs. The ledger
   (`$XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl`) keeps one line per worker attempt and, from each phase-end
   freeze, one per role session. Dollars are list prices: real on an API key, notional on a subscription
-  (`[ledger] billing`).
+  (`[ledger] billing`, by default from the login). Per role it also shows the waits over 5 minutes between
+  requests, the cache written after them and the longest wait: a 5-minute cache is lost on each such wait.
 - **Lean starts.** Every Claude agent the kit launches starts with claude.ai connectors off and the skills
   list capped (`[lean]` in the config): about 10k fewer tokens on every request (probe 1). Each role also
   gets its own `--tools` list: a lean worker's request goes from 44.6k tokens to about 11k.

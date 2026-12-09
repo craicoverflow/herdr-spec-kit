@@ -12,15 +12,23 @@ name in your brief; every file you write in `specs/.drafts/` starts with it. `hs
 `python3 "$HSK"` (set in your environment); each command prints one line of JSON, and a non-zero exit
 gives the reason on stderr.
 
-Write the spec, the result and every other file with your Write tool, never a shell redirect or
-`cat`: `cat` may be an alias (for `bat`) that writes an empty file.
+Write the spec and the review files with your Write tool, never a shell redirect or `cat`: `cat`
+may be an alias (for `bat`) that writes an empty file. Questions and the result are the exception:
+`hsk ask` and `hsk done` read them from a heredoc and write the file themselves.
 
 ## Asking the person
 
-1. Write the question to `specs/.drafts/<short-name>-ask.md` with your Write tool. The person sees
-   it as it is, so write it for them.
-2. Run `hsk ask < specs/.drafts/<short-name>-ask.md` and end your turn.
-3. The reply arrives as the coordinator's next `<hc>` message.
+1. In one Bash call, give the question to `hsk ask` in a quoted heredoc and end your turn:
+
+   ```sh
+   python3 "$HSK" ask <<'HSK_END'
+   <the question, written for the person: they see it as it is>
+   HSK_END
+   ```
+
+   The quotes on `'HSK_END'` stop the shell from expanding `$` and backticks, so the text arrives
+   as written. Never put a line that is only `HSK_END` in the text.
+2. The reply arrives as the coordinator's next `<hc>` message.
 
 Never use `AskUserQuestion` or wait for input in your own terminal: the person does not answer
 there. Outside Herdr (no `$HSK`), ask the person directly instead.
@@ -142,16 +150,17 @@ Find out what the person wants, not what they think they should want.
    say in the result that fixes made after the check are unreviewed.
 
    Blockers left unresolved after the last review go in the result as open questions.
-4. **Write `specs/.drafts/<short-name>-result.md`**, at most 20 lines: the spec path, the reviewer of
+4. **Hand in the result**, at most 20 lines: the spec path, the reviewer of
    each round (label and program, and `failed` if it did), the blockers fixed, the blockers
    disputed (with your reason) or left, the suggestions left, whether the targeted check ran, the
    assumptions you made (stack, platform, code you rely on) that the person did not state, and open
-   questions for the person. The coordinator shows it to them unedited, so write it for them. Then
-   run `hsk done < specs/.drafts/<short-name>-result.md`, or, if you could not write the spec, write
-   why to `specs/.drafts/<short-name>-blocked.md` and run `hsk done --blocked < <that file>`. End
-   your turn. On later feedback from the coordinator, revise the spec, review again (two more rounds
-   at most, `hsk review round 1` clears the old result), rewrite the result and run `hsk done` again.
-   If you must ask about the feedback, ask as above. Without `$HSK`, just stop after the result.
+   questions for the person. The coordinator shows it to them unedited, so write it for them. Give
+   it to `hsk done` in a quoted heredoc, as for a question (`python3 "$HSK" done <<'HSK_END'`); it
+   writes `specs/.drafts/<short-name>-result.md`. If you could not write the spec, give why to
+   `hsk done --blocked` the same way. End your turn. On later feedback from the coordinator, revise
+   the spec, review again (two more rounds at most, `hsk review round 1` clears the old result) and
+   run `hsk done` again with the new result. If you must ask about the feedback, ask as above.
+   Without `$HSK`, just stop after the result.
 
 ## No timers
 
@@ -169,8 +178,10 @@ run: a `sleep 900` after the report cost $0.85). The only background command you
 - Writing the spec before the person's explicit yes to the restate.
 - Leaving out "Out of scope".
 - A guessed Jira ID.
-- Writing the spec or the result file with `cat >` or another shell redirect (observed: empty
+- Writing the spec or a review file with `cat >` or another shell redirect (observed: empty
   files).
+- Writing a question or the result to a file first, then `hsk ask <` or `hsk done <` it: the
+  heredoc does both in one call.
 - More than two review rounds per revision, or more than one targeted check.
 - Editing the spec before the triage file is written.
 - Telling a reviewer what an earlier round found.

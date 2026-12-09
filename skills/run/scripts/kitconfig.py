@@ -33,7 +33,8 @@ DEFAULTS = {
     "workers": {"extra_args": []},
     "layout": {"agent_tabs": True},
     "gates": {"pr": {"timeout_minutes": 120}},
-    "ledger": {"billing": "api"},
+    # billing: no default here; Config.billing() reads it from the login (login_billing).
+    "ledger": {},
     # tools: true is each role's default --tools list (adapters.ROLE_TOOLS), false no --tools flag, a
     # list of tool names replaces the list.
     "lean": {"connectors": False, "skill_budget": 1500, "exclude_dynamic": True, "strict_mcp": False,
@@ -43,6 +44,52 @@ DEFAULTS = {
     "cache": {"spec": "1h", "idea": "1h", "planner": "1h", "worker": "5m", "spec-review": "5m",
               "plan-review": "5m", "code-review": "5m", "triage": "5m"},
 }
+
+
+# Signs that Claude Code bills by the token: an API key, a gateway token or a cloud provider.
+API_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+           "CLAUDE_CODE_USE_FOUNDRY")
+MANAGED_SETTINGS = ("/etc/claude-code/managed-settings.json",
+                    "/Library/Application Support/ClaudeCode/managed-settings.json")
+
+
+def _json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _on(value):
+    return str(value or "").strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def login_billing(env=None, cwd=None):
+    """`api` when Claude Code bills by the token here, else `subscription`.
+
+    `api` signs: one of API_ENV set in the environment or in a settings file's `env`, an
+    `apiKeyHelper` in a settings file, or a Console API key saved by /login (`primaryApiKey`).
+    Settings files: the user's, the project's (cwd) and the managed ones."""
+    env = os.environ if env is None else env
+    if any(_on(env.get(k)) for k in API_ENV):
+        return "api"
+    home = env.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    cwd = cwd or os.getcwd()
+    files = [os.path.join(home, "settings.json"), os.path.join(cwd, ".claude", "settings.json"),
+             os.path.join(cwd, ".claude", "settings.local.json")] + list(MANAGED_SETTINGS)
+    for path in files:
+        d = _json(path)
+        if d.get("apiKeyHelper"):
+            return "api"
+        e = d.get("env") if isinstance(d.get("env"), dict) else {}
+        if any(_on(e.get(k)) for k in API_ENV):
+            return "api"
+    state = os.path.join(home, ".claude.json") if env.get("CLAUDE_CONFIG_DIR") else os.path.expanduser("~/.claude.json")
+    if _json(state).get("primaryApiKey"):
+        return "api"
+    return "subscription"
 
 
 class ConfigError(Exception):
@@ -136,7 +183,10 @@ class Config:
         return self.get("tiers", tier, "model") or tier
 
     def billing(self):
+        """`[ledger] billing` if set, else what the login says (login_billing)."""
         b = self.get("ledger", "billing")
+        if b is None:
+            return login_billing()
         if b not in BILLING:
             raise ConfigError("[ledger] billing must be one of %s" % ", ".join(BILLING))
         return b

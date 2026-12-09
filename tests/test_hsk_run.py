@@ -578,6 +578,29 @@ class PhaseAgents(unittest.TestCase):
             self.assertEqual(json.load(f)["event"], "blocked")
         self.assertEqual(self.e.hsk("ask", stdin="")[0], 1)
 
+    def test_ask_and_done_from_a_quoted_heredoc(self):
+        # The skills tell agents to run: python3 "$HSK" ask <<'HSK_END' ... HSK_END, in one Bash call.
+        body = ("Q: does \"it\" use `make test` or $HOME/bin?\n\n"
+                "GUESS: it's `$(echo no)` and ${VAR:-x}; a \\ backslash stays.\n\n\nEnd.\n")
+        env = dict(self.e.env, HSK=os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "skills", "run",
+                                                                  "scripts", "hsk.py")),
+                   HSK_ROLE="spec", HSK_RUN="home", HSK_DRAFTS=self.drafts(), VAR="expanded")
+        for cmd, name in (("ask", "home-ask.md"), ("done", "home-result.md"), ("done --blocked", "home-blocked.md")):
+            script = "python3 \"$HSK\" %s <<'HSK_END'\n%sHSK_END\n" % (cmd, body)
+            p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            with open(self.drafts(name)) as f:
+                self.assertEqual(f.read(), body, cmd)
+
+    def test_skills_hand_questions_and_results_to_a_heredoc(self):
+        root = os.path.join(os.path.dirname(__file__), "..", "skills")
+        for rel in ("spec/agent.md", "plan/planner.md"):
+            with open(os.path.join(root, rel)) as f:
+                text = f.read()
+            self.assertIn("<<'HSK_END'", text, rel)
+            self.assertNotRegex(text, r"(ask|done)( --blocked)? < (specs|plans|<that)", rel)
+            self.assertNotRegex(text, r"Write .*-(ask|result)\.md", rel)
+
     def test_review_round_and_finish(self):
         self.e.config("[layout]\nagent_tabs = false\n")
         env = {"HSK_ROLE": "spec", "HSK_RUN": "home", "HSK_DRAFTS": self.drafts()}

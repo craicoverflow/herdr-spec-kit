@@ -156,10 +156,14 @@ python3 skills/run/scripts/hsk.py cost --session --text         # everything thi
 Costs come from the Claude Code transcripts: each session with its subagents and the sessions that `/clear`
 started, de-duplicated by request, with 5-minute and 1-hour cache writes apart. Agents on other CLIs (the Cursor
 `agent`, `codex`) are shown on their own line as unpriced ("billed by Cursor"), never as $0. Dollars are list
-prices: real on an API key, notional on a subscription; set `[ledger] billing` to say which. Claude Code deletes
+prices: real on an API key, notional on a subscription. The kit tells which from your login (an API key,
+`apiKeyHelper`, a Console login or a cloud provider means API); `[ledger] billing` overrides it. Claude Code deletes
 transcripts after 30 days, so spec approval, plan approval and the end of a run freeze the figures into
 `runs/<key>/cost.json` and add one line per role session to `$XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl`. The
 `run` skill still adds one ledger line per worker attempt (`tasks.py cost`), which `tasks.py stats` reads.
+Per role, `hsk cost` also shows the waits over 5 minutes between requests, the cache written after them and the
+longest wait, for example `waits over 5 min 1 (41230 written after), longest 8.0 min`. Each such wait loses a
+5-minute cache; `[cache] <role>` gives a role `1h`.
 
 ### Lean starts
 
