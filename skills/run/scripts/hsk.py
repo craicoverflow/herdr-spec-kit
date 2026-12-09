@@ -1351,7 +1351,9 @@ def cmd_baseline(a, cfg):
     repo = os.path.abspath(os.path.expanduser(a.repo))
     if not a.cmd:
         raise Fail("give the command after --")
-    logs = os.path.abspath("logs")
+    # Under plans/, not the spec folder's root: when the spec folder is the repo itself, plans/ is one of
+    # the kit's own folders that the clean-tree checks skip, and a logs/ folder would block hsk finish.
+    logs = os.path.abspath(os.path.join("plans", "logs"))
     os.makedirs(logs, exist_ok=True)
     log = os.path.join(logs, "baseline-%s-%s.log" % (os.path.basename(repo), stamp().replace(":", "")))
     with tempfile.TemporaryDirectory(prefix="hsk-baseline-") as tmp:

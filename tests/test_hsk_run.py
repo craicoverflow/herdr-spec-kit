@@ -709,7 +709,22 @@ class PhaseAgents(unittest.TestCase):
         self.assertEqual(out["exit"], 3)
         self.assertEqual(out["tail"][0], "hi")
         self.assertNotEqual(out["tail"][1], repo)
-        self.assertTrue(out["log"].startswith(os.path.join(self.spec_dir, "logs")))
+        self.assertTrue(out["log"].startswith(os.path.join(self.spec_dir, "plans", "logs") + os.sep))
+
+    def test_baseline_leaves_nothing_outside_plans_when_the_spec_folder_is_the_repo(self):
+        # Live run, 0.17.0: the log went to <repo>/logs/, and hsk finish refused the untracked folder.
+        repo = os.path.join(self.e.root, "repo")
+        os.makedirs(repo)
+        for c in (["init", "-q"], ["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x"]):
+            subprocess.run(["git", "-C", repo] + c, check=True)
+        p = subprocess.run([sys.executable, os.path.join(os.path.dirname(FAKE), "..", "skills", "run", "scripts", "hsk.py"),
+                            "baseline", "--repo", repo, "--", "true"],
+                           capture_output=True, text=True, env=self.e.env, cwd=repo)
+        self.assertEqual(json.loads(p.stdout)["exit"], 0, p.stderr)
+        st = subprocess.run(["git", "-C", repo, "status", "--porcelain", "--untracked-files=all"],
+                            capture_output=True, text=True).stdout.splitlines()
+        self.assertTrue(st)
+        self.assertEqual([l for l in st if not l[3:].startswith("plans/")], [])
 
     def test_size_errors(self):
         self.assertEqual(self.e.hsk("size", "D1", "S0", "V1", "R0", "N0", "X1")[0], 1)

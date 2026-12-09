@@ -35,7 +35,7 @@ is only `HSK_END` in the text.
      exit code.
    - When a gate depends on a build or a test suite, run it once on the unchanged base branch:
      `hsk baseline --repo <repo> [--ref <base>] -- <the gate's commands>`. It clones the repo to a
-     temporary folder, logs to `logs/` in the spec folder and prints the exit code and the last 20
+     temporary folder, logs to `plans/logs/` in the spec folder and prints the exit code and the last 20
      lines. Record the result as the baseline in the plan's Risks and in the brief of the task that
      runs the full suite. If that is not practical (a very long build, a missing toolchain), say why
      in the plan instead.
