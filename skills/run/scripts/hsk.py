@@ -885,7 +885,11 @@ def cmd_finish(a, cfg):
     if a.status == "done":
         dirty = tree_dirty(tf, t)
         if dirty:
-            raise Fail("the tree is not clean; commit or remove: %s" % ", ".join(dirty[:10]))
+            # Live run, 0.17.0: a worker that did not make these files had no way on, and ended its turn
+            # with no report. Name the way out: blocked, which the coordinator relays to the person.
+            raise Fail("the tree is not clean; commit or remove: %s. If you did not make them, leave them: write why "
+                       "in the handoff and run finish again with --status blocked, so the person decides."
+                       % ", ".join(dirty[:10]))
     write_text(tf.handoff_path(t), "\n".join(lines) + "\n")
     # The report: written only after every check passed, so the coordinator never settles on a
     # handoff that finish would refuse.
@@ -1351,7 +1355,9 @@ def cmd_baseline(a, cfg):
     repo = os.path.abspath(os.path.expanduser(a.repo))
     if not a.cmd:
         raise Fail("give the command after --")
-    logs = os.path.abspath("logs")
+    # Under plans/, not the spec folder's root: when the spec folder is the repo itself, plans/ is one of
+    # the kit's own folders that the clean-tree checks skip, and a logs/ folder would block hsk finish.
+    logs = os.path.abspath(os.path.join("plans", "logs"))
     os.makedirs(logs, exist_ok=True)
     log = os.path.join(logs, "baseline-%s-%s.log" % (os.path.basename(repo), stamp().replace(":", "")))
     with tempfile.TemporaryDirectory(prefix="hsk-baseline-") as tmp:
