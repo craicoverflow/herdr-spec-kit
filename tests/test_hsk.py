@@ -485,6 +485,33 @@ class Cost(unittest.TestCase):
         _, out, _ = self.e.hsk("cost", "HS-1")
         self.assertEqual([r["requests"] for r in out["roles"] if r["role"] == "coordinator"], [2])
 
+    def test_waits_over_five_minutes_per_role(self):
+        spec = self.start("spec")
+        user = lambda ts: json.dumps({"type": "user", "timestamp": ts, "message": {"role": "user", "content": "x"}})
+        # Sent at 10:00:00, 10:01:00 (answer time after it is not waiting), 10:09:00 (an 8-minute wait,
+        # which wrote 900 again) and 10:10:00. Two entries of one request count once.
+        self.e.transcript(spec, [user("2026-12-08T10:00:00Z"), entry("s1", "2026-12-08T10:00:30Z"),
+                                 user("2026-12-08T10:01:00Z"), entry("s2", "2026-12-08T10:04:00Z"),
+                                 entry("s2", "2026-12-08T10:04:10Z"),
+                                 user("2026-12-08T10:09:00Z"), entry("s3", "2026-12-08T10:09:20Z", w5=0, w1=900),
+                                 entry("s4", "2026-12-08T10:10:00Z", w1=5)])
+        worker = self.start("worker", task="T1", model="sonnet")
+        self.e.transcript(worker, [entry("w1", "2026-12-08T11:00:00Z"), entry("w2", "2026-12-08T11:02:00Z")])
+        code, out, err = self.e.hsk("cost", "a")
+        self.assertEqual(code, 0, err)
+        roles = {r["role"]: r for r in out["roles"]}
+        self.assertEqual((roles["spec"]["long_waits"], roles["spec"]["rewritten_after_wait"],
+                          roles["spec"]["longest_wait_s"]), (1, 900, 480))
+        self.assertEqual((roles["worker"]["long_waits"], roles["worker"]["rewritten_after_wait"],
+                          roles["worker"]["longest_wait_s"]), (0, 0, 120))
+        text = self.e.hsk("cost", "a", "--text")[1]
+        self.assertIn("waits over 5 min 1 (900 written after), longest 8.0 min", text)
+        self.assertIn("waits over 5 min 0 (0 written after), longest 2.0 min", text)
+        self.e.hsk("cost", "a", "--freeze")
+        with open(os.path.join(self.e.state, "herdr-spec-kit", "ledger.jsonl")) as f:
+            line = [json.loads(x) for x in f.read().splitlines() if '"spec"' in x][0]
+        self.assertEqual((line["long_waits"], line["rewritten_after_wait"], line["longest_wait_s"]), (1, 900, 480))
+
     def test_billing_mode_and_bad_key(self):
         self.e.config('[ledger]\nbilling = "subscription"\n')
         _, out, _ = self.e.hsk("cost", "a")
@@ -498,3 +525,4 @@ class Cost(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

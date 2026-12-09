@@ -210,7 +210,10 @@ def sessions(recs):
     return [launched[k] for k in order], windows
 
 
-# Parsed transcripts, by path: (mtime, size, [(rid, time, record)]). Keeps `board --watch` cheap.
+# A wait longer than this between two requests outlives a 5-minute prompt cache.
+LONG_WAIT = 300
+
+# Parsed transcripts, by path: (mtime, size, [(rid, time, record, sent)]). Keeps `board --watch` cheap.
 _CACHE = {}
 
 
@@ -227,22 +230,34 @@ def file_requests(path):
         tasks.read_file_requests(path, None, best)
     except OSError:
         return []
-    times = {}
+    # time: the request's first assistant entry. sent: when it was sent, which is the last entry
+    # written before that one (the prompt or tool result that started it), if it is not an assistant
+    # entry; else the first assistant entry. Answer time is then not counted as waiting.
+    times, sent = {}, {}
+    last = None
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             for raw in f:
-                if '"requestId"' not in raw:
+                if '"timestamp"' not in raw:
                     continue
                 try:
                     e = json.loads(raw)
                 except ValueError:
                     continue
-                rid = e.get("requestId") if isinstance(e, dict) else None
-                if rid and rid not in times:
-                    times[rid] = tasks.parse_iso(e.get("timestamp"))
+                if not isinstance(e, dict):
+                    continue
+                ts = tasks.parse_iso(e.get("timestamp")) if e.get("timestamp") else None
+                rid = e.get("requestId")
+                if rid and e.get("type") == "assistant":
+                    if rid not in times:
+                        times[rid] = ts
+                        sent[rid] = last if last is not None and ts is not None and last <= ts else ts
+                    last = None
+                elif ts is not None:
+                    last = ts
     except OSError:
         pass
-    out = [(rid, times.get(rid), rec) for rid, rec in best.items()]
+    out = [(rid, times.get(rid), rec, sent.get(rid)) for rid, rec in best.items()]
     _CACHE[path] = (st.st_mtime, st.st_size, out)
     return out
 
@@ -258,7 +273,21 @@ def session_files(session, follow):
 
 def empty_totals():
     return {"requests": 0, "input": 0, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0,
-            "output": 0, "dollars": 0.0, "unpriced_models": [], "first": None, "last": None}
+            "output": 0, "dollars": 0.0, "unpriced_models": [], "first": None, "last": None,
+            "long_waits": 0, "rewritten_after_wait": 0, "longest_wait_s": None}
+
+
+def add_waits(tot, reqs):
+    """Waits between consecutive requests of one transcript: reqs are (sent, record). A wait over
+    LONG_WAIT seconds outlives a 5-minute cache; the request after it shows what was written again."""
+    reqs = sorted((x for x in reqs if x[0] is not None), key=lambda x: x[0])
+    for (a, _), (b, rec) in zip(reqs, reqs[1:]):
+        gap = (b - a).total_seconds()
+        if tot["longest_wait_s"] is None or gap > tot["longest_wait_s"]:
+            tot["longest_wait_s"] = round(gap)
+        if gap > LONG_WAIT:
+            tot["long_waits"] += 1
+            tot["rewritten_after_wait"] += rec["w5"] + rec["w1"]
 
 
 def add_request(tot, ts, rec):
@@ -282,7 +311,8 @@ def price(files, since, until, seen):
     """Totals of the requests in files inside [since, until), skipping requestIds in `seen`."""
     tot = empty_totals()
     for path in files:
-        for rid, ts, rec in file_requests(path):
+        mine = []
+        for rid, ts, rec, sent in file_requests(path):
             if rid in seen:
                 continue
             if since is not None and (ts is None or ts < since):
@@ -291,6 +321,8 @@ def price(files, since, until, seen):
                 continue
             seen.add(rid)
             add_request(tot, ts, rec)
+            mine.append((sent, rec))
+        add_waits(tot, mine)
     return tot
 
 
@@ -307,7 +339,8 @@ def finish_line(base, tot):
     minutes = None
     if tot["first"] and tot["last"]:
         minutes = round((tot["last"] - tot["first"]).total_seconds() / 60, 1)
-    line.update({k: tot[k] for k in ("requests", "input", "cache_write_5m", "cache_write_1h", "cache_read", "output")})
+    line.update({k: tot[k] for k in ("requests", "input", "cache_write_5m", "cache_write_1h", "cache_read", "output",
+                                     "long_waits", "rewritten_after_wait", "longest_wait_s")})
     line["dollars"] = None if tot["unpriced_models"] else round(tot["dollars"], 6)
     line["minutes"] = minutes
     if tot["unpriced_models"]:
@@ -364,11 +397,16 @@ def summarise(lines, billing):
             continue
         r = roles.setdefault(ln.get("role"), {"role": ln.get("role"), "sessions": 0, "requests": 0, "dollars": 0.0,
                                               "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0,
-                                              "input": 0, "minutes": 0.0, "models": [], "rounds": [], "tasks": []})
+                                              "input": 0, "minutes": 0.0, "models": [], "rounds": [], "tasks": [],
+                                              "long_waits": 0, "rewritten_after_wait": 0, "longest_wait_s": None})
         r["sessions"] += 1
-        for k in ("requests", "cache_write_5m", "cache_write_1h", "cache_read", "input", "minutes"):
+        for k in ("requests", "cache_write_5m", "cache_write_1h", "cache_read", "input", "minutes", "long_waits",
+                  "rewritten_after_wait"):
             if isinstance(ln.get(k), (int, float)):
                 r[k] += ln[k]
+        w = ln.get("longest_wait_s")
+        if isinstance(w, (int, float)) and (r["longest_wait_s"] is None or w > r["longest_wait_s"]):
+            r["longest_wait_s"] = w
         if ln.get("dollars") is None and ln.get("requests") is None:
             r["unmeasured"] = r.get("unmeasured", 0) + 1
         elif ln.get("dollars") is None:
@@ -457,6 +495,7 @@ def freeze(key, billing, phase=None):
             entry.update({x: ln.get(x) for x in ("role", "session", "coordinator_session", "program", "model", "effort",
                                                   "task", "round", "since", "until", "requests", "input", "cache_write_5m",
                                                   "cache_write_1h", "cache_read", "output", "dollars", "minutes",
+                                                  "long_waits", "rewritten_after_wait", "longest_wait_s",
                                                   "billed_by", "note")})
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
             added += 1
@@ -467,6 +506,10 @@ def freeze(key, billing, phase=None):
 
 LABELS = {"api": "at API list price", "subscription": "notional, at API list price (subscription)",
           "cursor": "at API list price (Claude part only)"}
+
+
+def duration(seconds):
+    return "%d s" % seconds if seconds < 120 else "%.1f min" % (seconds / 60.0)
 
 
 def text(out):
@@ -486,6 +529,9 @@ def text(out):
         if r.get("cache_hit") is not None:
             extra.append("cache hit %d%%" % r["cache_hit"])
         extra.append("1h writes %d, 5m writes %d" % (r["cache_write_1h"], r["cache_write_5m"]))
+        if r.get("longest_wait_s") is not None:
+            extra.append("waits over 5 min %d (%d written after), longest %s" % (
+                r.get("long_waits") or 0, r.get("rewritten_after_wait") or 0, duration(r["longest_wait_s"])))
         lines.append("  %-12s %-14s %7s %4s %5d req   %s" % (
             r["role"], ",".join(r.get("models", [])) or "-", d,
             ("%d%%" % r["share"]) if r.get("share") is not None else "", r["requests"], "   ".join(extra)))
