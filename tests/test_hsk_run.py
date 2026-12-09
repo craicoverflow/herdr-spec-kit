@@ -395,6 +395,9 @@ class Run(unittest.TestCase):
         code, _, err = self.e.hsk("finish", self.tasks, "T1", "--status", "done", stdin=DONE.format(n=1))
         self.assertEqual(code, 1)
         self.assertIn("a.txt", err)
+        self.assertIn("--status blocked", err)  # a way on for files the worker did not make
+        blocked = DONE.format(n=1).replace("**Status:** done", "**Status:** blocked (why: a.txt is not mine)")
+        self.assertEqual(self.e.hsk("finish", self.tasks, "T1", "--status", "blocked", stdin=blocked)[0], 0)
 
     def test_handoff_without_finish_is_not_a_report(self):
         # #4: the worker wrote its handoff but `hsk finish` never passed (a dirty tree, say); its turn

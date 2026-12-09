@@ -885,7 +885,11 @@ def cmd_finish(a, cfg):
     if a.status == "done":
         dirty = tree_dirty(tf, t)
         if dirty:
-            raise Fail("the tree is not clean; commit or remove: %s" % ", ".join(dirty[:10]))
+            # Live run, 0.17.0: a worker that did not make these files had no way on, and ended its turn
+            # with no report. Name the way out: blocked, which the coordinator relays to the person.
+            raise Fail("the tree is not clean; commit or remove: %s. If you did not make them, leave them: write why "
+                       "in the handoff and run finish again with --status blocked, so the person decides."
+                       % ", ".join(dirty[:10]))
     write_text(tf.handoff_path(t), "\n".join(lines) + "\n")
     # The report: written only after every check passed, so the coordinator never settles on a
     # handoff that finish would refuse.
