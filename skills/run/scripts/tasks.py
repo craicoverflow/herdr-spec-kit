@@ -8,8 +8,8 @@ A task line may also carry `advisor <model>` and `kind <label>`. `lint` reads ea
 (`D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02`, optional `override: <reason>`) and checks the
 line against the card and the card against a fixed mapping; a missing card only warns.
 
-A task line may carry `verify cmd:<command>` (a check that runs after the PR is merged; `cmd:` only) and the
-valueless flag `carry`, and `code on|off`: the task's Code Mode choice, which `[workers] code_mode` turns into
+A task line may carry `verify cmd:<command>` (a check that runs after the PR is merged; `cmd:` only), the
+valueless flags `carry` and `clear` (force context carry-over or a fresh context at a worker-group hand-over), and `code on|off`: the task's Code Mode choice, which `[workers] code_mode` turns into
 a launch flag ("task": on only for `code on`; true: on unless `code off`; false: never). Runner key `verified` (a time, `set ... verified=now`) records that the check passed;
 `next` lists done tasks with `verify` and no `verified` in `verify_pending` and returns `wait` while any remain.
 
@@ -61,7 +61,7 @@ import time
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
-KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "carry", "code")
+KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "carry", "clear", "code")
 RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "verified")
 TRIAGE_CLASSES = ("brief", "environment", "flaky", "capability")
 STATUSES = ("pending", "running", "waiting", "done", "accepted", "blocked")
@@ -321,6 +321,7 @@ class TasksFile:
             "verify": t.get("verify") or None,
             "verified": t.get("verified") or None,
             "carry": t.find("carry") is not None,
+            "clear": t.find("clear") is not None,
             "code": t.get("code") or None,
             "elapsed_seconds": int((now_utc() - st).total_seconds()) if st else None,
             "spec": self.doc_path("specs", "-spec.md"),
@@ -638,9 +639,37 @@ def lint_group_tiers(tf):
     return out
 
 
+def plan_review_gate(tf, cards, errors, warnings):
+    """(review_required, reason) for `--plan`: skip Round 1 plan-review on simple, lint-clean plans
+    (1-2 tasks, single repo, settled/partly-settled design D<=1, low/moderate risk R<=1, no sizing
+    override, no manual gate, and zero lint errors or warnings)."""
+    if errors or warnings:
+        return True, "lint errors or warnings"
+    tlist = tf.tasks()
+    if not tlist or len(tlist) > 2:
+        return True, "%d tasks" % len(tlist)
+    repos = {tf.repo_abs(t.get("repo")) for t in tlist if t.get("repo")}
+    if len(repos) != 1:
+        return True, "%d repos" % len(repos)
+    for t in tlist:
+        if t.get("gate") == "manual":
+            return True, "%s has manual gate" % t.id
+        card = cards.get(t.id)
+        if not isinstance(card, dict):
+            return True, "%s has no valid sizing card" % t.id
+        if card["D"] > 1:
+            return True, "%s has D=%d" % (t.id, card["D"])
+        if card["R"] > 1:
+            return True, "%s has R=%d" % (t.id, card["R"])
+        if card["override"]:
+            return True, "%s has sizing override" % t.id
+    return False, "skipped: <=2 tasks, 1 repo, D<=1, R<=1, no override or manual gate, lint clean"
+
+
 def lint(tf, plan=False):
     errors = list(tf.errors)
     warnings = []
+    cards = {}
     if plan:
         e, w = lint_plan(tf)
         errors.extend("plan: " + x for x in e)
@@ -712,6 +741,11 @@ def lint(tf, plan=False):
         carry_i = t.find("carry")
         if carry_i is not None and t.segments[carry_i] != "carry":
             err("carry is a flag with no value")
+        clear_i = t.find("clear")
+        if clear_i is not None and t.segments[clear_i] != "clear":
+            err("clear is a flag with no value")
+        if carry_i is not None and clear_i is not None:
+            err("cannot set both carry and clear")
         code = t.get("code")
         if code is not None and code not in ("on", "off"):
             err("bad code %r (on or off)" % code)
@@ -733,7 +767,9 @@ def lint(tf, plan=False):
                 for word in ("-spec.md", "-plan.md"):
                     if word in text:
                         err("brief names a %s file; briefs must stand alone" % word)
-                lint_sizing(t, read_card(text), errors, warnings)
+                card = read_card(text)
+                cards[t.id] = card
+                lint_sizing(t, card, errors, warnings)
 
     errors.extend(lint_groups(tf))
     warnings.extend(lint_group_tiers(tf))
@@ -765,7 +801,12 @@ def lint(tf, plan=False):
         if t.id not in state:
             visit(t.id, [t.id])
 
-    emit({"ok": not errors, "errors": errors, "warnings": warnings})
+    res = {"ok": not errors, "errors": errors, "warnings": warnings}
+    if plan:
+        req, why = plan_review_gate(tf, cards, errors, warnings)
+        res["review_required"] = req
+        res["review_reason"] = why
+    emit(res)
     return 2 if errors else 0
 
 

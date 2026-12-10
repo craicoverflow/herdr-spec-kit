@@ -452,15 +452,29 @@ def code_mode_for(cfg, o, model):
 
 
 def session_code_mode(key, session):
-    """Whether a worker session runs Code Mode, from the ledger: its start, then any banner update.
-    None when the ledger does not know the session."""
-    found = None
-    for r in ledger.records(key):
-        if r.get("session") == session and "code_mode" in r:
-            found = r["code_mode"] is True
-        elif r.get("session") == session and not r.get("update") and found is None:
-            found = False
-    return found
+    """Whether a worker session runs Code Mode, from the ledger: its start, then any banner update
+    (following `/clear` chains when `session` came from a cleared transcript). None when unknown."""
+    if not session:
+        return None
+    recs = ledger.records(key)
+
+    def lookup(sid):
+        found = None
+        for r in recs:
+            if r.get("session") == sid and "code_mode" in r:
+                found = r["code_mode"] is True
+            elif r.get("session") == sid and not r.get("update") and found is None:
+                found = False
+        return found
+
+    found = lookup(session)
+    if found is not None:
+        return found
+    for r in recs:
+        root = r.get("session")
+        if root and not r.get("update") and session in tasks.session_chain(root):
+            return lookup(root)
+    return None
 
 
 def check_code_mode(key, session, term):
@@ -536,9 +550,44 @@ def started_event(term, token, branch, session, res, info, event_="started", **e
     return ev
 
 
+CARRY_MAX_PCT = 55
+HAIKU_CARRY_MAX_TOKENS = 65000
+
+
+def latest_session_state(session):
+    """The status-line record of the latest session in `session`'s `/clear` chain, or None."""
+    if not session:
+        return None
+    latest = tasks.session_chain(session)[-1]
+    state = os.path.dirname(tasks.ledger_path())
+    return tasks.read_json(os.path.join(state, "sessions", latest + ".json"))
+
+
+def should_carry(o, tier, session):
+    """(carry, why_cleared) for the next task in a worker group. Context carries over by default while
+    below CARRY_MAX_PCT (and HAIKU_CARRY_MAX_TOKENS on Haiku); `clear` forces a fresh context and `carry`
+    forces carry-over."""
+    if o.get("clear"):
+        return False, "clear flag"
+    if o.get("carry"):
+        return True, None
+    rec = latest_session_state(session)
+    if not rec:
+        return True, None
+    is_haiku = tier == "haiku" or "haiku" in (rec.get("model") or "").lower()
+    tok = rec.get("context_tokens")
+    if is_haiku and isinstance(tok, (int, float)) and not isinstance(tok, bool) and tok >= HAIKU_CARRY_MAX_TOKENS:
+        return False, "context %dk >= %dk" % (round(tok / 1000), HAIKU_CARRY_MAX_TOKENS // 1000)
+    pct = rec.get("context_pct")
+    if isinstance(pct, (int, float)) and not isinstance(pct, bool) and pct >= CARRY_MAX_PCT:
+        return False, "context %d%% >= %d%%" % (round(pct), CARRY_MAX_PCT)
+    return True, None
+
+
 def dispatch(path, tid, cfg, escalate=False, context=None):
-    """Start a task's attempt: a hand-over to the group's live agent at the same effort, else a fresh
-    agent. No /effort is ever sent: it saves the level as the person's default (V1, probe 1)."""
+    """Start a task's attempt: a hand-over to the group's live agent (or a warm --resume when effort
+    changes while carrying context), else a fresh agent. No /effort is ever sent: it saves the level as
+    the person's default (V1, probe 1)."""
     tf, t = load(path, tid)
     o = tf.obj(t)
     with open(o["brief"], encoding="utf-8") as f:
@@ -564,16 +613,40 @@ def dispatch(path, tid, cfg, escalate=False, context=None):
     wt = o["worker_term"]
     if not escalate and wt and hcio.alive(wt):
         prev = [x for x in tf.group(t) if x.n < t.n and x.get("term") == wt]
-        last = tokens(prev[-1])[-1] if prev and tokens(prev[-1]) else ("", "", "")
-        live_cm = session_code_mode(run_key(tf), prev[-1].get("session")) if prev else None
+        prev_task = prev[-1] if prev else None
+        prev_session = prev_task.get("session") if prev_task else None
+        last = tokens(prev_task)[-1] if prev_task and tokens(prev_task) else ("", "", "")
+        live_cm = session_code_mode(run_key(tf), prev_session) if prev_session else None
         same_cm = bool(live_cm) == code_mode_for(cfg, o, cfg.tier_model(last[0] or tier))[0]
-        if o["worker_owner"] == me and (effort or "") == (last[2] or "") and same_cm:
-            ev = handover(path, tf, t, o, wt, effort, branch, prev[-1] if prev else None, last)
-            if ev:
-                return ev
-        # Another coordinator's agent, a different effort or Code Mode choice (the context is cleared
-        # anyway), or a hand-over that did not take: end it and start fresh.
-        hcio.end(wt)
+        carry, clear_why = should_carry(o, last[0] or tier, prev_session)
+        if o["worker_owner"] == me and same_cm:
+            if (effort or "") == (last[2] or ""):
+                ev = handover(path, tf, t, o, wt, effort, branch, prev_task, last, carry=carry,
+                              clear_why=clear_why)
+                if ev:
+                    return ev
+            elif carry and prev_session and tasks.find_transcript(prev_session):
+                latest = tasks.session_chain(prev_session)[-1]
+                hcio.end(wt)
+                wt = None
+                # The live agent's tier, which an escalation may have raised above the task's own.
+                r = launch(path, tf, t, o, cfg, last[0] or tier, effort, advisor,
+                           worker_message(tf, t, o, branch, handover=True, context=context),
+                           resume=latest, code_mode=bool(live_cm))
+                if r[0] == "event":
+                    return r[1]
+                if r[0] == "ok":
+                    _, term, session, start, start_ts, res, info = r
+                    token = (last[0] or tier) + (":" + effort if effort else "")
+                    tset(path, tid, status="running", attempts="+" + token, owner=me, term=term, tab="",
+                         started=start, session=session, triage="")
+                    save_wait(tf, t, kind="report", turn=0, since_ts=start_ts)
+                    return started_event(term, token, branch, session, res, info, handover=True,
+                                         cleared=False, resumed=latest)
+        # Another coordinator's agent, a different effort without carry (or without a transcript to
+        # resume), a Code Mode change, or a hand-over that did not take: end it and start fresh.
+        if wt:
+            hcio.end(wt)
     r = launch(path, tf, t, o, cfg, tier, effort, advisor, worker_message(tf, t, o, branch, context=context))
     if r[0] == "event":
         return r[1]
@@ -585,12 +658,13 @@ def dispatch(path, tid, cfg, escalate=False, context=None):
     return started_event(term, token, branch, session, res, info)
 
 
-def handover(path, tf, t, o, term, effort, branch, prev, last):
-    """The next task of a group on its live agent, at the same effort: /clear (unless carry), then the
-    Next task message. Returns None when the agent did not take it (the caller starts fresh)."""
+def handover(path, tf, t, o, term, effort, branch, prev, last, carry=True, clear_why=None):
+    """The next task of a group on its live agent, at the same effort: keeps warm context by default, or
+    sends /clear when `carry` is False (explicit `clear` or context above threshold), then the Next task
+    message. Returns None when the agent did not take it (the caller starts fresh)."""
     tier = last[0] or o["worker_tier"]
     start, start_ts = stamp(), time.time()
-    if not o["carry"]:
+    if not carry:
         hcio.send(term, "/clear", raw=True)
         settle_slash(term)
     turn = hcio.send(term, worker_message(tf, t, o, branch, handover=True))
@@ -601,8 +675,10 @@ def handover(path, tf, t, o, term, effort, branch, prev, last):
     tset(path, t.id, status="running", attempts="+" + token, owner=hcio.me(), term=term, tab="", started=start,
          session=(prev.get("session") if prev else "") or "", triage="")
     save_wait(tf, t, kind="report", turn=turn, since_ts=start_ts)
-    return started_event(term, token, branch, (prev.get("session") if prev else None), res, info,
-                         handover=True, cleared=not o["carry"])
+    extra = {"handover": True, "cleared": not carry}
+    if not carry and clear_why:
+        extra["clear_why"] = clear_why
+    return started_event(term, token, branch, (prev.get("session") if prev else None), res, info, **extra)
 
 
 def cmd_dispatch(a, cfg):
@@ -1267,6 +1343,13 @@ def cmd_review_round(a, cfg):
     key, drafts = agent_drafts(a)
     target = os.path.abspath(a.path)
     n = 2 if a.check else a.round
+    if a.target == "plan" and n == 1 and not a.check and not getattr(a, "force", False) and target.endswith("-plan.md"):
+        tasks_file = os.path.join(os.path.dirname(target), os.path.basename(target)[:-len("-plan.md")] + "-tasks.md")
+        if os.path.isfile(tasks_file):
+            _, lint = call_tasks(tasks.lint, tasks.TasksFile(tasks_file), True)
+            if lint.get("review_required") is False:
+                out({"event": "skipped", "round": 1, "why": lint.get("review_reason")})
+                return 0
     review, triage_file, state = review_paths(drafts, key, a.target, n, a.check)
     os.makedirs(drafts, exist_ok=True)
     left = [p for p in os.listdir(drafts) if not p.startswith(".") and own_draft(p, key, reviews_only=True)]
@@ -1549,6 +1632,8 @@ def parser():
     s.add_argument("path")
     s.add_argument("--changed", help="round two: the headings changed since round one")
     s.add_argument("--check", metavar="HEADINGS", help="the targeted check of these sections only")
+    s.add_argument("--force", action="store_true",
+                   help="run plan round 1 even when lint says review_required is false")
     s.add_argument("--timeout", type=int, default=1200)
     s.add_argument("--drafts")
     s.set_defaults(fn=cmd_review_round)

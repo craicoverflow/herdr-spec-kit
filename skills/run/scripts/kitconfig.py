@@ -25,7 +25,7 @@ DEFAULTS = {
     "agent_timeout_minutes": 60,
     "tiers": {"haiku": {"model": "haiku"}, "sonnet": {"model": "sonnet"}, "opus": {"model": "opus"}},
     "planner": {"model": "sonnet", "effort": "high"},
-    "triage": {"model": "sonnet", "effort": "low"},
+    "triage": {"model": "haiku", "effort": "medium"},
     "spec": {"model": "opus", "effort": "medium"},
     # The idea agent of relay.md: not a config table of its own yet.
     "idea": {"model": "sonnet", "effort": "high"},

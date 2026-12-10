@@ -83,12 +83,17 @@ No `/effort` is ever sent to an agent: it saves the level as the person's defaul
 
 1. `tasks branch` with the base from the brief's Branch line. Git refusing (usually uncommitted
    changes) blocks the task. Nothing is stashed or reset.
-2. **Hand-over** when the group's agent is alive, owned by this coordinator and at the same effort
-   as the next task: `/clear` (unless the task has `carry`), then the "Next task" message. `/clear`
-   goes without `HC_TERMINAL_ID`, so `hc send` does not wrap it (probe V1). The session id is the
-   group's. The wait counts turns from the one read before the send. A message that does not start
-   a turn falls back to a fresh start; a dialog is reported as at a fresh start. An agent at another
-   effort, or owned by another coordinator terminal, is ended and a new one started.
+2. **Hand-over** when the group's agent is alive, owned by this coordinator and using the same Code
+   Mode choice as the next task: warm repo context carries over by default while the latest session's
+   status-line record stays below 55% context (and below 65k tokens on Haiku), or there is no record. Above that threshold—or
+   when the next task has `clear`—the context is cleared (`carry` forces carry-over regardless). At
+   the same effort, `hsk` keeps the live terminal, sends `/clear` only when clearing (without
+   `HC_TERMINAL_ID`, so `hc send` does not wrap it; probe V1), and sends the "Next task" message.
+   Across an effort change while carrying (with a transcript on disk), `hsk` ends the terminal and
+   runs `claude --resume <latest session> --effort <level>` with the "Next task" message (probe 8),
+   falling back to a fresh start if the resume does not take. Across an effort change when clearing
+   (or for another coordinator's agent, or a Code Mode change), the live terminal is ended and a new
+   one started.
 3. **Fresh start** otherwise: a new session id, the start time taken before the start (so the cost
    window holds every request), `hsk argv --role worker` (lean start, `--session-id`, one
    `--settings` with the status line and `advisorModel` when the task or a tier-up from Haiku has an

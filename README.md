@@ -52,7 +52,7 @@ After you change the skills, reinstall the plugin or bump its version first.
 | 1 | `interview` | The front door: hands your ask to `spec`, whose spec agent asks you one question at a time, through your own session, until the intent is clear. |
 | 1 | `spec` | Dispatches one spec agent (model and effort from `[spec]` in your config, default Opus at medium) that interviews you, then writes and reviews the spec (at most two rounds, optionally a different reviewer model each). The coordinator relays its questions, your answers and its result word for word, and gets your approval. |
 | 1 | `review` | Fresh-context spec review, or plan review in plan mode (round 1 also checks each task's tier is right sized). Blockers and suggestions; never edits. |
-| 2 | `plan` | Writes a thin plan (task index and spec coverage), the tasks file (repo, tier, gate, needs per task) and one stand-alone brief per task that carries the detail. Lints the tasks file with `tasks.py lint`, has a fresh reviewer check the plan (round 1 also checks the tier of each task is right sized) and sets `status: approved` only on your explicit yes. Dispatches one Sonnet medium planner agent in its own Herdr tab, which reads the code read-only (and, when gates need a build, records a test baseline built outside the repo), writes the files and starts the reviewer; the coordinator relays the result and gets your approval. Dispatches no task. |
+| 2 | `plan` | Writes a thin plan (task index and spec coverage), the tasks file (repo, tier, gate, needs per task) and one stand-alone brief per task that carries the detail. Lints the tasks file with `tasks.py lint --plan`, has a fresh reviewer check the plan when `review_required` is `true` (skipping the cold reviewer on simple 1–2 task single-repo `D<=1, R<=1` lint-clean plans) and sets `status: approved` only on your explicit yes. Dispatches one planner agent in its own Herdr tab, which reads the code read-only (and, when gates need a build, records a test baseline built outside the repo), writes the files and starts the reviewer when needed; the coordinator relays the result and gets your approval. Dispatches no task. |
 | 3 | `run` | The coordinator. Runs each task as an ephemeral sub-agent of itself (recorded as the task's owner) and checks its gate. On a failed gate it resumes the same agent's session one effort level up (`claude --resume --effort`), then has a read-only triage agent classify the failure; only a `capability` failure moves up a tier (at most 3 worker attempts). Reads and writes the tasks file only through `skills/run/scripts/tasks.py`, and checks each repo is trusted by Claude Code before the first dispatch. |
 | 3 | `build` | What each worker follows: thin slices, tests first, handoff note. |
 | any | `idea-refine` | Refines a vague idea through divergent and convergent thinking. Copied from [Addy Osmani's agent-skills](https://github.com/addyosmani/agent-skills) (MIT; see `skills/idea-refine/LICENSE`). |
@@ -77,7 +77,7 @@ with a Haiku coordinator has not been tested yet.
 Tiers are `haiku`, `sonnet`, `opus`. Each tier's model is set in your local config (use the
 `config` skill), as are the planner's and the spec agent's models and efforts (`[planner] effort`, default `high`;
 `[planner] argv` runs the planner on another CLI, such as `agy`;
-`[spec] effort`, default `medium`), and the triage agent (`[triage] model`, default `sonnet`; `[triage] effort`, default `low`). Task effort is not in config: the `plan` skill sets
+`[spec] effort`, default `medium`), and the triage agent (`[triage] model`, default `haiku`; `[triage] effort`, default `medium`). Task effort is not in config: the `plan` skill sets
 an `effort` per task, and a task with none runs with no `--effort` flag. Planning favors low effort to save cost (see [skills/run/cost-guidance.md](skills/run/cost-guidance.md); its pricing
 is cached and must be re-verified). Gates are `cmd:<command>`, `pr` or `manual`. The `pr` gate's rule is not
 shipped: you write it in `~/.config/herdr-spec-kit/gates/pr.md`, which is your own definition of done
@@ -197,8 +197,7 @@ the `run` skill starts. Do not add `--disable-slash-commands`: probe V2 showed i
 
 The `run` skill passes one `--settings` JSON to every worker. It holds the status line and, when a task has an
 `advisor`, `advisorModel` (probe V4 showed this works on Claude Code 2.1.337; on a version where it does not, the run
-says advisors are unavailable). At a hand-over to the next task of a worker at the same effort, the coordinator sends
-`/clear` first, unless the next task has the `carry` flag; a next task at another effort gets a fresh worker. The kit
+says advisors are unavailable). At a hand-over to the next task of a worker group, warm context carries over by default while context usage stays under 55% (and under 65k tokens on Haiku), falling back to `/clear` (or a fresh worker on an effort change) above that or when the next task has the `clear` flag; `carry` forces carry-over regardless. When effort changes across tasks while carrying context, `hsk` ends the worker and resumes its session with `claude --resume <id> --effort <level>`. The kit
 never sends `/effort`: it saves the level as your default in `~/.claude/settings.json` (probe V1). The effort raise
 after a failed gate ends the worker and resumes its session with `--effort` (probe 8). Cost attribution follows the
 new transcript that `/clear` starts. Every agent the kit waits on or ends starts with `hc run --no-notify`, so its

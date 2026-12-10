@@ -121,7 +121,7 @@ class Run(unittest.TestCase):
                         "needs T1 · worker W1 · repo . · tier haiku · effort %s · gate cmd:true · status pending" % e2],
                        first={2: 1})
 
-    def test_handover_at_the_same_effort_clears_and_sends_next_task(self):
+    def test_handover_at_the_same_effort_keeps_context_and_sends_next_task(self):
         self.group("low", "low")
         # The Next task message starts a turn a moment later, and ends it later still (#12: the wait's
         # baseline is the turn read before the send, not a guess after it).
@@ -133,9 +133,10 @@ class Run(unittest.TestCase):
         self.assertIn("kept", self.hsk("settle", self.tasks, "T1"))
         out = self.hsk("dispatch", self.tasks, "T2")
         self.assertEqual((out["event"], out["handover"], out["attempt"]), ("started", True, "haiku:low"))
+        self.assertFalse(out["cleared"])
         sent = self.state()["sent"]
-        self.assertEqual([(x["text"][:6], x["raw"]) for x in sent], [("/clear", True), ("Follow", False)])
-        self.assertIn("Next task", sent[1]["text"])
+        self.assertEqual([(x["text"][:6], x["raw"]) for x in sent], [("Follow", False)])
+        self.assertIn("Next task", sent[0]["text"])
         with open(os.path.join(self.handoffs, ".T2.wait.json")) as f:
             self.assertEqual(json.load(f)["turn"], 1)
         self.assertEqual(self.task(2)["session"], self.task(1)["session"])
@@ -159,6 +160,98 @@ class Run(unittest.TestCase):
         self.assertEqual(argv[argv.index("--effort") + 1], "medium")
         self.assertEqual(self.state()["removed"], ["f1"])
         self.assertFalse([x for x in self.sent() if x.startswith("/effort")])
+
+    def hand_over(self, e1="low", e2="low", record=None, flag=None, transcript=False, extra=()):
+        """T1 done on a live agent, with T2's flag, T1's status-line record and transcript as given;
+        then dispatch T2. Returns (T1's session, T2's event)."""
+        self.group(e1, e2)
+        if flag:
+            with open(self.tasks) as f:
+                text = f.read()
+            write(self.tasks, text.replace("needs T1 · ", "needs T1 · %s · " % flag))
+        self.rules([{"on": "run", "name": "^t1-", "once": True, "write": self.report(1), "status": "done",
+                     "turn_add": 1},
+                    {"on": "send", "match": "Next task", "status": "working", "turn_add": 1}]
+                   + list(extra) + [{"on": "run", "name": "^t2-", "status": "working"}])
+        session = self.hsk("dispatch", self.tasks, "T1")["session"]
+        if transcript:
+            self.e.transcript(session, ['{"type": "user"}'])
+        if record:
+            write(os.path.join(self.e.state, "herdr-spec-kit", "sessions", session + ".json"), json.dumps(record))
+        self.hsk("wait", self.tasks, "T1")
+        self.hsk("settle", self.tasks, "T1")
+        return session, self.hsk("dispatch", self.tasks, "T2")
+
+    def raw_sends(self):
+        return [x["text"] for x in self.state().get("sent", []) if x["raw"]]
+
+    def test_handover_clears_above_the_context_threshold(self):
+        _, out = self.hand_over(record={"model": "Sonnet 5.5", "context_pct": 55, "context_tokens": 40000})
+        self.assertEqual((out["cleared"], out["clear_why"]), (True, "context 55% >= 55%"))
+        self.assertEqual(self.raw_sends(), ["/clear"])
+
+    def test_handover_clears_haiku_on_tokens(self):
+        _, out = self.hand_over(record={"model": "Haiku 5.5", "context_pct": 33, "context_tokens": 65000})
+        self.assertEqual((out["cleared"], out["clear_why"]), (True, "context 65k >= 65k"))
+        self.assertEqual(self.raw_sends(), ["/clear"])
+
+    def test_handover_below_the_threshold_keeps_context(self):
+        _, out = self.hand_over(record={"model": "Haiku 5.5", "context_pct": 54, "context_tokens": 64000})
+        self.assertFalse(out["cleared"])
+        self.assertEqual(self.raw_sends(), [])
+
+    def test_handover_clear_flag(self):
+        _, out = self.hand_over(flag="clear")
+        self.assertEqual((out["cleared"], out["clear_why"]), (True, "clear flag"))
+        self.assertEqual(self.raw_sends(), ["/clear"])
+
+    def test_handover_carry_flag_beats_the_threshold(self):
+        _, out = self.hand_over(flag="carry", record={"model": "Sonnet 5.5", "context_pct": 90})
+        self.assertFalse(out["cleared"])
+        self.assertEqual(self.raw_sends(), [])
+
+    def test_handover_at_another_effort_resumes_the_session(self):
+        session, out = self.hand_over(e2="medium", transcript=True)
+        self.assertEqual((out["event"], out["term"], out["attempt"]), ("started", "f2", "haiku:medium"))
+        self.assertEqual((out["handover"], out["cleared"], out["resumed"]), (True, False, session))
+        argv = self.state()["terminals"]["f2"]["argv"]
+        self.assertEqual(argv[argv.index("--resume") + 1], session)
+        self.assertEqual(argv[argv.index("--effort") + 1], "medium")
+        self.assertNotIn("--session-id", argv)
+        self.assertIn("Next task", argv[-1])
+        self.assertEqual(self.state()["removed"], ["f1"])
+        t = self.task(2)
+        self.assertEqual((t["status"], t["term"], t["session"]), ("running", "f2", session))
+
+    def test_handover_at_another_effort_with_clear_starts_fresh(self):
+        _, out = self.hand_over(e2="medium", transcript=True, flag="clear")
+        self.assertEqual((out["term"], "resumed" in out), ("f2", False))
+        self.assertNotIn("--resume", self.state()["terminals"]["f2"]["argv"])
+
+    def test_handover_resume_that_does_not_start_falls_back_to_a_fresh_agent(self):
+        _, out = self.hand_over(e2="medium", transcript=True,
+                                extra=[{"on": "run", "name": "^t2-", "match": "--resume"}])  # never starts
+        self.assertEqual((out["event"], out["term"], "resumed" in out), ("started", "f3", False))
+        self.assertNotIn("--resume", self.state()["terminals"]["f3"]["argv"])
+        self.assertEqual(self.state()["removed"], ["f1", "f2"])
+
+    def test_handover_resume_keeps_the_live_agents_escalated_tier(self):
+        self.group("low", "medium")
+        self.rules([{"on": "run", "name": "^t1-", "once": True, "write": self.report(1), "status": "done",
+                     "turn_add": 1},
+                    {"on": "run", "name": "^t2-", "status": "working"}])
+        session = self.hsk("dispatch", self.tasks, "T1")["session"]
+        self.e.transcript(session, ['{"type": "user"}'])
+        self.hsk("wait", self.tasks, "T1")
+        self.hsk("settle", self.tasks, "T1")
+        with open(self.tasks) as f:  # as if T1 had been escalated before it passed
+            text = f.read()
+        self.assertIn("attempts haiku:low", text)
+        write(self.tasks, text.replace("attempts haiku:low", "attempts haiku:low>sonnet:low"))
+        out = self.hsk("dispatch", self.tasks, "T2")
+        self.assertEqual((out["attempt"], out["resumed"]), ("sonnet:medium", session))
+        argv = self.state()["terminals"]["f2"]["argv"]
+        self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
 
     def test_handover_that_does_not_take_starts_fresh(self):
         self.group("low", "low")
@@ -227,6 +320,8 @@ class Run(unittest.TestCase):
         tri = self.runs("triage-t1")[0]
         self.assertIn("--no-notify", tri)
         self.assertIn("--disable-slash-commands", tri)
+        self.assertEqual(tri[tri.index("--model") + 1], "haiku")
+        self.assertEqual(tri[tri.index("--effort") + 1], "medium")
         self.assertFalse([x for x in self.sent() if x.startswith("/effort")])
         with open(os.path.join(self.e.state, "herdr-spec-kit", "ledger.jsonl")) as f:
             results = [json.loads(x)["result"] for x in f.read().splitlines()]
@@ -332,6 +427,32 @@ class Run(unittest.TestCase):
         self.assertIn("--resume", argv)
         self.assertIn("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1", argv)
         self.assertTrue(argv[argv.index("--tools") + 1].endswith(",REPL"))
+
+    def test_code_mode_follows_a_resumed_cleared_session(self):
+        # T2 resumes the transcript that followed a /clear; the ledger knows only the root's Code Mode.
+        self.code_mode()
+        self.tasksfile(["worker W1 · repo . · tier haiku · effort low · gate cmd:true · status pending",
+                        "needs T1 · worker W1 · repo . · tier haiku · effort medium · gate cmd:true · status pending",
+                        "needs T2 · worker W1 · repo . · tier haiku · effort medium · gate cmd:true · status pending"],
+                       first={2: 1, 3: 1})
+        self.rules([{"on": "run", "name": "^t1-", "once": True, "write": self.report(1), "status": "done",
+                     "turn_add": 1, "screen": self.ON},
+                    {"on": "run", "name": "^t2-", "write": self.report(2), "status": "done", "turn_add": 1,
+                     "screen": self.ON},
+                    {"on": "send", "match": "Next task", "status": "working", "turn_add": 1}])
+        session = self.hsk("dispatch", self.tasks, "T1")["session"]
+        child = "child-of-t1"
+        self.e.transcript(session, ['{"type": "user"}'])
+        self.e.transcript(child, [json.dumps({"type": "derived-from",
+                                              "sessions": [{"id": session, "via": "clear"}]})])
+        self.hsk("wait", self.tasks, "T1")
+        self.hsk("settle", self.tasks, "T1")
+        out = self.hsk("dispatch", self.tasks, "T2")
+        self.assertEqual((out["resumed"], out["code_mode"]), (child, "on"))
+        self.hsk("wait", self.tasks, "T2")
+        self.hsk("settle", self.tasks, "T2")
+        out = self.hsk("dispatch", self.tasks, "T3")
+        self.assertEqual((out["handover"], out["term"]), (True, "f2"))
 
     def test_code_mode_handover_only_to_a_matching_agent(self):
         self.code_mode()
@@ -738,6 +859,27 @@ class PhaseAgents(unittest.TestCase):
         self.assertEqual(os.listdir(self.drafts()), [])
         reg = self.e.registry("home")
         self.assertEqual([(r["role"], r.get("round")) for r in reg if not r.get("update")], [("spec-review", 1)])
+
+    def test_plan_review_round_is_skipped_for_a_simple_plan(self):
+        self.e.config("[layout]\nagent_tabs = false\n")
+        env = {"HSK_ROLE": "planner", "HSK_RUN": "p", "HSK_DRAFTS": self.drafts()}
+        Run.tasksfile(self, ["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        brief = os.path.join(self.plans, "p-briefs", "T1.md")
+        with open(brief) as f:
+            text = f.read()
+        write(brief, text.replace("haiku:low", "haiku:medium").replace("override: test\n", ""))
+        write(self.tasks, HEADER + "- [ ] [[p-briefs/T1]] · T1 · repo . · tier haiku · effort medium · "
+                                   "gate cmd:true · status pending\n")
+        plan = os.path.join(self.plans, "p-plan.md")
+        write(plan, "# plan\n## Coverage\n| Criterion | Task |\n|---|---|\n| a | T1 |\n")
+        out = self.hsk("review", "round", "1", "--target", "plan", plan, env=env)
+        self.assertEqual((out["event"], out["round"]), ("skipped", 1), out)
+        self.assertEqual(self.state().get("terminals"), {})
+        review = self.drafts("p-plan-review-1.md")
+        self.rules([{"on": "run", "name": "^review-1-p", "status": "done", "turn_add": 1,
+                     "write": Run.submitted(review, "Verdict: approve\n")}])
+        out = self.hsk("review", "round", "1", "--target", "plan", plan, "--force", env=env)
+        self.assertEqual(out["event"], "review")
 
     def test_review_round_marks_its_agent_busy(self):
         # #1: the spec agent ends its turn while the round runs; its terminal is busy until the end.
