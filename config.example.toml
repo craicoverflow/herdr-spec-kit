@@ -24,6 +24,13 @@ model = "opus"
 # Do not add --disable-slash-commands: it breaks /clear and /effort sent with `hc send`.
 [workers]
 extra_args = []
+# Claude Code's experimental Code Mode for workers: Claude writes JavaScript that makes several tool calls in
+# one step (docs/spike-code-mode.md). false: never. "task": only tasks whose line says `code on` (the planner
+# writes it on many-file tasks whose brief forbids shell edits, where the spike halved cost and time). true:
+# every worker, except tasks that say `code off`. It adds about 2.8k tokens to every request, so it costs
+# more on small tasks. Accept it once first: run `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude` and pick
+# "Yes, turn on Code Mode"; until then workers run without it and the run says so. Default when unset: false
+code_mode = false
 
 # Lean starts for every Claude agent the kit launches (spec, idea, planner, reviewers, triage,
 # workers). Probe 1 (docs/spike-results.md): about 10k fewer tokens on every request.

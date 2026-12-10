@@ -225,7 +225,15 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
   `advisor <model>` (a model alias such as `opus`; omit for none); `kind <name>` (a free label, optional);
   `gate cmd:<command>|pr|manual` (a command may not contain ` · `);
   `verify cmd:<command>` (optional, `cmd:` only, no ` · ` in the command); `carry` (optional flag, no value);
-  `status pending`.
+  `code on|off` (optional, Code Mode below); `status pending`.
+- **Code Mode.** Write `code on` on a task that changes many files (about 10 or more) in the same way, a
+  rename or a signature change across callers, say. Workers write files with their Write and Edit tools
+  (the build skill), and on such a change Claude Code's Code Mode halved cost and wall time in the spike
+  (`docs/spike-code-mode.md`). Write `code off`
+  on a task that must not run in it, such as one whose single command (a build or a test suite) runs
+  for more than about ten minutes. Leave it out otherwise: small tasks pay about 2.8k tokens per request
+  for nothing. The segment only takes effect when the person's `[workers] code_mode` is `"task"`
+  (`code on`) or `true` (`code off`).
 - **Verify.** Use `verify` for a check that only makes sense after the PR is merged. It is not a gate: it
   runs after the merge, and a failure blocks the task without undoing anything. The run waits on it
   before it reports the plan complete.
