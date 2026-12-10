@@ -197,8 +197,7 @@ the `run` skill starts. Do not add `--disable-slash-commands`: probe V2 showed i
 
 The `run` skill passes one `--settings` JSON to every worker. It holds the status line and, when a task has an
 `advisor`, `advisorModel` (probe V4 showed this works on Claude Code 2.1.337; on a version where it does not, the run
-says advisors are unavailable). At a hand-over to the next task of a worker at the same effort, the coordinator sends
-`/clear` first, unless the next task has the `carry` flag; a next task at another effort gets a fresh worker. The kit
+says advisors are unavailable). At a hand-over to the next task of a worker group, warm context carries over by default while context usage stays under 55% (and under 65k tokens on Haiku), falling back to `/clear` (or a fresh worker on an effort change) above that or when the next task has the `clear` flag; `carry` forces carry-over regardless. When effort changes across tasks while carrying context, `hsk` ends the worker and resumes its session with `claude --resume <id> --effort <level>`. The kit
 never sends `/effort`: it saves the level as your default in `~/.claude/settings.json` (probe V1). The effort raise
 after a failed gate ends the worker and resumes its session with `--effort` (probe 8). Cost attribution follows the
 new transcript that `/clear` starts. Every agent the kit waits on or ends starts with `hc run --no-notify`, so its

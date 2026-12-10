@@ -1152,6 +1152,9 @@ class Verify(unittest.TestCase):
     def test_lint_grammar(self):
         base = "repo . · tier haiku · gate pr · "
         self.assertEqual(self.lint(base + "verify cmd:true · carry · status pending")[0], 0)
+        self.assertEqual(self.lint(base + "clear · status pending")[0], 0)
+        for bad in ("clear yes", "carry · clear"):
+            self.assertEqual(self.lint(base + bad + " · status pending")[0], 2, bad)
         for bad in ("verify pr", "verify manual", "verify cmd:"):
             self.assertEqual(self.lint(base + bad + " · status pending")[0], 2, bad)
         code, out = self.lint(base + "verify cmd:a · b · status pending")

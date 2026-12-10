@@ -60,7 +60,7 @@ tasks in one repo unless there is a reason to split.
 - Only the last task may have a `pr` or `manual` gate. Give the others a `cmd` gate.
 - Each task after the first needs the one before it (`needs T<n-1>`).
 - Only the first task may need `@merged`. Others need only tasks in the group or before it.
-- The group runs on its highest tier (`lint` warns when tiers are mixed). Each task runs at its own effort (never via `/effort`, which overwrites the person's saved default: `hsk` starts a `--effort` process when effort changes). Still give each task its own tier and effort.
+- The group runs on its highest tier (`lint` warns when tiers are mixed). Context carries over across tasks in the group while context usage stays under 55% (and under 65k tokens on Haiku), falling back to `/clear` (or a fresh start) above that or when the next task has `clear`; `carry` forces carry-over even above the threshold. Each task runs at its own effort (never via `/effort`, which overwrites the person's saved default: `hsk` resumes the session with `claude --resume <id> --effort <level>` when carrying across an effort change, or starts a fresh `--effort` process when clearing). Still give each task its own tier and effort.
 - Start a new group, or leave tasks ungrouped, for a separate PR, another repo, or a group too
   large for one agent's context (more than about six S or M tasks). Say why in the plan.
 - The person may ungroup or regroup at approval.
@@ -224,7 +224,7 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
   `effort low|medium|high|xhigh|max` (every task);
   `advisor <model>` (a model alias such as `opus`; omit for none); `kind <name>` (a free label, optional);
   `gate cmd:<command>|pr|manual` (a command may not contain ` · `);
-  `verify cmd:<command>` (optional, `cmd:` only, no ` · ` in the command); `carry` (optional flag, no value);
+  `verify cmd:<command>` (optional, `cmd:` only, no ` · ` in the command); `carry` or `clear` (optional flags, no value: force context carry-over or a fresh context at a group hand-over);
   `code on|off` (optional, Code Mode below); `status pending`.
 - **Code Mode.** Write `code on` on a task that changes many files (about 10 or more) in the same way, a
   rename or a signature change across callers, say. Workers write files with their Write and Edit tools
