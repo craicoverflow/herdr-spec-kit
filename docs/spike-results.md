@@ -364,3 +364,113 @@ The child got the text, the screen showed it, and after `end` the terminal was g
 
 Not checked live: `herdr-app` (not installed here). `hcio.own_pane` assumes `herdr-app ls --json` lists panes
 with their `terminal` and `id`; that shape is a guess, marked `[verify]` in the code.
+
+## Autonomous-runs probes (2026-12)
+
+Date: 2026-12-10. gh 2.106.0, hc 0.1.18, on a fine-grained personal access token for `<user>` on `<host>`.
+Read-only `gh api graphql` queries only: no writes on any forge, no model spend. Org, repo, host, login names
+and commit hashes are scrubbed.
+
+Findings that affect the kit, before the per-probe results:
+
+- `isMergeQueueEnabled` is a `PullRequest` field, not a `Ref` field. The `Ref` type has `branchProtectionRule`
+  and `rules`; the `Repository` type has `mergeQueue(branch:)`. Read the queue flag from the task's PR, or
+  `Repository.mergeQueue(branch:)` (null when there is no queue).
+- A fine-grained token can be denied parts of a query. GraphQL then returns `FORBIDDEN` in `errors` and nulls the
+  field, or the whole `repository` when the denied field is a direct child. Query each optional field on its own,
+  so one denial does not hide the rest.
+- `gh event listen` takes a pull request URL only. It cannot wait on `main` commits.
+
+### P1: GitHub branch rules and merge queue
+
+```sh
+gh auth status
+gh api graphql -f query='{__type(name:"Ref"){fields{name}}}'          # also Repository, PullRequest
+gh api graphql -f query='query{repository(owner:"<org>",name:"<repo>"){
+  pullRequests(last:1){nodes{number isMergeQueueEnabled baseRefName}} }}'
+gh api graphql -f query='query{repository(owner:"<org>",name:"<repo>"){ mergeQueue(branch:"main"){id} }}'
+gh api graphql -f query='query{repository(owner:"<org>",name:"<repo>"){
+  ref(qualifiedName:"refs/heads/main"){branchProtectionRule{dismissesStaleReviews}} }}'
+gh api graphql -f query='query{repository(owner:"<org>",name:"<repo>"){
+  branchProtectionRules(first:5){nodes{dismissesStaleReviews}} }}'
+gh api graphql -f query='query{repository(owner:"<org>",name:"<repo>"){
+  ref(qualifiedName:"refs/heads/main"){rules(first:10){nodes{type}}} }}'
+```
+
+```text
+✓ Logged in to <host> account <user> (...)   Token: github_pat_****
+Ref fields: branchProtectionRule, rules (no isMergeQueueEnabled)
+PullRequest fields: isInMergeQueue, isMergeQueueEnabled, mergeQueue, mergeQueueEntry
+{"data":{"repository":{"pullRequests":{"nodes":[{"number":31,"isMergeQueueEnabled":false,"baseRefName":"main"}]}}}}
+{"data":{"repository":{"mergeQueue":null}}}
+{"data":{"repository":{"ref":{"branchProtectionRule":null}}}}
+{"data":{"repository":null},"errors":[{"type":"FORBIDDEN","path":["repository","branchProtectionRules"],
+  "message":"Resource not accessible by personal access token"}]}
+{"data":{"repository":{"ref":{"rules":{"nodes":[]}}}}}
+```
+
+`isMergeQueueEnabled` came back (on the PR). `dismissesStaleReviews` did not: `Repository.branchProtectionRules`
+was denied to this token, and `Ref.branchProtectionRule` was null because `main` has no classic rule here. The
+enqueue half: not run (needs a user-chosen merge-queue repo).
+
+Result: fail (`dismissesStaleReviews` unreadable on this login; enqueue not run).
+Fallback: `[approval] cleared_by_push` counts as `true` when unreadable, and `[merge] method = "queue"` in
+`pr.toml` declares a merge queue when `isMergeQueueEnabled` is unreadable.
+
+### P2: `main` commit rollup and `gh event listen`
+
+```sh
+gh api graphql -f query='query{repository(owner:"<org>",name:"<repo>"){ object(expression:"main"){
+  ... on Commit { history(first:10){ nodes{ abbreviatedOid statusCheckRollup{ state contexts(first:20){
+  totalCount nodes{ __typename ... on CheckRun{name conclusion} ... on StatusContext{context state} } } } } } } } }}'
+# then the same over the head 5 commits of the login's 30 most recently pushed repositories
+gh api graphql -f query='... statusCheckRollup{ contexts(first:5){ totalCount checkRunCount statusContextCount } } ...'
+gh event --help
+gh event listen --help
+```
+
+```text
+<sha> rollup: null            (5 of 10 commits on main had no rollup)
+<sha> rollup: FAILURE  contexts: [{"__typename":"CheckRun","name":"claude-review","conclusion":"FAILURE"}]
+across 30 repositories: CheckRun nodes only; no StatusContext node on any head commit
+one <repo>: contexts.nodes = [null] + FORBIDDEN "Resource not accessible by personal access token"
+  -> {"checkRunCount":1,"statusContextCount":0}: a CheckRun whose check suite this token cannot read
+gh event: "listen: Wait for events on a specific resource", "subscription: Manage event subscriptions (preview)"
+  "This is a preview, available on `<host>` to accounts enabled for event subscriptions."
+gh event listen: "--resource" takes a pull request URL; events: review.submitted, state.changed, head.changed,
+  merge_conflict, check_suite.status.changed. "--timeout" exits 8 when reached. Events can repeat.
+```
+
+`CheckRun` nodes came back. `StatusContext`: not run (no commit with both kinds found). `checkRunCount` and
+`statusContextCount` on the connection give the counts even when a node is denied. `gh event listen` exists here
+(preview); no listener was started.
+
+Result: not run (no commit with both kinds found).
+Fallback: GraphQL polling is authoritative; `gh event listen` is only an optional sleep-breaker behind
+`[run] use_gh_events = true`.
+
+### P3: non-Claude CLIs in `hc`
+
+```sh
+command -v agy
+command -v agent
+agy --help
+agy --version
+```
+
+```text
+~/.local/bin/agy
+(agent: nothing)
+agy 1.5.28
+  -i, --prompt-interactive   Run an initial prompt interactively and continue the session
+  -p, --print, --prompt      Run a single prompt non-interactively and print the response
+  --model, --effort (none|low|medium|high|xhigh|max), --mode (accept-edits, auto, plan),
+  --settings (JSON, inline or a file path, never saved), --disable-slash-commands (print mode only),
+  --dangerously-skip-permissions, -c/--continue, -r/--conversation/--resume <id>
+```
+
+`agy` has an interactive first-prompt flag (`-i "<prompt>"`), so `hc run ... -- agy -i "<first message>"` should
+start it with its brief. It was not started under `hc`: no model tokens spent.
+
+Result: pass for `agy` (help only, not run under `hc`); not run (`agent` not installed).
+Fallback: `hsk drive` in its own `hc run --bg --keep --outlive-parent` terminal works for every CLI.
