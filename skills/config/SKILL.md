@@ -18,7 +18,7 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `planner.model` | Model the `plan` skill starts its planner agent on (`--model`) | `sonnet` |
 | `planner.effort` | Effort the planner starts with (`--effort`; `[planner] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `high` |
 | `planner.argv` | Command that starts the planner on another agent CLI instead of claude. `{prompt}`, at most once, marks where the prompt goes (else it is last). `planner.model` is then not used; a `--model` from the `plan` skill replaces the one in it | unset (claude); for example `["agy","--model","gemini-4-carbon-high","--prompt-interactive","{prompt}"]` |
-| `triage.model` | Model the `run` skill starts its read-only triage agent on after a second gate failure (`--model`) | `sonnet` |
+| `triage.model` | Model the `run` skill starts its read-only triage agent on after a second gate failure (`--model`) | `haiku` |
 | `triage.effort` | Effort the triage agent starts with (`--effort`; `[triage] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `low` |
 | `spec.model` | Model the `spec` skill starts its spec agent on (`--model`); the agent interviews the person through the coordinator, then drafts | `opus` |
 | `spec.effort` | Effort the spec agent starts with (`--effort`; `[spec] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `medium` |
@@ -119,7 +119,7 @@ model = "sonnet"
 effort = "high"
 
 [triage]
-model = "sonnet"
+model = "haiku"
 effort = "low"
 
 [spec]

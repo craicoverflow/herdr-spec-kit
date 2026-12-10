@@ -101,9 +101,9 @@ effort = "high"
 # argv = ["agy", "--model", "gemini-4-carbon-high", "--prompt-interactive", "{prompt}"]
 
 # Model and effort for the triage agent that the run skill starts after a task's second gate failure
-# (a read-only agent that classifies the failure). Defaults when unset: model "sonnet", effort "low"
+# (a read-only agent that classifies the failure). Defaults when unset: model "haiku", effort "low"
 [triage]
-model = "sonnet"
+model = "haiku"
 effort = "low"
 
 # Model and effort for the idea-refine agent a Haiku coordinator starts (relay.md).

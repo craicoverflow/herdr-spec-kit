@@ -227,6 +227,8 @@ class Run(unittest.TestCase):
         tri = self.runs("triage-t1")[0]
         self.assertIn("--no-notify", tri)
         self.assertIn("--disable-slash-commands", tri)
+        self.assertEqual(tri[tri.index("--model") + 1], "haiku")
+        self.assertEqual(tri[tri.index("--effort") + 1], "low")
         self.assertFalse([x for x in self.sent() if x.startswith("/effort")])
         with open(os.path.join(self.e.state, "herdr-spec-kit", "ledger.jsonl")) as f:
             results = [json.loads(x)["result"] for x in f.read().splitlines()]
