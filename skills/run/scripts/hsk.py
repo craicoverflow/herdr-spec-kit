@@ -138,7 +138,7 @@ def base_argv(cfg, role, model=None, effort=None, round_=None):
 
 
 def make_argv(cfg, role, key, prompt, model=None, effort=None, round_=None, task=None, drafts=None,
-              settings=None, session=None, register=True, env_extra=None, resume=None):
+              settings=None, session=None, register=True, env_extra=None, resume=None, code_mode=False):
     """Build an agent's argv and register its session. Returns a dict with argv, session, program."""
     base, eff, label = base_argv(cfg, role, model, effort, round_)
     prog = adapters.program_of(base)
@@ -166,16 +166,16 @@ def make_argv(cfg, role, key, prompt, model=None, effort=None, round_=None, task
         argv, info = adapters.build(base, role, prompt, session=session, effort=eff, resume=resume,
                                     lean=cfg.lean(role) if ad["lean"] else None,
                                     env=kit_env(role, key, drafts, cfg, env_extra, prog), settings=settings,
-                                    extra_args=extra)
+                                    extra_args=extra, code_mode=code_mode)
     except adapters.AdapterError as e:
         raise kitconfig.ConfigError(str(e))
     model_used = info.get("model")
     if register and not resume:
         ledger.open_window(key)
         ledger.register(key, role, session, program=prog, model=model_used, effort=eff, task=task,
-                        round=round_, label=label)
+                        round=round_, label=label, code_mode=True if info.get("code_mode") else None)
     return {"argv": argv, "session": session, "program": prog, "model": model_used, "effort": eff,
-            "label": label or prog, "billed_by": info["billed_by"]}
+            "label": label or prog, "billed_by": info["billed_by"], "code_mode": bool(info.get("code_mode"))}
 
 
 def cmd_argv(a, cfg):
@@ -183,8 +183,10 @@ def cmd_argv(a, cfg):
     if not prompt:
         raise Fail("give --prompt or --prompt-file")
     settings = json.loads(a.settings) if a.settings else None
+    if a.code_mode and a.role != "worker":
+        raise Fail("--code-mode is for workers only")
     r = make_argv(cfg, a.role, a.run, prompt, model=a.model, effort=a.effort, round_=a.round, task=a.task,
-                  drafts=a.drafts, settings=settings, session=a.session)
+                  drafts=a.drafts, settings=settings, session=a.session, code_mode=a.code_mode)
     if a.print == "argv":
         print(json.dumps(r["argv"]))
     elif a.print == "sh":
@@ -423,16 +425,68 @@ def blocked(path, tid, why, kept=True, **extra):
     return ev
 
 
-def launch(path, tf, t, o, cfg, tier, effort, advisor, message, resume=None):
+CODE_MODE_SAY = ("Code Mode is set in the kit's config but not accepted in Claude Code yet, so workers run without "
+                 "it. To turn it on, run `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude` once, pick \"Yes, turn on "
+                 "Code Mode\" and exit.")
+
+
+def code_mode_for(cfg, o, model):
+    """(on, why) for a fresh worker of task o on `model`: [workers] code_mode and the task's `code`
+    segment decide whether it is wanted; it is then on only if the person has accepted Code Mode in
+    Claude Code (else its opt-in dialog would hold the worker, unseen by hc) and the model can run it.
+    why is None when Code Mode is not wanted, else a short reason when it is wanted but off."""
+    setting = cfg.code_mode()
+    task = o.get("code")
+    wanted = (setting is True and task != "off") or (setting == "task" and task == "on")
+    if not wanted:
+        return False, None
+    if not kitconfig.code_mode_accepted():
+        return False, "not accepted"
+    if not adapters.code_mode_model(model):
+        return False, "model %s cannot run Code Mode" % model
+    return True, None
+
+
+def session_code_mode(key, session):
+    """Whether a worker session runs Code Mode, from the ledger: its start, then any banner update.
+    None when the ledger does not know the session."""
+    found = None
+    for r in ledger.records(key):
+        if r.get("session") == session and "code_mode" in r:
+            found = r["code_mode"] is True
+        elif r.get("session") == session and not r.get("update") and found is None:
+            found = False
+    return found
+
+
+def check_code_mode(key, session, term):
+    """Read a Code Mode worker's start banner and record what it says. Returns "on", the banner line
+    when it started without Code Mode, or "unconfirmed" when no banner line was seen."""
+    b = hcio.code_mode_banner(term)
+    if b == "on":
+        return "on"
+    if b is None:
+        return "unconfirmed"
+    ledger.update(key, session, code_mode=False, code_mode_off=b[1])
+    return b[1]
+
+
+def launch(path, tf, t, o, cfg, tier, effort, advisor, message, resume=None, code_mode=None):
     """Start a worker (fresh, or resuming a session at a new effort). A fresh start that does not take
     is retried once, then blocks. Returns ("ok", term, session, start, res, info) or ("event", dict);
-    a resume that does not take returns ("no-start", res) for the caller to fall back."""
+    a resume that does not take returns ("no-start", res) for the caller to fall back.
+
+    code_mode None: decided by code_mode_for (a resume passes the resumed session's own). info then
+    carries "code_mode": on / the banner line it fell back with / unconfirmed, and "code_mode_why"."""
     key = run_key(tf)
     res = None
+    why = None
+    if code_mode is None:
+        code_mode, why = code_mode_for(cfg, o, cfg.tier_model(tier))
     for attempt in ((1,) if resume else (1, 2)):
         start, start_ts = stamp(), time.time()
         r = make_argv(cfg, "worker", key, message, model=cfg.tier_model(tier), effort=effort, task=t.id,
-                      settings=worker_settings(advisor), resume=resume)
+                      settings=worker_settings(advisor), resume=resume, code_mode=code_mode)
         s = hcio.start(r["argv"], "t%d-%s" % (t.n, t.id), o["repo_abs"] or tf.dir, mode="hc", notify=False,
                        keep=True, outlive=True)
         term = s["term"]
@@ -448,6 +502,11 @@ def launch(path, tf, t, o, cfg, tier, effort, advisor, message, resume=None):
             ev.update(restore(path, t.id))
             return ("event", ev)
         if res in ("started", "dialog"):
+            info = dict(info or {})
+            if code_mode and res == "started":
+                info["code_mode"] = check_code_mode(key, r["session"], term)
+            elif why:
+                info["code_mode"], info["code_mode_why"] = "off", why
             return ("ok", term, r["session"], start, start_ts, res, info)
         hcio.end(term)
         if resume:
@@ -459,6 +518,15 @@ def launch(path, tf, t, o, cfg, tier, effort, advisor, message, resume=None):
 
 def started_event(term, token, branch, session, res, info, event_="started", **extra):
     ev = dict({"event": event_, "term": term, "attempt": token, "branch": branch, "session": session}, **extra)
+    cm, why = (info or {}).get("code_mode"), (info or {}).get("code_mode_why")
+    if cm and cm not in ("on", "off", "unconfirmed"):
+        cm, why = "off", cm  # the banner line it started without Code Mode with
+    if cm:
+        ev["code_mode"] = cm
+        if why:
+            ev["code_mode_why"] = why
+        if why == "not accepted":
+            ev["say"] = CODE_MODE_SAY
     if res == "dialog":
         ev.update(event="dialog", kind=info.get("kind"), msg=info.get("msg"), screen=hcio.screen(term))
     return ev
@@ -493,12 +561,14 @@ def dispatch(path, tid, cfg, escalate=False, context=None):
     if not escalate and wt and hcio.alive(wt):
         prev = [x for x in tf.group(t) if x.n < t.n and x.get("term") == wt]
         last = tokens(prev[-1])[-1] if prev and tokens(prev[-1]) else ("", "", "")
-        if o["worker_owner"] == me and (effort or "") == (last[2] or ""):
+        live_cm = session_code_mode(run_key(tf), prev[-1].get("session")) if prev else None
+        same_cm = bool(live_cm) == code_mode_for(cfg, o, cfg.tier_model(last[0] or tier))[0]
+        if o["worker_owner"] == me and (effort or "") == (last[2] or "") and same_cm:
             ev = handover(path, tf, t, o, wt, effort, branch, prev[-1] if prev else None, last)
             if ev:
                 return ev
-        # Another coordinator's agent, a different effort (the context is cleared anyway), or a
-        # hand-over that did not take: end it and start fresh.
+        # Another coordinator's agent, a different effort or Code Mode choice (the context is cleared
+        # anyway), or a hand-over that did not take: end it and start fresh.
         hcio.end(wt)
     r = launch(path, tf, t, o, cfg, tier, effort, advisor, worker_message(tf, t, o, branch, context=context))
     if r[0] == "event":
@@ -663,7 +733,10 @@ def fail_task(path, tid, cfg, result, gate=None):
         latest = tasks.session_chain(session)[-1]
         hcio.end(o["term"])
         advisor = o.get("attempt_advisor") or o["advisor"]
-        r = launch(path, tf, t, o, cfg, tier, nxt, advisor, msg, resume=latest)
+        # The resume runs with the start's Code Mode choice: resumed without it, a Code Mode session moves
+        # to the ordinary tools for good (spike probe 6). Unknown to the ledger: decided afresh.
+        cm = session_code_mode(run_key(tf), session)
+        r = launch(path, tf, t, o, cfg, tier, nxt, advisor, msg, resume=latest, code_mode=cm)
         extra = {"resumed": latest}
         if r[0] == "no-start":
             # The resume did not take (say "no conversation found"): once, a fresh agent at the old
@@ -1398,6 +1471,8 @@ def parser():
     s.add_argument("--task")
     s.add_argument("--drafts", help="the drafts folder its hsk ask/done calls write to")
     s.add_argument("--settings", help="extra --settings JSON (merged into the one --settings)")
+    s.add_argument("--code-mode", action="store_true",
+                   help="a worker in Claude Code's Code Mode (REPL in --tools, the env variable, the full model ID)")
     s.add_argument("--session", help="use this session id instead of a new one")
     s.add_argument("--prompt")
     s.add_argument("--prompt-file")

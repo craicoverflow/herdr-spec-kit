@@ -279,6 +279,65 @@ class ToolsAndCache(unittest.TestCase):
         lean = [x for x in fresh if x.startswith("--") and x not in ("--session-id", "--effort")]
         self.assertEqual(lean, [x for x in resumed if x.startswith("--") and x not in ("--resume", "--effort")])
 
+    def test_code_mode_worker_flags(self):
+        a = self.argv("worker", "--code-mode")
+        self.assertEqual(self.tools(a), WRITE + ",REPL")
+        self.assertIn("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1", a)
+        self.assertEqual(a[a.index("--model") + 1], "claude-haiku-5-5")  # never the alias
+        self.assertTrue(a[a.index("--tools") + 2].startswith("--"))
+        self.assertEqual(a[-1], "p")
+        plain = self.argv("worker")
+        self.assertEqual(self.tools(plain), WRITE)
+        self.assertFalse([x for x in plain if "CODE_MODE" in x])
+        self.assertEqual(plain[plain.index("--model") + 1], "haiku")
+        a = self.argv("worker", "--code-mode", "--model", "claude-sonnet-5-5")
+        self.assertEqual(a[a.index("--model") + 1], "claude-sonnet-5-5")
+        self.assertIn("Code Mode runs on", self.argv("worker", "--code-mode", "--model", "gpt-x", code=2))
+        self.assertIn("workers only", self.argv("spec", "--code-mode", code=1))
+        # A custom tool list gets REPL; no list (every tool) needs nothing.
+        self.e.config('[lean.worker]\ntools = ["Bash", "Read"]\n')
+        self.assertEqual(self.tools(self.argv("worker", "--code-mode")), "Bash,Read,REPL")
+        self.e.config('[lean.worker]\ntools = false\n')
+        self.assertIsNone(self.tools(self.argv("worker", "--code-mode")))
+
+    def test_code_mode_resume_keeps_repl_and_env(self):
+        sys.path.insert(0, SCRIPTS)
+        import adapters
+        import kitconfig
+        cfg = kitconfig.Config({})
+        base = ["claude", "--model", "sonnet"]
+        fresh, info = adapters.build(base, "worker", "go", session="s1", lean=cfg.lean("worker"), code_mode=True)
+        resumed, _ = adapters.build(base, "worker", "on", resume="s1", effort="high", lean=cfg.lean("worker"),
+                                    code_mode=True)
+        self.assertTrue(info["code_mode"])
+        for a in (fresh, resumed):
+            self.assertIn("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1", a)
+            self.assertTrue(self.tools(a).endswith(",REPL"))
+            self.assertEqual(a[a.index("--model") + 1], "claude-sonnet-5-5")
+        # A --tools in a configured argv still wins, with REPL added.
+        a, _ = adapters.build(["claude", "--model=opus", "--tools", "Read"], "worker", "p", code_mode=True)
+        self.assertEqual(self.tools(a), "Read,REPL")
+        self.assertEqual(a[a.index("--model") + 1], "claude-opus-5-5")
+        with self.assertRaises(adapters.AdapterError):
+            adapters.build(["agent", "--model", "m"], "worker", "p", code_mode=True)
+
+    def test_code_mode_config_and_consent(self):
+        sys.path.insert(0, SCRIPTS)
+        import kitconfig
+        self.assertIs(kitconfig.Config({}).code_mode(), False)
+        for v in (True, False, "task"):
+            self.assertEqual(kitconfig.Config({"workers": {"code_mode": v}}).code_mode(), v)
+        for bad in ("yes", 1, "on"):
+            with self.assertRaises(kitconfig.ConfigError):
+                kitconfig.Config({"workers": {"code_mode": bad}}).code_mode()
+        d = self.e.claude
+        env = {"CLAUDE_CONFIG_DIR": d}
+        self.assertFalse(kitconfig.code_mode_accepted(env))
+        write(os.path.join(d, ".claude.json"), '{"codeModeCaveatsAcceptedV1": "yes"}')
+        self.assertFalse(kitconfig.code_mode_accepted(env))
+        write(os.path.join(d, ".claude.json"), '{"codeModeCaveatsAcceptedV1": true}')
+        self.assertTrue(kitconfig.code_mode_accepted(env))
+
     def coordinator(self, *extra, code=0):
         p = subprocess.run([sys.executable, HSK, "coordinator"] + list(extra), capture_output=True, text=True,
                            env=self.e.env)
@@ -396,6 +455,19 @@ class Cost(unittest.TestCase):
         code, txt, _ = self.e.hsk("cost", "a", "--text")
         self.assertIn("at API list price", txt)
         self.assertIn("+ code-review on agent (m-low), billed by Cursor", txt)
+
+    def test_code_mode_inner_calls_are_not_requests(self):
+        w = self.start("worker", model="haiku")
+        synthetic = json.loads(entry("s1", "2026-12-08T10:00:01Z", out=0, model="<synthetic>", read=0, w1=0))
+        no_rid = dict(synthetic)
+        del no_rid["requestId"]
+        synthetic["requestId"] = "x1"
+        self.e.transcript(w, [entry("s1", "2026-12-08T10:00:00Z", model="claude-haiku-5-5"), json.dumps(synthetic),
+                              json.dumps(no_rid), entry("s2", "2026-12-08T10:00:02Z", model="claude-haiku-5-5")])
+        code, out, err = self.e.hsk("cost", "a")
+        self.assertEqual(code, 0, err)
+        roles = {r["role"]: r for r in out["roles"]}
+        self.assertEqual(roles["worker"]["requests"], 2)
 
     def test_short_name_linked_to_prefix(self):
         s = self.start("spec", key="short")

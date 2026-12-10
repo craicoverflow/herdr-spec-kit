@@ -9,7 +9,8 @@ A task line may also carry `advisor <model>` and `kind <label>`. `lint` reads ea
 line against the card and the card against a fixed mapping; a missing card only warns.
 
 A task line may carry `verify cmd:<command>` (a check that runs after the PR is merged; `cmd:` only) and the
-valueless flag `carry`. Runner key `verified` (a time, `set ... verified=now`) records that the check passed;
+valueless flag `carry`, and `code on|off`: the task's Code Mode choice, which `[workers] code_mode` turns into
+a launch flag ("task": on only for `code on`; true: on unless `code off`; false: never). Runner key `verified` (a time, `set ... verified=now`) records that the check passed;
 `next` lists done tasks with `verify` and no `verified` in `verify_pending` and returns `wait` while any remain.
 
 `board` prints one text line per task, read-only: `T<n>  <status>  <tier:effort>  $<cost>  ctx <pct>%  <waiting on>`.
@@ -60,7 +61,7 @@ import time
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
-KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "carry")
+KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "carry", "code")
 RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "verified")
 TRIAGE_CLASSES = ("brief", "environment", "flaky", "capability")
 STATUSES = ("pending", "running", "waiting", "done", "accepted", "blocked")
@@ -320,6 +321,7 @@ class TasksFile:
             "verify": t.get("verify") or None,
             "verified": t.get("verified") or None,
             "carry": t.find("carry") is not None,
+            "code": t.get("code") or None,
             "elapsed_seconds": int((now_utc() - st).total_seconds()) if st else None,
             "spec": self.doc_path("specs", "-spec.md"),
             "plan": self.doc_path("plans", "-plan.md"),
@@ -710,6 +712,9 @@ def lint(tf, plan=False):
         carry_i = t.find("carry")
         if carry_i is not None and t.segments[carry_i] != "carry":
             err("carry is a flag with no value")
+        code = t.get("code")
+        if code is not None and code not in ("on", "off"):
+            err("bad code %r (on or off)" % code)
         if t.checked != (status in PASSED):
             err("box is %s but status is %s; tick the box if and only if status done or accepted"
                 % ("ticked" if t.checked else "unticked", status))
@@ -1519,6 +1524,9 @@ def find_transcript(session):
     return found[0] if found else None
 
 
+SYNTHETIC_MODEL = "<synthetic>"
+
+
 def read_file_requests(path, since, best):
     with open(path, encoding="utf-8", errors="replace") as f:
         for raw in f:
@@ -1532,6 +1540,10 @@ def read_file_requests(path, since, best):
             msg = e.get("message")
             usage = msg.get("usage") if isinstance(msg, dict) else None
             if not rid or not isinstance(usage, dict):
+                continue
+            if msg.get("model") == SYNTHETIC_MODEL:
+                # A tool call made from Code Mode's code: written as an assistant entry with zero usage,
+                # sometimes with a requestId of its own. Not a request.
                 continue
             ts = parse_iso(e.get("timestamp"))
             if since is not None and (ts is None or ts < since):

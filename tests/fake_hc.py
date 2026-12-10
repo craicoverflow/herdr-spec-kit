@@ -4,6 +4,7 @@
 Terminals: {address: {name, argv, cwd, parent, notify, state, status, kind, msg, turn}}.
 Rules: [{"on": "run"|"send", "name": regex, "match": regex on the sent text, "once": bool,
          "status": ..., "turn_add": n, "state": ..., "kind": ..., "msg": ..., "write": [[path, text]],
+         "screen": what `read` prints,
          "delay": seconds, "then": [rule effects...]}]
 A rule's effects apply at once; with "delay", they apply that many seconds later (checked on every
 call), and "then" lists further effects, each with its own delay from the one before.
@@ -46,7 +47,7 @@ def effect(s, t, e):
             body = json.dumps(dict(body, ts=time.time()))
         with open(path, "w") as f:
             f.write(body)
-    for k in ("status", "state", "kind", "msg"):
+    for k in ("status", "state", "kind", "msg", "screen"):
         if k in e:
             term[k] = e[k]
     term["turn"] += e.get("turn_add", 0)
@@ -190,7 +191,9 @@ def main():
         out = {"removed": t}
     elif cmd == "read":
         save(s)
-        print("screen of %s\nlast line" % rest[0])
+        t = find(s, rest[0])
+        screen = s["terminals"][t].get("screen") if t else None
+        print(screen or "screen of %s\nlast line" % rest[0])
         return 0
     save(s)
     if out:
