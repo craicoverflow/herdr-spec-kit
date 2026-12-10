@@ -118,7 +118,7 @@ class Argv(unittest.TestCase):
             _, r, err = self.e.hsk("argv", "--role", role, "--run", "x", "--prompt", "p")
             self.assertIn("--disable-slash-commands", r["argv"], role)
             if role == "triage":
-                self.assertEqual((r["model"], r["effort"]), ("haiku", "low"))
+                self.assertEqual((r["model"], r["effort"]), ("haiku", "medium"))
         _, r, err = self.e.hsk("argv", "--role", "worker", "--run", "x", "--model", "haiku", "--effort", "low",
                                "--prompt", "p", "--settings", '{"advisorModel":"opus"}')
         self.assertNotIn("--disable-slash-commands", r["argv"])
