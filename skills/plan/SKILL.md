@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Turns an approved spec into a thin plan, a tasks file and one stand-alone brief per task, each with a repo, a model tier and a gate, then has the plan reviewed. Use when specs/<name>-spec.md is approved and the work needs slicing. Dispatches one Sonnet medium planner agent in Herdr, which writes the plan and starts the reviewer; run does the building.
+description: Turns an approved spec into a thin plan, a tasks file and one stand-alone brief per task, each with a repo, a model tier and a gate, then has all but the simplest plans reviewed. Use when specs/<name>-spec.md is approved and the work needs slicing. Dispatches one Sonnet medium planner agent in Herdr, which writes the plan and starts the reviewer; run does the building.
 ---
 
 # plan
@@ -8,7 +8,8 @@ description: Turns an approved spec into a thin plan, a tasks file and one stand
 Reads one spec, slices the work vertically, and chooses a repo, a model tier and a gate for each
 task. It writes three things: a thin plan, the tasks file and a brief per task. The briefs carry
 the task detail; the plan only indexes it. A fresh reviewer then checks the plan and, on its first
-round only, whether each task's sizing card states the right facts. The person reviews the tier and
+round only, whether each task's sizing card states the right facts; a simple lint-clean plan (see
+`planner.md`) gets no review. The person reviews the tier and
 gate columns and approves, then runs `run`.
 
 ## Who does what

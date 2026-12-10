@@ -860,6 +860,27 @@ class PhaseAgents(unittest.TestCase):
         reg = self.e.registry("home")
         self.assertEqual([(r["role"], r.get("round")) for r in reg if not r.get("update")], [("spec-review", 1)])
 
+    def test_plan_review_round_is_skipped_for_a_simple_plan(self):
+        self.e.config("[layout]\nagent_tabs = false\n")
+        env = {"HSK_ROLE": "planner", "HSK_RUN": "p", "HSK_DRAFTS": self.drafts()}
+        Run.tasksfile(self, ["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        brief = os.path.join(self.plans, "p-briefs", "T1.md")
+        with open(brief) as f:
+            text = f.read()
+        write(brief, text.replace("haiku:low", "haiku:medium").replace("override: test\n", ""))
+        write(self.tasks, HEADER + "- [ ] [[p-briefs/T1]] · T1 · repo . · tier haiku · effort medium · "
+                                   "gate cmd:true · status pending\n")
+        plan = os.path.join(self.plans, "p-plan.md")
+        write(plan, "# plan\n## Coverage\n| Criterion | Task |\n|---|---|\n| a | T1 |\n")
+        out = self.hsk("review", "round", "1", "--target", "plan", plan, env=env)
+        self.assertEqual((out["event"], out["round"]), ("skipped", 1), out)
+        self.assertEqual(self.state().get("terminals"), {})
+        review = self.drafts("p-plan-review-1.md")
+        self.rules([{"on": "run", "name": "^review-1-p", "status": "done", "turn_add": 1,
+                     "write": Run.submitted(review, "Verdict: approve\n")}])
+        out = self.hsk("review", "round", "1", "--target", "plan", plan, "--force", env=env)
+        self.assertEqual(out["event"], "review")
+
     def test_review_round_marks_its_agent_busy(self):
         # #1: the spec agent ends its turn while the round runs; its terminal is busy until the end.
         self.e.config("[layout]\nagent_tabs = false\n")

@@ -1343,6 +1343,13 @@ def cmd_review_round(a, cfg):
     key, drafts = agent_drafts(a)
     target = os.path.abspath(a.path)
     n = 2 if a.check else a.round
+    if a.target == "plan" and n == 1 and not a.check and not getattr(a, "force", False) and target.endswith("-plan.md"):
+        tasks_file = os.path.join(os.path.dirname(target), os.path.basename(target)[:-len("-plan.md")] + "-tasks.md")
+        if os.path.isfile(tasks_file):
+            _, lint = call_tasks(tasks.lint, tasks.TasksFile(tasks_file), True)
+            if lint.get("review_required") is False:
+                out({"event": "skipped", "round": 1, "why": lint.get("review_reason")})
+                return 0
     review, triage_file, state = review_paths(drafts, key, a.target, n, a.check)
     os.makedirs(drafts, exist_ok=True)
     left = [p for p in os.listdir(drafts) if not p.startswith(".") and own_draft(p, key, reviews_only=True)]
@@ -1625,6 +1632,8 @@ def parser():
     s.add_argument("path")
     s.add_argument("--changed", help="round two: the headings changed since round one")
     s.add_argument("--check", metavar="HEADINGS", help="the targeted check of these sections only")
+    s.add_argument("--force", action="store_true",
+                   help="run plan round 1 even when lint says review_required is false")
     s.add_argument("--timeout", type=int, default=1200)
     s.add_argument("--drafts")
     s.set_defaults(fn=cmd_review_round)

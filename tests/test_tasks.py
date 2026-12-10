@@ -1388,6 +1388,48 @@ class Cost(unittest.TestCase):
         self.assertEqual(out["triage"], "flaky")
 
 
+class PlanReviewGate(unittest.TestCase):
+    CARD = "D%d S0 V0 R%d N0 C0 → haiku:medium · advisor none · budget $0.02\n"
+
+    def gate(self, n=1, d=0, r=0, gate="cmd:true", override=False, repos=(".",), effort="medium"):
+        body = "".join(line(i, "repo %s · tier haiku · effort %s · gate %s · status pending"
+                            % (repos[(i - 1) % len(repos)], effort, gate)) for i in range(1, n + 1))
+        fx = Fixture(self, body, status="draft", briefs=range(1, n + 1), prefix="p")
+        for i in range(1, n + 1):
+            text = GOOD_BRIEF.format(n=i) + "\n## Sizing\n\n" + self.CARD % (d, r)
+            fx.write_brief(i, text + ("override: because\n" if override else ""))
+        with open(os.path.join(fx.plans, "p-plan.md"), "w") as f:
+            f.write("# Plan\n\n## Coverage\n| Criterion | Task |\n|---|---|\n"
+                    + "".join("| c%d | T%d |\n" % (i, i) for i in range(1, n + 1)))
+        return run("lint", fx.path, "--plan")[1]
+
+    def test_simple_plan_needs_no_review(self):
+        out = self.gate(n=2)
+        self.assertEqual((out["errors"], out["warnings"], out["review_required"]), ([], [], False))
+
+    def test_review_is_required(self):
+        for kw, why in (({"n": 3}, "3 tasks"), ({"gate": "manual"}, "manual gate"),
+                        ({"override": True}, "override"), ({"effort": "low"}, "lint errors or warnings")):
+            out = self.gate(**kw)
+            self.assertTrue(out["review_required"], kw)
+            self.assertIn(why, out["review_reason"], kw)
+
+    def test_design_and_risk_limits(self):
+        sys.path.insert(0, os.path.dirname(SCRIPT))
+        import tasks
+        for factor in ("D", "R"):
+            fx = Fixture(self, line(1, "repo . · tier opus · effort medium · gate cmd:true · status pending"))
+            card = {"D": 0, "R": 0, "override": False}
+            tf = tasks.TasksFile(fx.path)
+            self.assertFalse(tasks.plan_review_gate(tf, {"T1": dict(card, **{factor: 1})}, [], [])[0])
+            self.assertEqual(tasks.plan_review_gate(tf, {"T1": dict(card, **{factor: 2})}, [], []),
+                             (True, "T1 has %s=2" % factor))
+
+    def test_plain_lint_says_nothing_about_review(self):
+        fx = Fixture(self, line(1, "repo . · tier haiku · effort medium · gate pr · status pending"))
+        self.assertNotIn("review_required", run("lint", fx.path)[1])
+
+
 class Sizing(unittest.TestCase):
     def check(self, factors, tier, effort, advisor="none", override=None, budget="$0.02",
               line_tier=None, line_effort=None, line_advisor=None, card=True):

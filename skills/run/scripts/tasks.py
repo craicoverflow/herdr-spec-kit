@@ -639,9 +639,37 @@ def lint_group_tiers(tf):
     return out
 
 
+def plan_review_gate(tf, cards, errors, warnings):
+    """(review_required, reason) for `--plan`: skip Round 1 plan-review on simple, lint-clean plans
+    (1-2 tasks, single repo, settled/partly-settled design D<=1, low/moderate risk R<=1, no sizing
+    override, no manual gate, and zero lint errors or warnings)."""
+    if errors or warnings:
+        return True, "lint errors or warnings"
+    tlist = tf.tasks()
+    if not tlist or len(tlist) > 2:
+        return True, "%d tasks" % len(tlist)
+    repos = {tf.repo_abs(t.get("repo")) for t in tlist if t.get("repo")}
+    if len(repos) != 1:
+        return True, "%d repos" % len(repos)
+    for t in tlist:
+        if t.get("gate") == "manual":
+            return True, "%s has manual gate" % t.id
+        card = cards.get(t.id)
+        if not isinstance(card, dict):
+            return True, "%s has no valid sizing card" % t.id
+        if card["D"] > 1:
+            return True, "%s has D=%d" % (t.id, card["D"])
+        if card["R"] > 1:
+            return True, "%s has R=%d" % (t.id, card["R"])
+        if card["override"]:
+            return True, "%s has sizing override" % t.id
+    return False, "skipped: <=2 tasks, 1 repo, D<=1, R<=1, no override or manual gate, lint clean"
+
+
 def lint(tf, plan=False):
     errors = list(tf.errors)
     warnings = []
+    cards = {}
     if plan:
         e, w = lint_plan(tf)
         errors.extend("plan: " + x for x in e)
@@ -739,7 +767,9 @@ def lint(tf, plan=False):
                 for word in ("-spec.md", "-plan.md"):
                     if word in text:
                         err("brief names a %s file; briefs must stand alone" % word)
-                lint_sizing(t, read_card(text), errors, warnings)
+                card = read_card(text)
+                cards[t.id] = card
+                lint_sizing(t, card, errors, warnings)
 
     errors.extend(lint_groups(tf))
     warnings.extend(lint_group_tiers(tf))
@@ -771,7 +801,12 @@ def lint(tf, plan=False):
         if t.id not in state:
             visit(t.id, [t.id])
 
-    emit({"ok": not errors, "errors": errors, "warnings": warnings})
+    res = {"ok": not errors, "errors": errors, "warnings": warnings}
+    if plan:
+        req, why = plan_review_gate(tf, cards, errors, warnings)
+        res["review_required"] = req
+        res["review_reason"] = why
+    emit(res)
     return 2 if errors else 0
 
 

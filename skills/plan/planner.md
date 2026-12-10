@@ -75,13 +75,18 @@ is only `HSK_END` in the text.
    single slice proves, add a last verification task whose gate is the spec's full test and build
    commands.
 8. **Lint.** Run `tasks.py lint plans/<prefix>-tasks.md --plan` and fix every error; read each
-   warning. Then check each `cmd:` gate against what step 1 found: every flag, path and test name in
-   it exists or is a file the task creates, and the gate would fail if the task were not done.
-9. **Review the plan**, at most two rounds per revision. **Round two runs only if round one had
+   warning. Note `"review_required"` and `"review_reason"` in its JSON output. Then check each `cmd:`
+   gate against what step 1 found: every flag, path and test name in it exists or is a file the task
+   creates, and the gate would fail if the task were not done.
+9. **Review the plan**, when `tasks.py lint ... --plan` printed `"review_required": true` (or when
+   the person explicitly asked for a review, passing `--force`). When `"review_required"` is `false`,
+   skip this step: start no reviewer and report `review: skipped (<review_reason>)` in step 10.
+   Otherwise run at most two rounds per revision. **Round two runs only if round one had
    blockers or failed.** Each round: `hsk review round <n> --target plan plans/<prefix>-plan.md`, run
    with your Bash tool's background option; end your turn and it wakes you when the round ends (at
    most 20 minutes). It starts a fresh reviewer from `[review] argv` beside you, waits for its file,
-   closes it and prints the review `text` (`event: failed` and `why` if the round failed). Round 1
+   closes it and prints the review `text` (`event: failed` and `why` if the round failed; `event:
+   skipped` if round 1 is skipped without `--force`). Round 1
    includes the sizing check. Then write one line per finding to
    `plans/.drafts/<prefix>-plan-triage-<n>.md` (`B1 accept: <reason>`, `S2 reject: <reason>`), fix
    every accepted blocker, and run `hsk review finish <n> < <that file>` (`< /dev/null` after a
@@ -90,17 +95,18 @@ is only `HSK_END` in the text.
    changed, paste `tasks.py table` again. Blockers left after round two are open questions.
 10. **Hand in the result**, at most 20 lines: the plan, tasks and brief paths;
     the task count, the worker groups, and the tier and gate per task (one line each); the lint
-    result; the baseline result, or why there is none; the untrusted repos; the review rounds,
-    blockers fixed and left, and sizing suggestions; the open questions. Give it to `hsk done` in a
+    result; the baseline result, or why there is none; the untrusted repos; the review rounds (or why
+    review was skipped), blockers fixed and left, and sizing suggestions; the open questions. Give it to `hsk done` in a
     quoted heredoc (above); it writes `plans/.drafts/<prefix>-result.md`. If you could not write the
     plan, give why to `hsk done --blocked` the same way. End your turn.
-11. **On feedback** from the coordinator, revise the affected files, lint again, review again (two
+11. **On feedback** from the coordinator, revise the affected files, lint again (`--plan`), review
+    again when `"review_required"` is `true` (or with `--force` if the person asked for a review; two
     more rounds at most) and run `hsk done` again with the new result. If you must ask about the
     feedback, give the question to `hsk ask` in a quoted heredoc and end your turn. Never set `status: approved`: only the coordinator does that.
 
 Outside Herdr (no `$HSK`): skip `hsk`. Run the baseline in a clone outside the repo by hand, score the
 card from `reference.md` yourself, run the review in a fresh subagent following
-`../review/plan.md`, and stop after the result.
+`../review/plan.md` when `tasks.py lint ... --plan` prints `"review_required": true`, and stop after the result.
 
 ## No timers
 
