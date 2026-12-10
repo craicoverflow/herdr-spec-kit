@@ -113,6 +113,10 @@ def base_argv(cfg, role, model=None, effort=None, round_=None):
     """(argv before the kit's additions, effort to apply, label)."""
     if role in ("spec", "idea", "planner", "triage"):
         m, e = cfg.role_model(role)
+        argv = cfg.planner_argv() if role == "planner" else None
+        if argv:
+            # Another CLI: its argv names the model; a --model given here replaces that one.
+            return adapters.with_model(argv, model), effort or e, None
         return ["claude", "--model", model or m], effort or e, None
     if role == "worker":
         if not model:

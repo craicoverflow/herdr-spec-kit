@@ -93,6 +93,12 @@ agent_tabs = true
 [planner]
 model = "sonnet"
 effort = "high"
+# argv starts the planner on another agent CLI instead of claude. `model` is then not used; a --model
+# the plan skill passes replaces the one in argv. `effort` is applied only where the kit knows the
+# CLI's effort flag (claude); for agy, pick a model ID that carries it (gemini-4-carbon-high).
+# `{prompt}`, at most once, marks where the prompt goes; without it, the prompt is last. The CLI must
+# run `python3 "$HSK" ...` without stopping to ask, or the planner waits on a dialog for you.
+# argv = ["agy", "--model", "gemini-4-carbon-high", "--prompt-interactive", "{prompt}"]
 
 # Model and effort for the triage agent that the run skill starts after a task's second gate failure
 # (a read-only agent that classifies the failure). Defaults when unset: model "sonnet", effort "low"

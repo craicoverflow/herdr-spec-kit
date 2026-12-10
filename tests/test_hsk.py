@@ -162,6 +162,46 @@ class Argv(unittest.TestCase):
         reg = self.e.registry("x")
         self.assertEqual((reg[-1]["program"], reg[-1]["round"], reg[-1]["label"]), ("agy", 2, "neon"))
 
+    PLANNER_AGY = '[planner]\nargv = ["agy", "--model", "gemini-4-carbon-high", "--prompt-interactive", "{prompt}"]\n'
+
+    def test_planner_argv_runs_another_cli(self):
+        self.e.config(self.PLANNER_AGY)
+        _, r, err = self.e.hsk("argv", "--role", "planner", "--run", "x", "--prompt", "go")
+        a = r["argv"]
+        prog = a.index("agy")
+        self.assertEqual(a[prog:], ["agy", "--model", "gemini-4-carbon-high", "--prompt-interactive", "go"])
+        # None of the Claude-only additions: no lean flags, no effort flag, no cache lifetime.
+        self.assertNotIn("--tools", a)
+        self.assertNotIn("--effort", a)
+        self.assertFalse([x for x in a if x.startswith("CLAUDE_CODE_PROMPT_CACHE_TTL")])
+        self.assertIn("HSK_ROLE=planner", a)
+        self.assertEqual((r["program"], r["model"]), ("agy", "gemini-4-carbon-high"))
+        reg = self.e.registry("x")
+        self.assertEqual((reg[-1]["role"], reg[-1]["program"]), ("planner", "agy"))
+
+    def test_planner_argv_model_given_replaces_its_model(self):
+        self.e.config(self.PLANNER_AGY)
+        _, r, _ = self.e.hsk("argv", "--role", "planner", "--run", "x", "--model", "gemini-4-neon-high",
+                             "--prompt", "go")
+        a = r["argv"]
+        self.assertEqual(a.count("--model"), 1)
+        self.assertEqual(a[a.index("--model") + 1], "gemini-4-neon-high")
+        self.assertEqual(a[-2:], ["--prompt-interactive", "go"])
+
+    def test_planner_argv_only_for_the_planner(self):
+        self.e.config(self.PLANNER_AGY)
+        for role in ("spec", "triage"):
+            _, r, _ = self.e.hsk("argv", "--role", role, "--run", "x", "--prompt", "p")
+            self.assertEqual(r["program"], "claude", role)
+
+    def test_planner_argv_must_be_a_list_of_strings(self):
+        for bad in ('argv = []', 'argv = "agy"', 'argv = ["agy", 3]', 'argv = ["agy", ""]',
+                    'argv = ["agy", "{prompt}", "{prompt}"]'):
+            self.e.config('[planner]\n%s\n' % bad)
+            code, _, err = self.e.hsk("argv", "--role", "planner", "--run", "x", "--prompt", "p")
+            self.assertEqual(code, 2, bad)
+            self.assertIn("[planner] argv", err)
+
     def test_an_agent_opens_no_coordinator_window(self):
         env = {"HSK_ROLE": "spec", "HSK_COORDINATOR_SESSION": COORD, "CLAUDE_CODE_SESSION_ID": "agent-own"}
         self.e.hsk("argv", "--role", "spec-review", "--run", "x", "--round", "1", "--prompt", "p", env=env)

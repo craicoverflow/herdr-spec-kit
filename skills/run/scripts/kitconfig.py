@@ -200,6 +200,17 @@ class Config:
             raise ConfigError("[%s] effort must be one of %s" % (table, ", ".join(EFFORTS)))
         return self.get(table, "model"), effort
 
+    def planner_argv(self):
+        """[planner] argv: the command that starts the planner on another agent CLI, or None (claude)."""
+        argv = self.get("planner", "argv")
+        if argv is None:
+            return None
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
+            raise ConfigError("[planner] argv must be a non-empty list of strings")
+        if sum(a.count("{prompt}") for a in argv) > 1:
+            raise ConfigError("[planner] argv may hold {prompt} at most once")
+        return list(argv)
+
     def tier_model(self, tier):
         return self.get("tiers", tier, "model") or tier
 
