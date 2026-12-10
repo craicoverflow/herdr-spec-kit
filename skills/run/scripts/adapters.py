@@ -119,6 +119,16 @@ def without(argv, name):
     return out
 
 
+def with_model(argv, model):
+    """argv with `--model <model>` in place of the model it names, right after the program. No model:
+    argv unchanged."""
+    if not model:
+        return list(argv)
+    out = without(argv, "--model")
+    p = program_index(out) + 1
+    return out[:p] + ["--model", model] + out[p:]
+
+
 def apply_effort(argv, effort):
     """argv with the effort applied the program's way. No effort: argv unchanged."""
     if not effort:

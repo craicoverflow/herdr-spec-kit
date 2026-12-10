@@ -76,6 +76,7 @@ with a Haiku coordinator has not been tested yet.
 
 Tiers are `haiku`, `sonnet`, `opus`. Each tier's model is set in your local config (use the
 `config` skill), as are the planner's and the spec agent's models and efforts (`[planner] effort`, default `high`;
+`[planner] argv` runs the planner on another CLI, such as `agy`;
 `[spec] effort`, default `medium`), and the triage agent (`[triage] model`, default `sonnet`; `[triage] effort`, default `low`). Task effort is not in config: the `plan` skill sets
 an `effort` per task, and a task with none runs with no `--effort` flag. Planning favors low effort to save cost (see [skills/run/cost-guidance.md](skills/run/cost-guidance.md); its pricing
 is cached and must be re-verified). Gates are `cmd:<command>`, `pr` or `manual`. The `pr` gate's rule is not

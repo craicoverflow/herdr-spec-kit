@@ -68,8 +68,10 @@ plans/<prefix>-handoffs/          (created by tasks.py when a task starts, fille
    path, the prefix, and the repos the spec touches (absolute paths, from the spec). Nothing else.
 4. **Start the planner:** `hsk agent start --role planner --run <prefix> --brief <absolute brief path>`.
    Add `--model` or `--effort` only when the person named one; otherwise `[planner]` in the config
-   decides. Then start `hsk agent wait <dispatch>` with your Bash tool's background option and end
-   your turn. It wakes you once, with one `event`:
+   decides. A model on another CLI (a Gemini model through `agy`, say) needs `[planner] argv` for
+   that CLI: if it is not set, offer to set it with `config` first. Then start
+   `hsk agent wait <dispatch>` with your Bash tool's background option and end your turn. It wakes
+   you once, with one `event`:
    - `done`: go to step 6.
    - `ask` or `blocked`: show `text` unedited, and send the person's reply (step 5).
    - `dialog`: show `msg` and the last lines of `screen`. Never answer it. `exited`, `silent` or
