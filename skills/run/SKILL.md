@@ -58,7 +58,7 @@ per event. Never add `sleep`, a loop or a second wait.
 
 | From | `event` | Do |
 |---|---|---|
-| dispatch | `started` | start `hsk wait` |
+| dispatch | `started` | if it has a `say` line, tell the person once per run. Start `hsk wait` |
 | dispatch | `trust` | tell the person its `say` line. Stop. |
 | any | `dialog` | see Dialogs |
 | wait | `done` | `hsk settle <file> T<n>` |

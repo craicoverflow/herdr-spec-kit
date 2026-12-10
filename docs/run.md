@@ -40,6 +40,30 @@ The spec agent, the idea agent and the planner hand questions and results to `hs
 Bash call with a quoted heredoc (`<<'HSK_END'`); `hsk` writes the drafts file itself. That is one model turn
 less than writing the file first.
 
+## Code Mode for workers
+
+`[workers] code_mode` (default `false`) starts workers in Claude Code's experimental Code Mode, where Claude
+writes JavaScript (the `REPL` tool) that makes several tool calls in one step. `"task"` turns it on for tasks
+whose line says `code on`; `true` for every worker except tasks that say `code off`. The spike
+([spike-code-mode.md](spike-code-mode.md)) found it halves cost and wall time on many-file changes that must
+go through the Write and Edit tools, and costs more elsewhere (about 2.8k tokens more per request).
+
+A Code Mode worker gets `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`, `REPL` added to its `--tools` list (Code Mode
+does not start without it) and the full model ID (`claude-haiku-5-5`, not `haiku`: an alias can pick an older
+model on some providers, which cannot run Code Mode). Before each such start, `hsk` checks that you have
+accepted Code Mode once in Claude Code (`codeModeCaveatsAcceptedV1` in `~/.claude.json`, read only). Without
+it, the worker would wait on Code Mode's opt-in dialog, which `hc` reports as idle, not blocked; so the worker
+starts without Code Mode and the `started` event carries a `say` line telling you how to accept it. After a
+start, `hsk` reads the banner (`Code Mode (experimental) is on` or `isn't available: <reason>`) and records the
+result in the ledger and the event (`code_mode`: `on`, `off` with `code_mode_why`, or `unconfirmed`).
+
+A resume (the effort raise after a failed gate) uses the Code Mode choice its session started with, whatever
+the config says now: Claude Code moves a Code Mode session resumed without it to the ordinary tools for good.
+A hand-over goes only to a live agent with the same choice; otherwise the next task gets a fresh agent. Tool
+calls made from inside code are written to the transcript as `<synthetic>` entries; cost counts skip them.
+Code run under `--tools` cannot move to the background, so each piece of code stops after ten minutes; the
+build skill tells workers to run long commands as a direct Bash call.
+
 ## Workers and groups
 
 Tasks with the same `worker` run on one agent, in order, on one branch with one PR. A task without

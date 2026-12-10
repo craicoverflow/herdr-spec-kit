@@ -1156,6 +1156,10 @@ class Verify(unittest.TestCase):
             self.assertEqual(self.lint(base + bad + " · status pending")[0], 2, bad)
         code, out = self.lint(base + "verify cmd:a · b · status pending")
         self.assertEqual(code, 2)
+        for ok in ("code on", "code off"):
+            self.assertEqual(self.lint(base + ok + " · status pending")[0], 0, ok)
+        for bad in ("code", "code yes", "code true"):
+            self.assertEqual(self.lint(base + bad + " · status pending")[0], 2, bad)
 
     def test_verify_pass_fail_and_missing(self):
         fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · verify cmd:echo hi · status done", checked=True)

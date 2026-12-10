@@ -254,6 +254,116 @@ class Run(unittest.TestCase):
         self.assertNotEqual(t["session"], session)
         self.assertEqual(self.state()["removed"], ["f1", "f2"])
 
+    def code_mode(self, setting="true", accepted=True):
+        self.e.config("[workers]\ncode_mode = %s\n" % setting)
+        if accepted:
+            write(os.path.join(self.e.claude, ".claude.json"), '{"codeModeCaveatsAcceptedV1": true}')
+
+    ON = "\u26a0 Code Mode (experimental) is on \u00b7 this session can be resumed only with Code Mode on\n"
+    OFF = ("\u26a0 Code Mode (experimental) isn't available: this launch's tool options leave it out. Starting "
+           "with the ordinary tools.\n")
+
+    def test_code_mode_worker(self):
+        self.code_mode()
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "working", "screen": self.ON}])
+        out = self.hsk("dispatch", self.tasks, "T1")
+        self.assertEqual((out["event"], out["code_mode"]), ("started", "on"))
+        self.assertNotIn("say", out)
+        argv = self.state()["terminals"]["f1"]["argv"]
+        self.assertIn("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1", argv)
+        self.assertTrue(argv[argv.index("--tools") + 1].endswith(",REPL"))
+        self.assertEqual(argv[argv.index("--model") + 1], "claude-haiku-5-5")
+        reg = [r for r in self.e.registry("p") if r.get("role") == "worker"]
+        self.assertIs(reg[0]["code_mode"], True)
+
+    def test_code_mode_not_accepted_runs_without_it_and_says_so(self):
+        self.code_mode(accepted=False)
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "working"}])
+        out = self.hsk("dispatch", self.tasks, "T1")
+        self.assertEqual((out["event"], out["code_mode"], out["code_mode_why"]), ("started", "off", "not accepted"))
+        self.assertIn("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude", out["say"])
+        argv = self.state()["terminals"]["f1"]["argv"]
+        self.assertFalse([x for x in argv if "CODE_MODE" in x])
+        self.assertNotIn("REPL", argv[argv.index("--tools") + 1])
+
+    def test_code_mode_banner_fallback_is_recorded(self):
+        self.code_mode()
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "working", "screen": self.OFF}])
+        out = self.hsk("dispatch", self.tasks, "T1")
+        self.assertEqual(out["code_mode"], "off")
+        self.assertIn("isn't available", out["code_mode_why"])
+        upd = [r for r in self.e.registry("p") if r.get("update") and "code_mode" in r]
+        self.assertEqual([r["code_mode"] for r in upd], [False])
+
+    def test_code_mode_per_task(self):
+        self.code_mode("\"task\"")
+        self.tasksfile(["repo . · tier sonnet · effort low · gate cmd:true · code on · status pending",
+                        "repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "working", "screen": self.ON},
+                    {"on": "run", "name": "^t2-", "status": "working"}])
+        self.assertEqual(self.hsk("dispatch", self.tasks, "T1")["code_mode"], "on")
+        a1 = self.state()["terminals"]["f1"]["argv"]
+        self.assertEqual(a1[a1.index("--model") + 1], "claude-sonnet-5-5")
+        out = self.hsk("dispatch", self.tasks, "T2")
+        self.assertNotIn("code_mode", out)
+        self.assertFalse([x for x in self.state()["terminals"]["f2"]["argv"] if "CODE_MODE" in x])
+        # true: every worker, except a task that says `code off`.
+        self.code_mode("true")
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · code off · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "working"}])
+        self.assertNotIn("code_mode", self.hsk("dispatch", self.tasks, "T1"))
+
+    def test_code_mode_resume_follows_the_session_not_the_config(self):
+        self.code_mode()
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:false · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "once": True, "write": self.report(1), "status": "done",
+                     "turn_add": 1, "screen": self.ON},
+                    {"on": "run", "name": "^t1-", "status": "working", "screen": self.ON}])
+        session = self.hsk("dispatch", self.tasks, "T1")["session"]
+        self.e.transcript(session, ['{"type": "user"}'])
+        self.hsk("wait", self.tasks, "T1")
+        self.e.config("[workers]\ncode_mode = false\n")  # changed mid-run: the resume must not drop Code Mode
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual((out["event"], out["resumed"], out["code_mode"]), ("retry", session, "on"))
+        argv = self.state()["terminals"]["f2"]["argv"]
+        self.assertIn("--resume", argv)
+        self.assertIn("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1", argv)
+        self.assertTrue(argv[argv.index("--tools") + 1].endswith(",REPL"))
+
+    def test_code_mode_handover_only_to_a_matching_agent(self):
+        self.code_mode()
+        self.tasksfile(["worker W1 · repo . · tier haiku · effort low · gate cmd:true · status pending",
+                        "needs T1 · worker W1 · repo . · tier haiku · effort low · gate cmd:true · code off · "
+                        "status pending"], first={2: 1})
+        self.rules([{"on": "run", "name": "^t1-", "once": True, "write": self.report(1), "status": "done",
+                     "turn_add": 1, "screen": self.ON},
+                    {"on": "send", "match": "Next task", "status": "working", "turn_add": 1},
+                    {"on": "run", "name": "^t2-", "status": "working"}])
+        self.hsk("dispatch", self.tasks, "T1")
+        self.hsk("wait", self.tasks, "T1")
+        self.hsk("settle", self.tasks, "T1")
+        out = self.hsk("dispatch", self.tasks, "T2")
+        self.assertEqual((out["event"], out["term"]), ("started", "f2"))
+        self.assertNotIn("handover", out)
+        self.assertEqual(self.sent(), [])  # no /clear, no Next task: a fresh agent without Code Mode
+        self.assertEqual(self.state()["removed"], ["f1"])
+        self.assertFalse([x for x in self.state()["terminals"]["f2"]["argv"] if "CODE_MODE" in x])
+
+    def test_code_mode_handover_to_a_code_mode_agent(self):
+        self.code_mode()
+        self.group("low", "low")
+        self.rules([{"on": "run", "name": "^t1-", "write": self.report(1), "status": "done", "turn_add": 1,
+                     "screen": self.ON},
+                    {"on": "send", "match": "Next task", "status": "working", "turn_add": 1}])
+        self.hsk("dispatch", self.tasks, "T1")
+        self.hsk("wait", self.tasks, "T1")
+        self.hsk("settle", self.tasks, "T1")
+        out = self.hsk("dispatch", self.tasks, "T2")
+        self.assertEqual((out["event"], out["term"], out["handover"]), ("started", "f1", True))
+
     def test_workers_start_without_exit_notes(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
         self.rules([{"on": "run", "name": "^t1-", "status": "working"}])

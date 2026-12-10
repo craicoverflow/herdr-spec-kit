@@ -55,6 +55,10 @@ your handoff. Work from the brief alone.
   watchers you started before you report, or name them in the handoff.
 - **Write files with the Write tool.** Write the handoff and any other file with your Write tool,
   never with a shell redirect or `cat`: `cat` may be an alias (for `bat`) that writes an empty file.
+  In Code Mode (a `REPL` tool), calling the write and edit functions from your code counts.
+- **Code Mode: long commands outside code.** If you have a `REPL` tool, run a build, a test suite or any
+  command that may take more than a few minutes as a direct Bash call, not from inside your code: code
+  is stopped after ten minutes. Batch the many small reads and edits in code.
 
 ## 1. Read before you write
 

@@ -47,6 +47,25 @@ ROLE_TOOLS = {
 }
 
 
+# Code Mode (experimental, docs/spike-code-mode.md): Claude writes JavaScript (the REPL tool) that makes
+# several tool calls in one step. Workers only, opt-in. It starts only with REPL in --tools (probe 2) and
+# only on these models; the kit passes the full ID, since an alias can pick an older model on some providers.
+CODE_MODE_ENV = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
+CODE_MODE_TOOL = "REPL"
+CODE_MODE_MODELS = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5",
+                    "fable": "claude-fable-5-2"}
+
+
+def code_mode_model(model):
+    """The full model ID Code Mode runs on for `model` (an alias or a full ID), or None if it cannot."""
+    if not model:
+        return None
+    m = model.strip().lower()
+    if m in CODE_MODE_MODELS:
+        return CODE_MODE_MODELS[m]
+    return m if m in CODE_MODE_MODELS.values() else None
+
+
 class AdapterError(Exception):
     pass
 
@@ -123,18 +142,22 @@ def claude_path():
     return shutil.which("claude") or "claude"
 
 
-def role_tools(role, lean):
+def role_tools(role, lean, code_mode=False):
     """The --tools list for a role, or None for no flag. lean["tools"]: True is the role's default
-    list (none for a role without one), False is no flag, a list replaces the default."""
+    list (none for a role without one), False is no flag, a list replaces the default. Code Mode adds
+    REPL to a list (no flag means every tool, REPL included)."""
     t = lean.get("tools", True)
     if t is True:
         t = ROLE_TOOLS.get(role)
     if not t:
         return None
+    t = list(t)
+    if code_mode and CODE_MODE_TOOL not in t:
+        t.append(CODE_MODE_TOOL)
     return ",".join(t)
 
 
-def lean_parts(role, lean):
+def lean_parts(role, lean, code_mode=False):
     """(env, flags, settings) for a Claude agent's lean start.
 
     Connectors off (ENABLE_CLAUDEAI_MCP_SERVERS=false and disableClaudeAiConnectors) unless kept;
@@ -152,7 +175,7 @@ def lean_parts(role, lean):
         flags.append("--exclude-dynamic-system-prompt-sections")
     if role in NO_SLASH_ROLES:
         flags.append("--disable-slash-commands")
-    tools = role_tools(role, lean)
+    tools = role_tools(role, lean, code_mode)
     if tools:
         flags += ["--tools", tools]
     if lean["strict_mcp"]:
@@ -161,10 +184,14 @@ def lean_parts(role, lean):
 
 
 def build(base, role, prompt, *, session=None, effort=None, lean=None, env=(), settings=None,
-          extra_args=(), placeholder="{prompt}", resume=None):
+          extra_args=(), placeholder="{prompt}", resume=None, code_mode=False):
     """The full argv: `env` with the kit's variables, the program with its effort, session id, lean
     flags and one --settings JSON (Claude only), extra args, then the prompt (in place of
     `{prompt}` when the base has it, else last).
+
+    code_mode (Claude only): CODE_MODE_ENV=1 in the env, REPL in --tools and the full model ID. A
+    resume must pass the same code_mode as the start: a Code Mode session resumed without it moves to
+    the ordinary tools for good (probe 6).
 
     Returns (argv, info) where info says what was applied."""
     if not base or not isinstance(base, list):
@@ -173,14 +200,27 @@ def build(base, role, prompt, *, session=None, effort=None, lean=None, env=(), s
     ad = adapter(prog)
     argv = apply_effort(base, effort)
     envs = list(env)
-    applied = {"program": prog, "session_id": False, "lean": False}
+    applied = {"program": prog, "session_id": False, "lean": False, "code_mode": False}
+    if code_mode and prog != "claude":
+        raise AdapterError("Code Mode needs claude, not %s" % prog)
     if prog == "claude":
         if argv[0] == "claude":
             argv[0] = claude_path()
         all_settings = dict(settings or {})
         flags = []
+        if code_mode:
+            full = code_mode_model(option(argv, "--model"))
+            if not full:
+                raise AdapterError("Code Mode runs on %s only, not %s"
+                                   % (", ".join(CODE_MODE_MODELS.values()), option(argv, "--model")))
+            argv = [full if i > 0 and argv[i - 1] == "--model" else a for i, a in enumerate(argv)]
+            argv = [a for a in argv if not a.startswith("--model=")]
+            if option(argv, "--model") is None:
+                argv[program_index(argv) + 1:program_index(argv) + 1] = ["--model", full]
+            envs.append("%s=1" % CODE_MODE_ENV)
+            applied["code_mode"] = True
         if lean is not None:
-            e, flags, s = lean_parts(role, lean)
+            e, flags, s = lean_parts(role, lean, code_mode)
             envs += e
             all_settings = dict(s, **all_settings)
             applied["lean"] = True
@@ -207,6 +247,11 @@ def build(base, role, prompt, *, session=None, effort=None, lean=None, env=(), s
             i = flags.index("--tools")
             tools, flags = flags[i:i + 2], flags[:i] + flags[i + 2:]
         argv += [f for f in flags if f not in argv]
+        given = option(argv, "--tools")
+        if code_mode and given is not None and CODE_MODE_TOOL not in given.split(","):
+            # A --tools in the configured argv wins, but Code Mode does not start without REPL in it.
+            argv = [a + "," + CODE_MODE_TOOL if i > 0 and argv[i - 1] == "--tools" else a
+                    for i, a in enumerate(argv)]
         if tools and option(argv, "--tools") is None:
             # Right after the program, never last: --tools takes every value up to the next option, so
             # a prompt after it is read as a tool name and claude exits (live check, 2.1.340). Kit

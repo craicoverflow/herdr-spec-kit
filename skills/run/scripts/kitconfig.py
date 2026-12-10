@@ -30,7 +30,9 @@ DEFAULTS = {
     # The idea agent of relay.md: not a config table of its own yet.
     "idea": {"model": "sonnet", "effort": "high"},
     "review": {"argv": ["claude", "--model", "sonnet", "--effort", "medium"]},
-    "workers": {"extra_args": []},
+    # code_mode: false (never), "task" (tasks whose line says `code on`), true (every worker, except
+    # tasks whose line says `code off`). Claude Code's experimental Code Mode (docs/spike-code-mode.md).
+    "workers": {"extra_args": [], "code_mode": False},
     "layout": {"agent_tabs": True},
     "gates": {"pr": {"timeout_minutes": 120}},
     # billing: no default here; Config.billing() reads it from the login (login_billing).
@@ -90,6 +92,25 @@ def login_billing(env=None, cwd=None):
     if _json(state).get("primaryApiKey"):
         return "api"
     return "subscription"
+
+
+def claude_state_path(env=None):
+    """Claude Code's own state file (~/.claude.json, or .claude.json in CLAUDE_CONFIG_DIR)."""
+    env = os.environ if env is None else env
+    if env.get("CLAUDE_CONFIG_DIR"):
+        return os.path.join(env["CLAUDE_CONFIG_DIR"], ".claude.json")
+    return os.path.expanduser("~/.claude.json")
+
+
+# The key Claude Code writes once the person picks "Yes, turn on Code Mode" (2.1.341, spike probe 1).
+CODE_MODE_CONSENT = "codeModeCaveatsAcceptedV1"
+
+
+def code_mode_accepted(env=None):
+    """Whether the person has accepted Code Mode's opt-in dialog. Until they have, every Code Mode start
+    opens that dialog, which hc cannot see (status null, not blocked) and whose default is No. Read only:
+    the kit never writes this file."""
+    return _json(claude_state_path(env)).get(CODE_MODE_CONSENT) is True
 
 
 class ConfigError(Exception):
@@ -227,6 +248,13 @@ class Config:
             if v not in CACHE_TTLS:
                 raise ConfigError("[cache] %s must be \"5m\" or \"1h\"" % k)
         return table.get(role) or DEFAULTS["cache"][role]
+
+    def code_mode(self):
+        """[workers] code_mode: False, True or "task"."""
+        v = self.get("workers", "code_mode")
+        if not isinstance(v, bool) and v != "task":
+            raise ConfigError("[workers] code_mode must be false, true or \"task\"")
+        return v
 
     def agent_tabs(self):
         return self.get("layout", "agent_tabs") is not False

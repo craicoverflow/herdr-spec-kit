@@ -179,6 +179,15 @@ are read-only by construction. A lean worker's request went from 44.6k tokens to
 MCP tools usable, loaded when needed. `[lean.<role>] tools = [...]` replaces a role's list (add `WebFetch` for
 workers that need the web), and `tools = false` drops the flag. Only `claude` agents get it.
 
+### Code Mode for workers
+
+`[workers] code_mode` (default `false`) runs workers in Claude Code's experimental Code Mode: `"task"` for
+tasks marked `code on`, `true` for every worker except tasks marked `code off`. Accept it once first
+(`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude`, then "Yes, turn on Code Mode"). In the spike it halved cost and
+wall time on a 40-file change that had to go through the Write and Edit tools, and cost more on small tasks
+and where shell edits were allowed ([docs/spike-code-mode.md](docs/spike-code-mode.md),
+[docs/run.md](docs/run.md#code-mode-for-workers)).
+
 ### Worker arguments
 
 `[workers] extra_args` (default `[]`) appends extra arguments to the `claude` command of every worker

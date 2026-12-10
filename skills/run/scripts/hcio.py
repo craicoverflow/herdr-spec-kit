@@ -149,6 +149,23 @@ def screen(term, lines=30):
     return "\n".join((text or "").rstrip().splitlines()[-lines:])
 
 
+CODE_MODE_ON = "Code Mode (experimental) is on"
+CODE_MODE_OFF = ("Code Mode (experimental) isn't available", "Code Mode (experimental) will be on after",
+                 "Code Mode is on, but this session isn't using it", "which is off here")
+
+
+def code_mode_banner(term, lines=200):
+    """What Claude Code's start banner says about Code Mode: "on", ("off", line) or None (not seen)."""
+    text = screen(term, lines)
+    for line in text.splitlines():
+        line = line.strip(" ⚠∷\t")
+        if line.startswith(CODE_MODE_ON):
+            return "on"
+        if any(m in line for m in CODE_MODE_OFF):
+            return ("off", line)
+    return None
+
+
 def space_id():
     g = hc("get", me(), "--json")
     labels = g.get("labels") or {}

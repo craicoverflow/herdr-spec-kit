@@ -43,6 +43,11 @@ model, Haiku 5.5 included. `tasks.py` (`PRICES`) prices transcripts with these f
 - **Lean starts.** Every Claude agent the kit launches starts with claude.ai connectors off and the skills
   list capped (`[lean]` in the config): about 10k fewer tokens on every request (probe 1). Each role also
   gets its own `--tools` list: a lean worker's request goes from 44.6k tokens to about 11k.
+- **Code Mode where it pays.** On a many-file change whose edits must go through the Write and Edit tools,
+  Code Mode cut a worker's cost and wall time by about half (Haiku −53% $, Sonnet −65% $, spike
+  `docs/spike-code-mode.md`): the worker loops `edit()` in a few lines instead of writing each file out as
+  tool input. Elsewhere it is neutral or worse (+12% on a small Haiku task, +57% on a 40-file change where
+  shell edits were allowed) and adds about 2.8k tokens to every request. Hence opt-in, per task (`code on`).
 - **Cache lifetime per role.** `1h` for the spec agent, the idea agent and the planner, `5m` for workers,
   reviewers and triage, on every login (`[cache]`). A 1-hour write costs 2x input, a 5-minute one 1.25x.
 - **No timers.** An agent must leave no background command or timer pending when it reports: a timer that
