@@ -18,9 +18,14 @@ Outcomes, checked before the checks on every poll: MERGED records `merged` and `
 (a still-waiting task becomes done) and stops watching it; CLOSED blocks; a head SHA the kit did not push
 blocks (`head_moved`; the new SHA is not taken); a DIRTY merge state emits `conflict` once per head.
 
+Check policy (pr.toml, via tasks.pr_toml, re-read every poll): `[checks] require` picks the checks that count
+(`evaluate`); `[timing]` stage durations set each PR's poll backoff ceiling (`stage_ceiling`).
+
 Approval guard: a `checks_failed` (or a repeated `pr_rule_failed`) on a PR that is already approved, where a
 push would clear the approval (`cleared_by_push`), emits `ask` (`push_clears_approval`) instead, once per
-head SHA; `hsk fix --yes` on the person's yes goes on from there.
+head SHA; `hsk fix --yes` on the person's yes goes on from there. pr.toml's `[approval] cleared_by_push`
+overrides the forge's rules. With `[checks] on_fail = "ask"`, every `checks_failed` becomes an `ask` (kind
+`checks_failed`), once per head SHA, and `hsk fix` refuses without `--yes`.
 
 Delivery: a once-only mark (`handled_shas`, `no_checks_alerted_sha`, ...) means "the event reached the
 caller", so it is set only for the event actually printed. Other events found in the same poll wait in
@@ -45,7 +50,8 @@ import tasks  # noqa: E402
 PASS_CONCLUSIONS = ("SUCCESS", "NEUTRAL", "SKIPPED")
 FAIL_CONCLUSIONS = ("FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED", "STALE")
 FAIL_STATES = ("FAILURE", "ERROR")
-FLOOR, CEILING = 30.0, 300.0
+FLOOR, MAX_CEILING = 30.0, 900.0
+STAGE_TIMING = {"done": "approval", "queue": "queue", "main_ci": "main_ci"}  # any other stage: "checks"
 LIST_MARKS = ("handled_shas", "handled_comments", "rerun_shas")
 REPEATED = ("pr_rule", "fix_needed")
 REVIEW_WORDS = {"REVIEW_REQUIRED": "review required", "APPROVED": "approved",
@@ -115,17 +121,33 @@ def verdict(c):
 
 
 def evaluate(contexts, require="all"):
-    """Decide a commit's checks. `require` is "all" (every reported context) or a list of context names.
+    """Decide a commit's checks under pr.toml's `[checks] require`:
+    - "all": every reported context.
+    - "required": the contexts with `required` true; on a commit rollup (every `required` None), all of them.
+    - a list of names: those contexts, and every name must have reported (`missing` lists the ones that have not).
+    - "none": the repo has no CI; passed without reading the contexts.
 
-    Returns {result: pending|passed|failed, total, passed, pending, failed: [{name, url}], empty}. An empty
-    selected list is always pending: it never passes, however long it stays empty. A failure is final only
-    once nothing selected is pending, so one event lists every failing check for the commit."""
+    Returns {result: pending|passed|failed, total, passed, pending, failed: [{name, url}], missing, empty}.
+    `empty` means the selection is empty or incomplete: it is pending, never passes however long it stays so,
+    and starts the no_checks timer. A failure is final only once nothing selected is pending, so one event
+    lists every failing check for the commit."""
+    if require == "none":
+        return {"result": "passed", "total": 0, "passed": 0, "pending": 0, "failed": [], "missing": [],
+                "empty": False, "none": True}
     contexts = [c or {} for c in (contexts or [])]
+    missing = []
     if require == "all":
         selected = contexts
+    elif require == "required":
+        if contexts and all(c.get("required") is None for c in contexts):
+            selected = contexts
+        else:
+            selected = [c for c in contexts if c.get("required")]
     else:
-        names = set(require or [])
+        names = list(require or [])
         selected = [c for c in contexts if c.get("name") in names]
+        seen = set(c.get("name") for c in selected)
+        missing = [n for n in names if n not in seen]
     counts = {"pass": 0, "fail": 0, "pending": 0}
     failed = []
     for c in selected:
@@ -133,12 +155,24 @@ def evaluate(contexts, require="all"):
         counts[v] += 1
         if v == "fail":
             failed.append({"name": c.get("name"), "url": c.get("url")})
-    if not selected or counts["pending"]:
+    empty = not selected or bool(missing)
+    if empty or counts["pending"]:
         result = "pending"
     else:
         result = "failed" if failed else "passed"
-    return {"result": result, "total": len(selected), "passed": counts["pass"], "pending": counts["pending"],
-            "failed": failed, "empty": not selected}
+    return {"result": result, "total": len(selected) + len(missing), "passed": counts["pass"],
+            "pending": counts["pending"] + len(missing), "failed": failed, "missing": missing, "empty": empty}
+
+
+def ceiling(seconds, floor=FLOOR):
+    """The poll backoff ceiling for a stage expected to take `seconds`: a tenth of it, clamped to 30 seconds
+    .. 15 minutes, then scaled by floor/FLOOR (HSK_WATCH_POLL shrinks it for tests)."""
+    return min(max(seconds / 10.0, FLOOR), MAX_CEILING) * floor / FLOOR
+
+
+def stage_ceiling(settings, stage, floor=FLOOR):
+    """The ceiling for a PR in a watch stage, from pr.toml's [timing]."""
+    return ceiling(settings["timing"][STAGE_TIMING.get(stage, "checks")], floor)
 
 
 # The sidecar.
@@ -209,6 +243,17 @@ def push_guarded(snap, forge, url, settings=None):
     return approved(snap) and cleared_by_push(settings, forge, url)
 
 
+def ask_failed_event(t, pr, snap, event, guarded):
+    names = ", ".join(c.get("name") or "?" for c in event.get("failed") or [])
+    say = ("PR #%s's checks failed (%s), and pr.toml says ask before a fix round (on_fail = \"ask\")."
+           % (snap.get("number"), names))
+    if guarded:
+        say += " It is approved, and a fix push clears the approval."
+    say += " Ask the person; on their yes, run hsk fix %s --yes." % t.id
+    return {"event": "ask", "kind": "checks_failed", "task": t.id, "pr": pr, "failed": event.get("failed") or [],
+            "say": say}
+
+
 def ask_event(t, pr, snap):
     say = ("PR #%s is approved and its checks failed. A fix push clears the approval. Ask the person; on their "
            "yes, run hsk fix %s --yes." % (snap.get("number"), t.id))
@@ -223,7 +268,6 @@ class Watch:
         self.path = path
         self.cfg = cfg
         self.floor = float(env.get("HSK_WATCH_POLL") or FLOOR)
-        self.ceiling = CEILING * self.floor / FLOOR
         self.pace = {}  # task id: {interval, due, snap}
         self.load()
 
@@ -302,8 +346,9 @@ class Watch:
                  snap.get("reviews")]
         return hashlib.sha1(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
-    def pace_after(self, t, snap=None, retry_after=None):
+    def pace_after(self, t, snap=None, retry_after=None, ceiling=None):
         p = self.pace.setdefault(t.id, {"interval": self.floor, "snap": None, "due": 0.0})
+        top = ceiling if ceiling is not None else stage_ceiling(tasks.pr_toml(self.tf, t)[0], None, self.floor)
         if retry_after is not None:
             p["interval"] = max(p["interval"], float(retry_after))
         elif snap is not None:
@@ -311,14 +356,20 @@ class Watch:
             if k != p["snap"]:
                 p["interval"], p["snap"] = self.floor, k
             else:
-                p["interval"] = min(p["interval"] * 2, self.ceiling)
+                p["interval"] = min(p["interval"] * 2, top)
         p["due"] = time.monotonic() + p["interval"]
 
     def summary(self, snap, ev):
         parts = ["PR #%s" % snap.get("number")]
         if snap.get("state") and snap["state"] != "OPEN":
             parts.append(snap["state"].lower())
-        parts.append("no checks yet" if ev["empty"] else "checks %d/%d" % (ev["passed"], ev["total"]))
+        if ev.get("none"):
+            parts.append("no checks required")
+        elif ev["missing"]:
+            parts.append("checks %d/%d, waiting for %s" % (ev["passed"], ev["total"],
+                                                           ", ".join(str(n) for n in ev["missing"])))
+        else:
+            parts.append("no checks yet" if ev["empty"] else "checks %d/%d" % (ev["passed"], ev["total"]))
         if ev["failed"]:
             parts.append("%d failed" % len(ev["failed"]))
         review = REVIEW_WORDS.get(snap.get("review_decision") or "")
@@ -331,16 +382,18 @@ class Watch:
         """Poll one PR. Returns (event, mark) when something needs the coordinator, else None."""
         pr = t.get("pr")
         forge = forges.forge_for(pr)
+        settings = tasks.pr_toml(self.tf, t)[0]
+        top = stage_ceiling(settings, read_sidecar(self.tf, t).get("stage"), self.floor)
         try:
             snap = forge.pr(pr)
         except forges.RateLimited as e:
-            self.pace_after(t, retry_after=e.retry_after)
+            self.pace_after(t, retry_after=e.retry_after, ceiling=top)
             return None
         except forges.ForgeError as e:
             print("hsk watch: %s: %s" % (t.id, e), file=sys.stderr)
-            self.pace_after(t, snap={"error": str(e)})
+            self.pace_after(t, snap={"error": str(e)}, ceiling=top)
             return None
-        self.pace_after(t, snap=snap)
+        self.pace_after(t, snap=snap, ceiling=top)
         w = read_sidecar(self.tf, t)
         if not w.get("head_sha"):
             w["head_sha"] = snap.get("head_sha")
@@ -349,7 +402,7 @@ class Watch:
         w.setdefault("fix_rounds", 0)
         w.setdefault("extra_fix_rounds", 0)
         sha = snap.get("head_sha")
-        ev = evaluate(snap.get("contexts"), "all")
+        ev = evaluate(snap.get("contexts"), settings["checks"]["require"])
         w["summary"] = self.summary(snap, ev)
         w["polled_at"] = stamp()
         found = self.outcome(t, w, snap, sha)
@@ -359,9 +412,9 @@ class Watch:
         elif t.get("status") == "waiting" and stage in REPEATED:
             # Found by an earlier call: repeat it only once its repo has no running agent.
             if w.get("stage_event") and not self.repo_busy(t) and not w.get("pending_events"):
-                found = self.guard(t, snap, sha, w["stage_event"], {})
+                found = self.guard(t, snap, sha, w["stage_event"], {}, settings)
         elif t.get("status") == "waiting" and stage == "checks":
-            found = self.decide(t, w, snap, sha, ev)
+            found = self.decide(t, w, snap, sha, ev, settings)
         write_sidecar(self.tf, t, w)
         return found
 
@@ -436,29 +489,33 @@ class Watch:
             self.log(t, stage=stage, was=w.get("stage"))
             w["stage"] = stage
 
-    def decide(self, t, w, snap, sha, ev):
+    def decide(self, t, w, snap, sha, ev, settings):
         pr = t.get("pr")
         if ev["result"] == "pending":
             if not ev["empty"] or w.get("no_checks_alerted_sha") == sha:
                 return None
             seen = tasks.parse_time(w.get("head_seen_at"))
-            limit = tasks.pr_toml(self.tf, t)[0]["timing"]["no_checks"]
+            limit = settings["timing"]["no_checks"]
             if seen is None or (tasks.now_utc() - seen).total_seconds() < limit:
                 return None
             self.tset(t.id, status="blocked")
             self.log(t, status="blocked", was="waiting", why="no_checks", sha=sha)
-            say = ("PR #%s has reported no checks on %s for %s. hsk watch never passes an empty check list: "
+            what = ("not reported %s" % ", ".join(str(n) for n in ev["missing"]) if ev["missing"]
+                    else "reported no checks")
+            say = ("PR #%s has %s on %s for %s. hsk watch never passes an empty or incomplete check list: "
                    "check its CI runs on this PR, then resume the task."
-                   % (snap.get("number"), (sha or "?")[:7], duration_text(limit)))
-            return ({"event": "no_checks", "task": t.id, "pr": pr, "sha": sha, "stage": "checks", "say": say},
-                    {"no_checks_alerted_sha": sha})
+                   % (snap.get("number"), what, (sha or "?")[:7], duration_text(limit)))
+            event = {"event": "no_checks", "task": t.id, "pr": pr, "sha": sha, "stage": "checks", "say": say}
+            if ev["missing"]:
+                event["missing"] = ev["missing"]
+            return event, {"no_checks_alerted_sha": sha}
         if ev["result"] == "failed":
             if sha in (w.get("handled_shas") or []):
                 return None
             event = {"event": "checks_failed", "task": t.id, "pr": pr, "sha": sha, "failed": ev["failed"]}
             self.set_stage(t, w, "fix_needed")
             w["stage_event"] = event
-            return self.guard(t, snap, sha, event, {"handled_shas": sha})
+            return self.guard(t, snap, sha, event, {"handled_shas": sha}, settings)
         code, rule = call_tasks(tasks.cmd_gate_rule, self.tf, t.id, None)
         path = rule.get("path") or rule.get("missing")
         if path:
@@ -475,21 +532,25 @@ class Watch:
         w.pop("stage_event", None)
         return {"event": "checks_passed", "task": t.id, "pr": pr}, {}
 
-    def guard(self, t, snap, sha, event, mark):
-        """The fix event, or `ask` in its place on an approved PR a push would clear (once per head SHA:
-        after that, nothing until the person answers)."""
+    def guard(self, t, snap, sha, event, mark, settings):
+        """The fix event, or `ask` in its place (once per head SHA: after that, nothing until the person
+        answers): kind checks_failed when pr.toml says `[checks] on_fail = "ask"`, else kind
+        push_clears_approval on an approved PR a push would clear."""
         if event.get("event") not in ("checks_failed", "pr_rule_failed"):
             return event, mark
         pr = t.get("pr")
-        if not push_guarded(snap, forges.forge_for(pr), pr):
+        ask_fail = event.get("event") == "checks_failed" and settings["checks"]["on_fail"] == "ask"
+        guarded = push_guarded(snap, forges.forge_for(pr), pr, settings["approval"])
+        if not (ask_fail or guarded):
             return event, mark
         tag = "ask:%s" % sha
         if tag in (read_sidecar(self.tf, t).get("handled_shas") or []):
             return None
-        self.log(t, event="ask", kind="push_clears_approval", sha=sha)
+        kind = "checks_failed" if ask_fail else "push_clears_approval"
+        self.log(t, event="ask", kind=kind, sha=sha)
         marks = dict(mark or {})
         marks["handled_shas"] = [x for x in [marks.get("handled_shas"), tag] if x]
-        return ask_event(t, pr, snap), marks
+        return (ask_failed_event(t, pr, snap, event, guarded) if ask_fail else ask_event(t, pr, snap)), marks
 
     def pending_line(self, active):
         rows = []

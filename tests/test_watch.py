@@ -622,5 +622,105 @@ class PrToml(WatchCase):
         self.assertIn("[timing] no_checks", err)
 
 
+class ChecksPolicy(WatchCase):
+    """pr.toml's [checks] require and on_fail, [approval] cleared_by_push and [timing] stage ceilings."""
+
+    failing = ApprovalGuard.failing
+    agent_starts = ApprovalGuard.agent_starts
+
+    def setUp(self):
+        super().setUp()
+        self.e.env.update(HSK_POLL="0.01", HSK_START_SECONDS="0.3")
+        self.tasksfile([waiting(1)])
+        self.gates = os.path.join(self.xdg, "herdr-spec-kit", "gates")
+
+    def toml(self, text):
+        write(os.path.join(self.gates, "pr.toml"), text)
+
+    def seen(self, minutes):
+        at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)
+        self.set_sidecar(1, head_seen_at=at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def test_cleared_by_push_false_lets_an_approved_pr_fail_plainly(self):
+        self.toml('[approval]\ncleared_by_push = false\n')
+        self.failing()  # the forge says a push dismisses approvals
+        self.assertEqual(self.watch("--once")["event"], "checks_failed")
+
+    def test_cleared_by_push_true_asks_even_when_the_forge_keeps_approvals(self):
+        self.toml('[approval]\ncleared_by_push = true\n')
+        self.failing(rules={"branchProtectionRule": {"dismissesStaleReviews": False}, "rules": []})
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["kind"]), ("ask", "push_clears_approval"))
+
+    def test_on_fail_ask_asks_once_and_fix_needs_yes(self):
+        self.toml('[checks]\non_fail = "ask"\n')
+        self.failing(reviewDecision="REVIEW_REQUIRED")
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["kind"], out["task"], out["pr"]), ("ask", "checks_failed", "T1", URL % 1))
+        self.assertEqual([c["name"] for c in out["failed"]], ["build"])
+        self.assertIn("--yes", out["say"])
+        self.assertEqual(self.watch("--once")["event"], "pending")  # once per SHA
+        code, _, err = self.e.hsk("fix", self.tasks, "T1")
+        self.assertEqual(code, 1)
+        self.assertIn("on_fail", err)
+        self.assertEqual(self.hc_runs(), [])
+        self.agent_starts()
+        code, out, err = self.e.hsk("fix", self.tasks, "T1", "--yes")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["event"], "started")
+
+    def test_none_passes_an_empty_rollup(self):
+        self.toml('[checks]\nrequire = "none"\n')
+        self.prs({1: []})
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+        self.assertEqual(self.task(1).get("status"), "done")
+
+    def test_required_ignores_non_required_and_waits_for_required(self):
+        self.toml('[checks]\nrequire = "required"\n')
+        self.prs({1: [fake_gh.check_run("build", required=True),
+                      fake_gh.check_run("flaky", conclusion="FAILURE")]})
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+        self.tasksfile([waiting(1)])
+        self.set_sidecar(1, stage="checks", handled_shas=[])
+        self.prs({1: [fake_gh.check_run("flaky")]})
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assertEqual(self.task(1).get("status"), "waiting")
+        self.seen(20)
+        self.assertEqual(self.watch("--once")["event"], "no_checks")
+
+    def test_required_on_a_commit_rollup_selects_everything(self):
+        ctx = [{"type": "CheckRun", "name": "a", "status": "COMPLETED", "conclusion": "FAILURE", "required": None}]
+        self.assertEqual(watch.evaluate(ctx, "required")["result"], "failed")
+
+    def test_named_list_waits_for_a_missing_name_then_blocks(self):
+        self.toml('[checks]\nrequire = ["build", "e2e"]\n[timing]\nno_checks = "5m"\n')
+        self.prs({1: [fake_gh.check_run("build")]})
+        self.seen(4)
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assertIn("e2e", self.sidecar(1)["summary"])
+        self.seen(6)
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["missing"]), ("no_checks", ["e2e"]))
+        self.assertIn("e2e", out["say"])
+        self.assertEqual(self.task(1).get("status"), "blocked")
+
+    def test_all_with_an_empty_list_blocks(self):
+        self.toml('[checks]\nrequire = "all"\n')
+        self.prs({1: []})
+        self.seen(20)
+        self.assertEqual(self.watch("--once")["event"], "no_checks")
+
+    def test_timing_scales_the_ceiling(self):
+        import tasks
+        hour, five = watch.ceiling(tasks.parse_duration("1h")), watch.ceiling(tasks.parse_duration("5m"))
+        self.assertGreater(hour, five)
+        for c in (hour, five, watch.ceiling(1), watch.ceiling(86400)):
+            self.assertTrue(30 <= c <= 900, c)
+        self.assertEqual(watch.ceiling(3600, floor=3.0), watch.ceiling(3600) / 10)  # HSK_WATCH_POLL scales it
+        settings = {"timing": {"checks": 300, "approval": 3600, "queue": 1800, "main_ci": 1800}}
+        self.assertEqual(watch.stage_ceiling(settings, "checks"), watch.ceiling(300))
+        self.assertEqual(watch.stage_ceiling(settings, "done"), watch.ceiling(3600))
+
+
 if __name__ == "__main__":
     unittest.main()

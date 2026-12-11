@@ -264,12 +264,17 @@ def fix(path, tid, cfg, yes=False):
                 "why": "the PR is on %s, not the task's branch %s" % (snap.get("head_ref"), branch),
                 "say": "%s is on branch %s, not %s: the kit does not push to it. Fix it yourself."
                        % (pr, snap.get("head_ref"), branch)}
-    if not yes and watch.push_guarded(snap, forge, pr):
+    settings = tasks.pr_toml(tf, t)[0]
+    w = watch.read_sidecar(tf, t)
+    if (not yes and settings["checks"]["on_fail"] == "ask"
+            and (w.get("stage_event") or {}).get("event") != "pr_rule_failed"):
+        raise hsk.Fail('pr.toml says ask before a fix round (on_fail = "ask"); run hsk fix %s --yes only on the '
+                       "person's yes" % tid)
+    if not yes and watch.push_guarded(snap, forge, pr, settings["approval"]):
         raise hsk.Fail("%s is approved and a push clears the approval; run hsk fix %s --yes only on the person's yes"
                        % (pr, tid))
-    w = watch.read_sidecar(tf, t)
     rounds = int(w.get("fix_rounds") or 0)
-    allowed = tasks.pr_toml(tf, t)[0]["checks"]["max_fix_rounds"] + int(w.get("extra_fix_rounds") or 0)
+    allowed = settings["checks"]["max_fix_rounds"] + int(w.get("extra_fix_rounds") or 0)
     if rounds >= allowed and not yes:
         hsk.tset(path, tid, status="blocked")
         log(key, tid, by="fix", status="blocked", was=status, why="fix_round_cap", rounds=rounds)
