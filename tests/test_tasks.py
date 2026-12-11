@@ -1714,6 +1714,44 @@ class VerifiedEdge(unittest.TestCase):
         self.assertEqual((out["state"], out["task"]["id"]), ("ready", "T2"))
 
 
+class VerifiedLint(unittest.TestCase):
+    BASE = "repo . · tier haiku · status pending · gate "
+
+    def lint(self, *rests):
+        body = "".join(line(n, rest) for n, rest in enumerate(rests, 1))
+        fx = Fixture(self, body, status="draft", briefs=range(1, len(rests) + 1))
+        code, out, _ = run("lint", fx.path)
+        return code, out["errors"]
+
+    def test_second_member_cannot_need_the_one_before_as_verified(self):
+        code, errors = self.lint(
+            "worker W1 · " + self.BASE + "cmd:true · verify cmd:true",
+            "needs T1@verified · worker W1 · " + self.BASE + "pr")
+        self.assertEqual(code, 2)
+        self.assertIn("T2: only the first task of W1 may need @verified", errors)
+        self.assertIn("T2: must need T1, the task before it in W1", errors)
+
+    def test_later_member_cannot_need_an_outside_task_as_verified(self):
+        code, errors = self.lint(
+            self.BASE + "pr · verify cmd:true",
+            "worker W1 · " + self.BASE + "cmd:true",
+            "needs T2, T1@verified · worker W1 · " + self.BASE + "pr")
+        self.assertEqual(code, 2)
+        self.assertEqual(errors, ["T3: only the first task of W1 may need @verified"])
+
+    def test_first_member_may_need_verified(self):
+        code, errors = self.lint(
+            self.BASE + "pr · verify cmd:true",
+            "needs T1@verified · worker W1 · " + self.BASE + "cmd:true",
+            "needs T2 · worker W1 · " + self.BASE + "pr")
+        self.assertEqual((code, errors), (0, []))
+
+    def test_predecessor_needs_a_verify(self):
+        code, errors = self.lint(self.BASE + "pr", "needs T1@verified · " + self.BASE + "pr")
+        self.assertEqual(code, 2)
+        self.assertEqual(errors, ["T2: needs T1@verified, but T1 has no verify"])
+
+
 class MergeKeys(unittest.TestCase):
     BASE = "repo . · tier haiku · gate pr · "
 

@@ -651,7 +651,7 @@ def lint_groups(tf):
         if len({tf.repo_abs(t.get("repo")) for t in members}) > 1:
             errors.append("%s: tasks must share one repo" % worker)
         for prev, t in zip(members, members[1:]):
-            if not any(prev.id in part and "@merged" not in part
+            if not any(prev.id in part and "@merged" not in part and "@verified" not in part
                        for part in re.split(r",\s*", t.get("needs") or "")
                        if part.split("@")[0].strip() == prev.id):
                 errors.append("%s: must need %s, the task before it in %s" % (t.id, prev.id, worker))
@@ -671,8 +671,8 @@ def lint_groups(tf):
                     errors.append("%s: needs %s, which does not run before it" % (t.id, nid))
                 if t is first:
                     continue
-                if kind == "merged":
-                    errors.append("%s: only the first task of %s may need @merged" % (t.id, worker))
+                if kind in ("merged", "verified"):
+                    errors.append("%s: only the first task of %s may need @%s" % (t.id, worker, kind))
                 elif other.n > first.n and other.get("worker") != worker:
                     errors.append("%s: needs %s, which runs after %s starts" % (t.id, nid, worker))
     return errors
@@ -887,6 +887,13 @@ def lint(tf, plan=False):
         if t.checked != (status in PASSED):
             err("box is %s but status is %s; tick the box if and only if status done or accepted"
                 % ("ticked" if t.checked else "unticked", status))
+        try:
+            needs = t.needs()
+        except ValueError:
+            needs = []  # already in tf.errors
+        for nid, kind in needs:
+            if kind == "verified" and nid in tf.by_id and tf.by_id[nid].get("verify") is None:
+                err("needs %s@verified, but %s has no verify" % (nid, nid))
         brief = tf.brief_path(t)
         try:
             with open(brief, encoding="utf-8") as f:
