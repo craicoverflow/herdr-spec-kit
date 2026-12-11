@@ -274,6 +274,168 @@ class Fix(WatchCase):
         self.assertEqual(self.hc_runs(), [])
         self.assertEqual(self.task(1).get("status"), "blocked")
 
+    def toml(self, text):
+        write(os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.toml"), text)
+
+    def test_bot_feedback_routes_to_fix_resolves_bot_thread_and_reaches_ready(self):
+        rereq_log = os.path.join(self.e.root, "rereq.txt")
+        ready_log = os.path.join(self.e.root, "on_ready.txt")
+        self.toml('[approval]\nrequire = "none"\nfeedback = "all"\nbots = ["review-bot"]\n'
+                  '[approval.rerequest."review-bot"]\ncmd = "echo {head_sha} >> %s"\n'
+                  '[hooks]\non_ready = "echo {head_sha} >> %s"\n' % (rereq_log, ready_log))
+        self.tasksfile([waiting(1)])
+        bot_th = fake_gh.thread("review-bot", "guard against empty input", path="app.py", line=42, bot=True,
+                                url=URL % 1 + "#discussion_r42", id="PRRT_42")
+        s1 = {"prs": {URL % 1: fake_gh.pr(URL % 1, contexts=self.green(), headRefName="p/T1", headRefOid=SHA,
+                                          reviews=[fake_gh.review("review-bot", "CHANGES_REQUESTED", bot=True,
+                                                                  commit=SHA, body="one blocker")])},
+              "threads": {URL % 1: [bot_th]}}
+        write(self.gh_state, json.dumps(s1))
+        ev = self.watch("--once")
+        self.assertEqual(ev["event"], "feedback_found")
+        # Fix worker pushes NEW_SHA and resolves the listed bot's thread (threads empty on NEW_SHA).
+        s2_pending_bot = {"prs": {URL % 1: fake_gh.pr(URL % 1, contexts=self.green(), headRefName="p/T1",
+                                                      headRefOid=NEW_SHA, reviews=s1["prs"][URL % 1]["reviews"])},
+                          "threads": {URL % 1: [dict(bot_th, isResolved=True)]}}
+        writes = [[self.gh_state, json.dumps(s2_pending_bot)],
+                  [self.handoff, "# T1 handoff\n**Status:** done\n"], [self.report, {"status": "done"}]]
+        with open(self.hc_state) as f:
+            hs = json.load(f)
+        hs["rules"] = [{"on": "run", "match": "Fix round", "status": "working",
+                        "then": [{"delay": 0.2, "status": "done", "turn_add": 1, "write": writes}]}]
+        write(self.hc_state, json.dumps(hs))
+        out = self.fix()
+        self.assertEqual((out["event"], out["fix_round"]), ("started", 1))
+        msg = self.hc_runs()[0]["argv"][-1]
+        for expected in ("app.py:42", URL % 1 + "#discussion_r42", "guard against empty input", "one blocker",
+                         "only when its author is a listed bot (review-bot)", "only after pushing the fix",
+                         "Never resolve a human's thread"):
+            self.assertIn(expected, msg)
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        self.assertEqual(self.hsk("settle", self.tasks, "T1")["event"], "waiting")
+        # On NEW_SHA: rerequest runs once, bot has not reviewed NEW_SHA yet -> pending.
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        with open(rereq_log) as f:
+            self.assertEqual(f.read().splitlines(), [NEW_SHA])
+        # Bot reviews NEW_SHA cleanly -> checks_passed, then on_ready + ready!
+        s2_clean = dict(s2_pending_bot)
+        s2_clean["prs"] = {URL % 1: fake_gh.pr(URL % 1, contexts=self.green(), headRefName="p/T1", headRefOid=NEW_SHA,
+                                               reviews=s1["prs"][URL % 1]["reviews"] + [
+                                                   fake_gh.review("review-bot", "COMMENTED", bot=True, commit=NEW_SHA,
+                                                                  body="all clean")])}
+        write(self.gh_state, json.dumps(s2_clean))
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+        self.assertEqual(self.watch("--once"),
+                         {"event": "ready", "task": "T1", "pr": URL % 1, "sha": NEW_SHA, "effective_merge": "never"})
+        with open(ready_log) as f:
+            self.assertEqual(f.read().splitlines(), [NEW_SHA])
+
+    def test_human_thread_is_not_resolved_by_worker_and_does_not_loop(self):
+        self.toml('[approval]\nrequire = "forge"\nfeedback = "all"\nbots = ["review-bot"]\n')
+        self.tasksfile([waiting(1, "done")])
+        hum_th = fake_gh.thread("alice", "extract helper here", path="lib.py", line=19, bot=False,
+                                url=URL % 1 + "#discussion_r19", id="PRRT_19")
+        bot_ok = fake_gh.review("review-bot", "COMMENTED", bot=True, commit=SHA)
+        write(self.gh_state, json.dumps({
+            "prs": {URL % 1: fake_gh.pr(URL % 1, contexts=self.green(), headRefName="p/T1", headRefOid=SHA,
+                                        reviews=[bot_ok])},
+            "threads": {URL % 1: [hum_th]},
+        }))
+        ev = self.watch("--once")
+        self.assertEqual(ev["event"], "feedback_found")
+        self.assertEqual(self.task(1).get("status"), "waiting")
+        # Worker pushes NEW_SHA and leaves Alice's human thread unresolved (isResolved=False).
+        s_after = {
+            "prs": {URL % 1: fake_gh.pr(URL % 1, contexts=self.green(), headRefName="p/T1", headRefOid=NEW_SHA,
+                                        reviews=[bot_ok, fake_gh.review("review-bot", "COMMENTED", bot=True,
+                                                                        commit=NEW_SHA)])},
+            "threads": {URL % 1: [hum_th]},
+        }
+        writes = [[self.gh_state, json.dumps(s_after)],
+                  [self.handoff, "# T1 handoff\n**Status:** done\n"], [self.report, {"status": "done"}]]
+        with open(self.hc_state) as f:
+            hs = json.load(f)
+        hs["rules"] = [{"on": "run", "match": "Fix round", "status": "working",
+                        "then": [{"delay": 0.2, "status": "done", "turn_add": 1, "write": writes}]}]
+        write(self.hc_state, json.dumps(hs))
+        self.assertEqual(self.fix()["event"], "started")
+        msg = self.hc_runs()[0]["argv"][-1]
+        self.assertIn("lib.py:19", msg)
+        self.assertIn("Never resolve a human's thread", msg)
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        self.assertEqual(self.hsk("settle", self.tasks, "T1")["event"], "waiting")
+        self.assertIn(URL % 1 + "#discussion_r19", self.sidecar(1)["handled_comments"])
+        # Checks + bot pass on NEW_SHA -> checks_passed (no second feedback_found loop!), but ready waits
+        # until Alice resolves her thread and approves.
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        s_resolved = {
+            "prs": {URL % 1: fake_gh.pr(URL % 1, contexts=self.green(), headRefName="p/T1", headRefOid=NEW_SHA,
+                                        reviewDecision="APPROVED",
+                                        reviews=s_after["prs"][URL % 1]["reviews"] + [
+                                            fake_gh.review("alice", "APPROVED", commit=NEW_SHA)])},
+            "threads": {URL % 1: [dict(hum_th, isResolved=True)]},
+        }
+        write(self.gh_state, json.dumps(s_resolved))
+        self.assertEqual(self.watch("--once")["event"], "ready")
+
+    def test_ci_host_hint_and_log_and_custom_fix_instructions(self):
+        skill_file = os.path.join(self.xdg, "herdr-spec-kit", "gates", "bot-fix.md")
+        write(skill_file, "Custom fix skill for {pr} on {branch} ({task}).\n")
+        self.toml(
+            '[ci."ci.example.com"]\n'
+            'hint = "Inspect {name} at {url} ({head_sha})"\n'
+            'log = "printf \'line1\\nERROR: broken widget in %s\\n\'"\n'
+            '[fix]\n'
+            'instructions_file = "bot-fix.md"\n'
+            'checks_instructions = "Checks note for {head_sha}"\n'
+            'feedback_instructions = "Feedback-only note"\n' % SHA[:7]
+        )
+        ext_url = "https://ci.example.com/job/99"
+        self.failed(contexts=[fake_gh.status_context("ext/build", "FAILURE", url=ext_url)])
+        self.agent()
+        self.assertEqual(self.fix()["event"], "started")
+        msg = self.hc_runs()[0]["argv"][-1]
+        self.assertIn("CI hint (ext/build): Inspect ext/build at %s (%s)" % (ext_url, SHA), msg)
+        self.assertIn("ERROR: broken widget in " + SHA[:7], msg)
+        self.assertIn("Custom fix skill for %s on p/T1 (T1)." % (URL % 1), msg)
+        self.assertIn("Checks note for " + SHA, msg)
+        self.assertNotIn("Feedback-only note", msg)
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        self.assertEqual(self.hsk("settle", self.tasks, "T1")["event"], "waiting")
+        # A missing [fix] instructions_file fails closed without starting a worker or spending a fix round.
+        self.toml('[fix]\ninstructions_file = "missing-skill.md"\n')
+        self.set_sidecar(1, stage="fix_needed", fix_rounds=0)
+        code, _, err = self.e.hsk("fix", self.tasks, "T1")
+        self.assertEqual(code, 1)
+        self.assertIn("instructions_file", err)
+        self.assertEqual(self.sidecar(1)["fix_rounds"], 0)
+
+    def test_feedback_respects_round_cap_and_approval_guard(self):
+        self.toml('[checks]\nmax_fix_rounds = 1\n[approval]\nfeedback = "all"\nbots = ["review-bot"]\n')
+        self.tasksfile([waiting(1)])
+        bot_th = fake_gh.thread("review-bot", "still buggy", path="a.py", line=3, bot=True)
+        write(self.gh_state, json.dumps({
+            "prs": {URL % 1: fake_gh.pr(URL % 1, contexts=self.green(), headRefName="p/T1", headRefOid=SHA,
+                                        reviewDecision="APPROVED",
+                                        reviews=[fake_gh.review("review-bot", "COMMENTED", bot=True, commit=SHA)])},
+            "threads": {URL % 1: [bot_th]},
+            "branch_rules": {URL % 1: "FORBIDDEN"},
+        }))
+        # Approved PR where push clears approval: watch asks once, and fix without --yes refuses.
+        ev = self.watch("--once")
+        self.assertEqual((ev["event"], ev["kind"]), ("ask", "push_clears_approval"))
+        code, _, err = self.e.hsk("fix", self.tasks, "T1")
+        self.assertEqual(code, 1)
+        self.assertIn("--yes", err)
+        # At the round cap without --yes (with cleared_by_push=false): blocks with fix_round_cap.
+        self.toml('[checks]\nmax_fix_rounds = 1\n[approval]\nfeedback = "all"\nbots = ["review-bot"]\n'
+                  'cleared_by_push = false\n')
+        self.set_sidecar(1, fix_rounds=1)
+        out = self.fix()
+        self.assertEqual((out["event"], out["why"]), ("blocked", "fix_round_cap"))
+        self.assertEqual(self.task(1).get("status"), "blocked")
+
 
 class Merge(WatchCase):
     """hsk merge: refuses never and ask without --yes, re-checks the PR on the forge, then enqueues on a merge
@@ -625,6 +787,35 @@ class Tick(TickCase):
     def test_a_complete_run(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status done"])
         self.assertEqual(self.tick(), {"state": "complete"})
+
+    def test_tick_drives_feedback_to_fix_and_records_bot_timeout_in_inbox(self):
+        import datetime
+        write(os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.toml"),
+              '[approval]\nbots = ["review-bot"]\nfeedback = "all"\n[timing]\nbot_review = "10m"\n')
+        self.tasksfile([waiting(1)])
+        write(self.gh_state, json.dumps({
+            "prs": {URL % 1: fake_gh.pr(URL % 1, contexts=self.green(), headRefName="p/T1", headRefOid=SHA,
+                                        reviews=[fake_gh.review("review-bot", "COMMENTED", bot=True, commit=SHA)])},
+            "threads": {URL % 1: [fake_gh.thread("review-bot", "fix edge case", path="m.py", line=5, bot=True)]},
+        }))
+        self.hc(rules=[{"on": "run", "match": "Fix round", "status": "working"}])
+        out = self.tick()
+        self.assertEqual((out["step"], out["task"], out["event"]), ("fix", "T1", "started"))
+        self.assertIn("m.py:5", self.hc_runs()[0]["argv"][-1])
+        # A bot_timeout writes the run's inbox and blocks the task.
+        self.tasksfile([waiting(1)])
+        write(self.gh_state, json.dumps({
+            "prs": {URL % 1: fake_gh.pr(URL % 1, contexts=self.green(), headRefName="p/T1", headRefOid=SHA)},
+        }))
+        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=12)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+        self.set_sidecar(1, stage="bot_review", head_sha=SHA, bot_seen_sha=SHA, bot_seen_at=old, handled_shas=[],
+                         pending_events=[])
+        out = self.tick()
+        self.assertEqual((out["step"], out["event"], out["inbox"]), ("bot_timeout", "bot_timeout", "bot_timeout"))
+        self.assertEqual(self.task(1).get("status"), "blocked")
+        with open(self.inbox) as f:
+            self.assertEqual(json.load(f)["event"], "bot_timeout")
 
 
 class PauseStopResume(TickCase):

@@ -85,7 +85,11 @@ No `/effort` is ever sent to an agent: it saves the level as the person's defaul
    changes) blocks the task. Nothing is stashed or reset.
 2. **Hand-over** when the group's agent is alive, owned by this coordinator and using the same Code
    Mode choice as the next task: warm repo context carries over by default while the latest session's
-   status-line record stays below 55% context (and below 65k tokens on Haiku), or there is no record. Above that threshold—or
+   status-line record stays below `[workers] carry_max_pct` (default `55`%) and, on Haiku, below
+   `[workers] carry_max_tokens` (default `65000`), or there is no record. Lower `carry_max_pct` if Claude
+   Code's `autoCompactWindow` would compact the session earlier than 55% (for example, a 400k
+   `autoCompactWindow` on a 1M window compacts at 40%, so `carry_max_pct = 35` clears at a task boundary
+   instead of compacting mid-task). Above that threshold—or
    when the next task has `clear`—the context is cleared (`carry` forces carry-over regardless). At
    the same effort, `hsk` keeps the live terminal, sends `/clear` only when clearing (without
    `HC_TERMINAL_ID`, so `hc send` does not wrap it; probe V1), and sends the "Next task" message.
@@ -185,17 +189,26 @@ incomplete list never passes, however long it stays so. After `pr.toml`'s `[timi
 becomes `done`) and stops watching; a closed PR blocks; a head commit the kit did not push blocks
 (`head_moved`); a merge conflict says `conflict` once per head.
 
+**Bot reviews and feedback.** Once the counted checks pass on the head SHA:
+- For each login in `[approval] bots`, `hsk watch` waits at zero tokens (stage `bot_review`, backoff ceiling from `[timing] bot_review`, default `20m`) until that bot has a submitted review (`APPROVED`, `CHANGES_REQUESTED` or `COMMENTED`) whose commit SHA equals the current head. If `[timing] bot_review` expires first, the task blocks with `bot_timeout`: "no bot review yet" is never treated as clean. On a new head after a fix push, `[approval.rerequest."<bot>"] cmd` (if set; 60s limit, shell-quoted `{pr}`, `{head_sha}`, `{task}`, `{repo}`, `{tasks_file}`) runs once per head to trigger bots that do not run on push.
+- With `[approval] feedback` (`"humans"`, `"bots"`, `"all"` or `"none"`, default `"humans"`), unresolved review threads from authors in scope (plus a bot's `CHANGES_REQUESTED` review body on the head) move the task to `fix_needed` and emit `feedback_found` (or `ask` with `kind: feedback_found` when `[checks] on_fail = "ask"`, or `kind: push_clears_approval` under the approval guard).
+- Fail closed: unreadable review or thread data blocks immediately (`event: blocked`, `why: unreadable_reviews` or `unreadable_threads`) and never passes.
+
 **Events.** `checks_passed` (no pr.md rule: `status=done` and the cost line), `checks_failed` (the
-failing checks), `pr_rule_ready` (a pr.md rule applies to green checks), `merged`, `closed`,
-`head_moved`, `conflict`, `no_checks`, and `ask` with `kind: push_clears_approval` in place of a
-failure on an approved PR that a push would clear, or `kind: checks_failed` when `[checks] on_fail`
-is `ask`. A `pr_rule` or `fix_needed` stage repeats its event while no other task runs in the same
-repo. The merge events (`ready`, `dequeued`, `main_passed`, `main_failed`) are below.
+failing checks), `feedback_found` (unresolved in-scope threads and bot `CHANGES_REQUESTED` bodies),
+`pr_rule_ready` (a pr.md rule applies after checks, bots and feedback are clean), `merged`, `closed`,
+`head_moved`, `conflict`, `no_checks`, `bot_timeout`, `blocked` (`unreadable_reviews` or
+`unreadable_threads`), and `ask` with `kind: push_clears_approval` in place of a
+failure or feedback round on an approved PR that a push would clear, or `kind: checks_failed` /
+`feedback_found` when `[checks] on_fail` is `ask`. A `pr_rule` or `fix_needed` stage repeats its event
+while no other task runs in the same repo. The merge events (`ready`, `dequeued`, `main_passed`,
+`main_failed`) are below.
 
 **Sidecars.** Each watched task has `plans/<prefix>-handoffs/.T<n>.watch.json`, written atomically:
-the head SHA and when it was seen, the stage (`checks`, `pr_rule`, `fix_needed`, `fixing`, `done`,
-`queued`, `main_ci`, `merged`), fix rounds, once-only marks (`handled_shas`, `no_checks_alerted_sha`,
-`ready_notified_sha`, ...), the board's
+the head SHA and when it was seen, the stage (`checks`, `bot_review`, `pr_rule`, `fix_needed`, `fixing`,
+`done`, `queued`, `main_ci`, `merged`), fix rounds, once-only marks (`handled_shas`, `handled_comments`,
+`rerequested_shas`, `no_checks_alerted_sha`, `bot_timeout_sha`, `ready_notified_sha`, `on_ready_pr`,
+`on_merged_sha`, ...), the board's
 summary, and events found but not yet printed (`pending_events`). A mark is set only for the event
 actually printed; the next call prints a queued event before it polls again.
 
@@ -220,10 +233,20 @@ on the task's branch blocks: the kit never pushes to it.
 
 ## hsk fix
 
-`hsk fix <tasks> T<n> [--yes]` starts one worker for one fix round after `checks_failed` or
-`pr_rule_failed`. It writes the failed checks' log to `T<n>-gate.log` and its tail to
-`T<n>-gate.tail.log`, and resumes the task's session if its transcript changed in the last 5 minutes. The worker fixes,
-commits and pushes to the PR's own branch only; it never comments, reviews, merges or force-pushes.
+`hsk fix <tasks> T<n> [--yes]` starts one worker for one fix round after `checks_failed`,
+`pr_rule_failed` or `feedback_found`. On failed checks it writes the log to `T<n>-gate.log` and its tail to
+`T<n>-gate.tail.log`, and when a failing check's link host matches `[ci."<host>"]` in `pr.toml` it includes
+`hint` and the last 40 lines of `log` (plain shell command, 60s limit, no MCP calls) in the fix message.
+On `feedback_found` it includes each thread's author, path, line, URL and body (and any bot
+`CHANGES_REQUESTED` review body). When `pr.toml` sets `[fix]` (`instructions`, `instructions_file`,
+`feedback_instructions`, `feedback_instructions_file`, `checks_instructions`, `checks_instructions_file`),
+their expanded text (`{pr}`, `{head_sha}`, `{branch}`, `{task}`, `{repo}`, `{tasks_file}`) is appended to
+the fix message; a missing file fails closed. It resumes the task's session if its transcript changed in
+the last 5 minutes. The worker fixes, commits and pushes to the PR's own branch only; it never reviews,
+merges or force-pushes. On a review-feedback round it may reply to a thread, and may resolve a thread only
+when its author is in `[approval] bots` and only after pushing the fix; it never resolves a human's thread
+(addressed human threads do not re-trigger `feedback_found` on the new head unless new feedback arrives, and
+`ready` waits until the human resolves them).
 The coordinator waits on it and settles it like any worker. A round that pushed sets the task back to
 `waiting` for the watcher. A round that pushed nothing, exited, went silent or timed out blocks the
 task: no retry, triage or escalation on a pushed branch.
@@ -260,11 +283,17 @@ coordinator keeps `hsk watch` running.
 
 ## ready
 
-For a `done` task whose PR is not merged, `hsk watch` emits `{"event":"ready","task","pr","sha",
-"effective_merge"}` once per head SHA when the counted checks passed on that head, the PR has no merge
-conflict and `[approval] require` is met (`forge`: the forge says approved; `none`: no wait). It fires
+For a `done` task whose PR is not merged, once the counted checks pass on the current head, the PR has no
+merge conflict, `[approval] bots` have reviewed that head and there are no unresolved in-scope threads,
+`hsk watch` runs `[hooks] on_ready` once per PR (if set; shell-quoted `{task}`, `{repo}`, `{pr}`,
+`{head_sha}`, `{tasks_file}`, 60s limit; failure logs `on_ready_failed` and does not block) before the
+merge decision. When `[approval] require` is also met (`forge`: the forge says approved; `none`: no wait),
+it emits `{"event":"ready","task","pr","sha","effective_merge"}` once per head SHA. It fires
 for every policy, `never` included; the coordinator acts on `effective_merge` from the event. A new
-head after a fix push is a new `ready` once it is green.
+head after a fix push is a new `ready` once it is green and clean, without re-running `on_ready`.
+When the kit records a merge (at once, or after `main_passed` under `main_ci`), `[hooks] on_merged` runs
+once with `{task}`, `{repo}`, `{pr}`, `{merge_sha}`, `{tasks_file}`; failure logs `on_merged_failed` and
+does not block.
 
 ## hsk merge
 

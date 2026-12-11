@@ -39,6 +39,7 @@ CHECK_CONCLUSION = (None, "ACTION_REQUIRED", "TIMED_OUT", "CANCELLED", "FAILURE"
                     "SKIPPED", "STARTUP_FAILURE", "STALE")
 STATUS_STATE = ("EXPECTED", "ERROR", "FAILURE", "PENDING", "SUCCESS")
 QUEUE_STATE = ("QUEUED", "AWAITING_CHECKS", "MERGEABLE", "UNMERGEABLE", "LOCKED")
+REVIEW_STATE = ("PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED")
 FORBIDDEN = "Resource not accessible by personal access token"
 
 
@@ -50,8 +51,11 @@ def pr(url, **over):
     rec = {"id": "PR_%d" % num, "number": num, "url": url, "state": "OPEN", "mergedAt": None, "mergeCommit": None,
            "headRefOid": "a" * 40, "headRefName": "feature", "baseRefName": "main", "mergeable": "MERGEABLE",
            "mergeStateStatus": "CLEAN", "reviewDecision": None, "isMergeQueueEnabled": False,
-           "mergeQueueEntry": None, "latestReviews": [], "contexts": [], "timeline": ["PullRequestCommit"]}
+           "mergeQueueEntry": None, "latestReviews": None, "reviews": None, "contexts": [],
+           "timeline": ["PullRequestCommit"]}
     rec.update(over)
+    if rec.get("latestReviews") is None and rec.get("reviews") is None:
+        rec["latestReviews"] = []
     return rec
 
 
@@ -65,8 +69,24 @@ def status_context(context, state="SUCCESS", required=False, url=None):
             "targetUrl": url or "https://ci.example/build/1", "isRequired": required}
 
 
-def review(login, state="APPROVED", bot=False):
-    return {"state": state, "author": {"login": login, "__typename": "Bot" if bot else "User"}}
+def review(login, state="APPROVED", bot=False, commit=None, body="", url=None):
+    rec = {"state": state, "author": {"login": login, "__typename": "Bot" if bot else "User"}}
+    if commit is not None:
+        rec["commit"] = {"oid": commit}
+    if body:
+        rec["body"] = body
+    if url is not None:
+        rec["url"] = url
+    return rec
+
+
+def thread(author, body="fix", path="a.py", line=1, bot=False, resolved=False, url=None, id=None):
+    return {"id": id or ("PRRT_%s_%s" % (path, line)), "isResolved": resolved, "path": path, "line": line,
+            "originalLine": line, "comments": [{"body": body,
+                                                "url": url or ("https://github.com/owner/repo/pull/1#c_%s_%s"
+                                                               % (path, line)),
+                                                "author": {"login": author,
+                                                           "__typename": "Bot" if bot else "User"}}]}
 
 
 # The fake itself.
@@ -126,6 +146,44 @@ def find_pr(s, host, v):
     return url, s.get("prs", {}).get(url)
 
 
+def latest_reviews_of(nodes):
+    """GitHub's latestReviews from a chronological review list: latest opinionated review per author, else
+    their latest COMMENTED review; PENDING is omitted; None passes through for unreadable-node tests."""
+    by_author, order, nulls = {}, [], []
+    for r in (nodes or []):
+        if r is None:
+            nulls.append(None)
+            continue
+        state = r.get("state")
+        if state == "PENDING":
+            continue
+        login = (r.get("author") or {}).get("login") or ""
+        prev = by_author.get(login)
+        if prev is None:
+            order.append(login)
+            by_author[login] = r
+        elif state != "COMMENTED" or prev.get("state") == "COMMENTED":
+            by_author[login] = r
+    return [by_author[k] for k in order] + nulls
+
+
+def review_conn(nodes, field, errors):
+    if nodes == "FORBIDDEN":
+        errors.append({"type": "FORBIDDEN", "path": ["repository", "pullRequest", field], "message": FORBIDDEN})
+        return None
+    out = []
+    for i, r in enumerate(nodes or []):
+        if r is None:
+            errors.append({"type": "FORBIDDEN", "path": ["repository", "pullRequest", field, "nodes", i],
+                           "message": FORBIDDEN})
+            out.append(None)
+            continue
+        if r.get("state") not in REVIEW_STATE:
+            raise Bad("bad review state %s" % r.get("state"))
+        out.append(r)
+    return {"nodes": out}
+
+
 def snapshot(s, host, v, query, errors):
     url, p = find_pr(s, host, v)
     if p is None:
@@ -143,7 +201,14 @@ def snapshot(s, host, v, query, errors):
                            "message": FORBIDDEN})
             return {"repository": {"pullRequest": None}}
         node["isMergeQueueEnabled"] = p.get("isMergeQueueEnabled")
-    node["latestReviews"] = {"nodes": p.get("latestReviews", [])}
+    raw_latest, raw_all = p.get("latestReviews"), p.get("reviews")
+    if raw_all is None:
+        raw_all = [] if raw_latest == "FORBIDDEN" else (raw_latest or [])
+    if raw_latest is None:
+        raw_latest = "FORBIDDEN" if raw_all == "FORBIDDEN" else latest_reviews_of(raw_all)
+    node["latestReviews"] = review_conn(raw_latest, "latestReviews", errors)
+    if "reviews(" in query:
+        node["reviews"] = review_conn(raw_all, "reviews", errors)
     where = ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup"]
     node["commits"] = {"nodes": [{"commit": {"oid": p.get("headRefOid"),
                                              "statusCheckRollup": rollup(p.get("contexts"), query, errors, where)}}]}
@@ -177,12 +242,44 @@ def branch_rules(s, host, v, errors):
     return {"repository": {"pullRequest": {"baseRef": base} if p is not None else None}}
 
 
-def threads(s, host, v):
+def threads(s, host, v, errors):
     url, p = find_pr(s, host, v)
     if p is None and url not in s.get("threads", {}):
         return {"repository": {"pullRequest": None}}
-    nodes = [dict(t, comments={"nodes": t.get("comments", [])}) for t in s.get("threads", {}).get(url, [])]
+    raw = s.get("threads", {}).get(url, [])
+    if raw == "FORBIDDEN":
+        errors.append({"type": "FORBIDDEN", "path": ["repository", "pullRequest", "reviewThreads"],
+                       "message": FORBIDDEN})
+        return {"repository": {"pullRequest": {"reviewThreads": None}}}
+    nodes = []
+    for i, t in enumerate(raw):
+        if t is None:
+            errors.append({"type": "FORBIDDEN", "path": ["repository", "pullRequest", "reviewThreads", "nodes", i],
+                           "message": FORBIDDEN})
+            nodes.append(None)
+        elif t.get("comments") == "FORBIDDEN":
+            errors.append({"type": "FORBIDDEN",
+                           "path": ["repository", "pullRequest", "reviewThreads", "nodes", i, "comments"],
+                           "message": FORBIDDEN})
+            nodes.append(dict(t, comments=None))
+        else:
+            nodes.append(dict(t, comments={"nodes": t.get("comments", [])}))
     return {"repository": {"pullRequest": {"reviewThreads": {"nodes": nodes}}}}
+
+
+def resolve_thread(s, v, errors):
+    tid = v.get("id") or v.get("threadId")
+    for items in s.get("threads", {}).values():
+        if not isinstance(items, list):
+            continue
+        for t in items:
+            if isinstance(t, dict) and t.get("id") == tid:
+                t["isResolved"] = True
+                s.setdefault("resolved_threads", []).append(tid)
+                return {"resolveReviewThread": {"thread": {"id": tid, "isResolved": True}}}
+    errors.append({"type": "NOT_FOUND", "path": ["resolveReviewThread"],
+                   "message": "Could not resolve to a node with the global id of '%s'" % tid})
+    return {"resolveReviewThread": None}
 
 
 def enqueue(s, v, errors):
@@ -239,7 +336,9 @@ def graphql(s, args):
     elif op == "BranchRules":
         data = branch_rules(s, host, v, errors)
     elif op == "ReviewThreads":
-        data = threads(s, host, v)
+        data = threads(s, host, v, errors)
+    elif op == "ResolveReviewThread":
+        data = resolve_thread(s, v, errors)
     elif op == "EnqueuePullRequest":
         data = enqueue(s, v, errors)
     else:

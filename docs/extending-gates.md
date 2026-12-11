@@ -4,9 +4,10 @@ A task with `gate pr` is done when its PR's CI checks pass. `hsk watch` follows 
 an agent, so plain CI gating needs no rule file at all.
 
 You can add an optional rule, `pr.md`, for what CI cannot check: say, "the description says what
-changed and why". It runs once, after the checks are green, in a fresh agent started by
-`hsk pr-rule`. It is never a CI wait. The kit ships the contract for that rule, not the rule itself.
-Your rule stays out of the repo.
+changed and why". It runs once, after the checks are green (and any bots and review feedback configured
+in `pr.toml` are clean), in a fresh agent started by `hsk pr-rule`. It is never a CI wait or a bot-review
+wait: waiting on review bots and routing review comments to fix rounds belong in `pr.toml`, not `pr.md`.
+The kit ships the contract for that rule, not the rule itself. Your rule stays out of the repo.
 
 ## Where the rule lives
 
@@ -100,8 +101,8 @@ A fuller example for GitHub's `gh`, to copy as is, is [examples/gates/pr.md](../
 - Say how to check each condition, with a command the agent can run. A rule that only says "it is ready"
   gets an agent guessing.
 - End with the two exact reply forms, `gate: pass` and `gate: fail <why>`. The run skill looks for them.
-- Check something CI cannot. Do not ask the agent to wait for checks, poll, comment on or merge the PR:
-  the checks are already green when the rule runs.
+- Check something CI cannot. Do not ask the agent to wait for checks, wait for a review bot, poll, comment
+  on or merge the PR: checks and bot reviews are already handled by `hsk watch` and `pr.toml` before the rule runs.
 - Do not put a secret or a token in the rule. It is read by an agent and sent to its terminal.
 - Keep the rule on your machine. It can hold employer-specific commands and endpoints, so it does not belong in
   this repo.
@@ -109,9 +110,12 @@ A fuller example for GitHub's `gh`, to copy as is, is [examples/gates/pr.md](../
 ## pr.toml: the PR policy
 
 `pr.md` is a check an agent runs once. `pr.toml` is settings that `hsk watch`, `hsk fix` and `hsk merge`
-read themselves, with no agent and no tokens: which checks must pass, whether a fix round needs your
-yes, whether an approval is needed, how the kit merges, whether it waits for the merge commit's CI,
-and how long each wait may take. With no `pr.toml`, every key has its default.
+read themselves, with no agent and no tokens while waiting: which checks must pass, which review bots must
+review each head SHA (`[approval] bots`, `[timing] bot_review`, `[approval.rerequest."<bot>"]`), whose review
+comments route to a fix round (`[approval] feedback`), CI host log hints (`[ci."<host>"]`), post-clean and
+post-merge hooks (`[hooks] on_ready`, `on_merged`), extra machine-local `hsk fix` instructions (`[fix]`),
+whether an approval is needed, how the kit merges, and how long each wait may take. With no `pr.toml`,
+every key has its default.
 
 It is found the same way as `pr.md`, with the name `pr.toml`:
 
@@ -130,7 +134,7 @@ How it differs from `pr.md`:
   `tasks next` and `hsk merge` with the key named. Nothing falls back to a looser default.
 - It can only tighten merge authority. The task line's `merge` says who may merge (omitted means
   `never`); `[merge] policy` can lower that, never raise it.
-- The two work together: `pr.toml` decides which checks count, then `pr.md` runs once on the green PR.
+- The two work together: `pr.toml` decides which checks, review bots and review feedback count (waiting at zero tokens and routing feedback to `hsk fix`), then `pr.md` runs once on the clean, green PR.
 
 Every key, with its default, is in [examples/gates/pr.toml](../examples/gates/pr.toml). Some keys are read
 but not acted on yet; the example marks them.
