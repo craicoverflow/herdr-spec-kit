@@ -49,7 +49,8 @@ The only code that parses or writes task lines. Standard library only, Python 3.
 
 JSON goes to stdout, errors to stderr. Exit codes: 0 ok, 1 usage error or unknown task,
 2 grammar or lint errors, 3 tasks file not approved (next only), 4 git refused (branch, restore, reset),
-5 the gate or verify command failed (gate, verify). Runner key `triage` is one of brief, environment, flaky, capability
+5 the gate or verify command failed (gate, verify). `verify` prints `result` pass, fail or unknown (also exit 5, never
+recorded as `verified`): unknown when the command exits 75 (cannot evaluate) or `--timeout` fires (`timed_out`). Runner key `triage` is one of brief, environment, flaky, capability
 (empty clears it); `cost` copies it into the ledger line. `cost` appends one line to the ledger
 ($XDG_STATE_HOME/herdr-spec-kit/ledger.jsonl) and exits 0, also when the transcript is missing.
 """
@@ -1450,6 +1451,11 @@ def cmd_reset(tf, tid):
 
 def run_check(tf, t, command, suffix, timeout):
     """Run a shell command in the task's repo, output to <handoffs>/T<n>-<suffix>.log."""
+    return run_timed(tf, t, command, suffix, timeout)[:2]
+
+
+def run_timed(tf, t, command, suffix, timeout):
+    """Like `run_check`, and also say whether the timeout fired, which the exit code (124) cannot."""
     log = os.path.join(os.path.dirname(tf.handoff_path(t)), "%s-%s.log" % (t.id, suffix))
     os.makedirs(os.path.dirname(log), exist_ok=True)
     cwd = tf.repo_abs(t.get("repo"))
@@ -1459,16 +1465,18 @@ def run_check(tf, t, command, suffix, timeout):
         # Its own process group, so a timeout also ends what the command started.
         proc = subprocess.Popen(["bash", "-c", command], cwd=cwd, stdin=subprocess.DEVNULL,
                                 stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+        timed_out = False
         try:
             code = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
-            code = 124
-    return code, log
+            code, timed_out = 124, True
+    return code, log, timed_out
 
 
 TAIL_LINES = 80
+EX_TEMPFAIL = 75  # a verify command exits with this when it cannot evaluate
 ERROR_RE = re.compile(r"error|fail|traceback|exception|assert|panic|not found|denied|ENOSPC", re.I)
 
 
@@ -1726,23 +1734,38 @@ def pr_toml(tf, t, gate_file=None):
     return {k: settings[k] for k in order}, found["source"], path
 
 
+def verify_result(code, timed_out):
+    """`unknown` means the check could not be evaluated; it is never a pass."""
+    if timed_out or code == EX_TEMPFAIL:
+        return "unknown"
+    return "pass" if code == 0 else "fail"
+
+
 def cmd_verify(tf, tid, timeout):
-    """Run a task's post-merge verify command; record `verified` on a pass."""
+    """Run a task's post-merge verify command; record `verified` on a pass only."""
     if tf.errors:
         return fail_grammar(tf)
     t = tf.task(tid)
     verify = t.get("verify") or ""
     if not verify.startswith("cmd:") or verify == "cmd:":
         raise Usage("%s has no verify segment" % tid)
-    code, log = run_check(tf, t, verify[4:], "verify", timeout)
-    if code != 0:
-        print("tasks.py: verify failed for %s (exit %d); log: %s" % (tid, code, log), file=sys.stderr)
-        emit({"passed": False, "exit": code, "log": log})
+    code, log, timed_out = run_timed(tf, t, verify[4:], "verify", timeout)
+    result = verify_result(code, timed_out)
+    outcome = {"result": result, "timed_out": timed_out, "passed": result == "pass", "exit": code, "log": log}
+    if result != "pass":
+        if timed_out:
+            what = "unknown for %s (timed out after %ds)" % (tid, timeout)
+        elif result == "unknown":
+            what = "unknown for %s (exit %d: cannot evaluate)" % (tid, code)
+        else:
+            what = "failed for %s (exit %d)" % (tid, code)
+        print("tasks.py: verify %s; log: %s" % (what, log), file=sys.stderr)
+        emit(outcome)
         return 5
     stamp = now_utc().strftime(TIME_FMT)
     t = tf.update(tid, lambda ln: ln.put("verified", stamp))
     out = tf.obj(t)
-    out.update({"passed": True, "exit": 0, "log": log})
+    out.update(outcome)
     emit(out)
     return 0
 

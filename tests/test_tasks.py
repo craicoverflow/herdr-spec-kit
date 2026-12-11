@@ -1231,6 +1231,64 @@ class Verify(unittest.TestCase):
         self.assertEqual((code, out["exit"]), (5, 124))
 
 
+class VerifyOutcomes(unittest.TestCase):
+    """`verify` records pass, fail or unknown. Unknown blocks like a failure."""
+
+    BASE = "repo . · tier haiku · gate pr · "
+
+    def verify(self, command, *args):
+        body = (
+            line(1, self.BASE + "verify cmd:%s · pr https://x/1 · status done · merged 2026-12-11T10:00:00Z"
+                 % command, checked=True)
+            + line(2, "needs T1@verified · " + self.BASE + "status pending")
+        )
+        fx = Fixture(self, body)
+        code, out, err = run("verify", fx.path, "T1", *args)
+        return fx, code, out, err
+
+    def assert_blocked(self, fx):
+        _, task, _ = run("get", fx.path, "T1")
+        self.assertIsNone(task["verified"])
+        _, out, _ = run("next", fx.path)
+        self.assertEqual((out["state"], out["task"]), ("wait", None))
+
+    def test_exit_75_is_unknown(self):
+        fx, code, out, err = self.verify("exit 75")
+        self.assertEqual((code, out["result"], out["timed_out"]), (5, "unknown", False))
+        self.assertEqual((out["passed"], out["exit"]), (False, 75))
+        self.assertEqual(err.strip(), "tasks.py: verify unknown for T1 (exit 75: cannot evaluate); log: " + out["log"])
+        self.assert_blocked(fx)
+
+    def test_runner_timeout_is_unknown(self):
+        fx, code, out, err = self.verify("sleep 30", "--timeout", "1")
+        self.assertEqual((code, out["result"], out["timed_out"]), (5, "unknown", True))
+        self.assertEqual((out["passed"], out["exit"]), (False, 124))
+        self.assertEqual(err.strip(), "tasks.py: verify unknown for T1 (timed out after 1s); log: " + out["log"])
+        self.assert_blocked(fx)
+
+    def test_other_non_zero_exits_fail(self):
+        for status in (1, 124):
+            fx, code, out, err = self.verify("exit %d" % status)
+            self.assertEqual((code, out["result"], out["timed_out"]), (5, "fail", False), status)
+            self.assertEqual((out["passed"], out["exit"]), (False, status))
+            self.assertEqual(err.strip(),
+                             "tasks.py: verify failed for T1 (exit %d); log: %s" % (status, out["log"]))
+            self.assert_blocked(fx)
+
+    def test_exit_0_passes(self):
+        fx, code, out, err = self.verify("true")
+        self.assertEqual((code, out["result"], out["timed_out"], err), (0, "pass", False, ""))
+        self.assertIsNotNone(out["verified"])
+        _, out, _ = run("next", fx.path)
+        self.assertEqual((out["state"], out["task"]["id"]), ("ready", "T2"))
+
+    def test_gate_treats_exit_75_as_any_failure(self):
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate cmd:exit 75 · status running"))
+        code, out, _ = run("gate", fx.path, "T1")
+        self.assertEqual((code, out["passed"], out["exit"]), (5, False, 75))
+        self.assertEqual(sorted(out), ["exit", "log", "passed", "tail"])
+
+
 class TasksLock(unittest.TestCase):
     """Writes take plans/.<prefix>.tasks.lock and re-read the file, so concurrent writers both land."""
 
