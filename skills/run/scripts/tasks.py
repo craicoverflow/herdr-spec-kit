@@ -531,6 +531,7 @@ def cmd_next(tf, merged):
         "verify_pending": verify_pending,
         "merge_watch": watching,
         "pending": len(pending),
+        "inbox": read_inbox(tf),
     })
     return 0
 
@@ -1927,6 +1928,17 @@ def ledger_path():
     return os.path.join(base, "herdr-spec-kit", "ledger.jsonl")
 
 
+def inbox_path(prefix):
+    """The run's inbox: the one stop that needs the person, written by hsk tick, cleared by their answer."""
+    return os.path.join(os.path.dirname(ledger_path()), "runs", prefix, "inbox.json")
+
+
+def read_inbox(tf):
+    """{event, task, kind, say, time}, or None."""
+    d = read_json(inbox_path(tf.prefix))
+    return d if isinstance(d, dict) and d else None
+
+
 def cmd_cost(tf, tid, result):
     if tf.errors:
         return fail_grammar(tf)
@@ -2090,6 +2102,9 @@ def board_lines(tf):
             elif t.get("pr"):
                 waits[t.id] = "PR " + t.get("pr")
     out = [run_header(tf)]
+    inbox = read_inbox(tf)
+    if inbox and inbox.get("say"):
+        out[0] += "  inbox: %s" % inbox["say"]
     for t in tasks:
         cost, pct = live_cost(tf, t, dollars, seen)
         ctx = "-" if pct is None else "%d" % round(pct)

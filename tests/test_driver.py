@@ -469,5 +469,160 @@ class Merge(WatchCase):
         self.assertEqual(code, 1)
 
 
+RUNNING = "repo . · tier haiku · effort low · gate cmd:true · status running · term f1 · owner tick · attempts haiku:low"
+
+
+class Tick(WatchCase):
+    """hsk tick outside Herdr: HC_TERMINAL_ID unset, so workers start with --no-parent and owner tick."""
+
+    def setUp(self):
+        super().setUp()
+        self.e.env.update(HSK_POLL="0.01", HSK_START_SECONDS="0.3", HC_TERMINAL_ID=None)
+        self.inbox = os.path.join(self.e.state, "herdr-spec-kit", "runs", "p", "inbox.json")
+
+    def tick(self):
+        code, out, err = self.e.hsk("tick", self.tasks)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("HcError", err)
+        return out
+
+    def hc(self, **kv):
+        with open(self.hc_state) as f:
+            s = json.load(f)
+        s.update(kv)
+        write(self.hc_state, json.dumps(s))
+
+    def live_worker(self, report_status):
+        """T1's worker f1, its turn ended, with a report marker of `report_status`."""
+        import time
+        self.hc(terminals={"f1": {"name": "t1-t1", "argv": [], "cwd": None, "parent": None, "notify": False,
+                                  "state": "live", "status": "done", "kind": None, "msg": None, "turn": 1}})
+        write(os.path.join(self.handoffs, ".T1.wait.json"),
+              json.dumps({"kind": "report", "turn": 0, "since_ts": time.time() - 5}))
+        write(os.path.join(self.handoffs, "T1.md"),
+              "# T1 handoff\n**Status:** %s\n**PR:** none\n**What changed:** x\n" % report_status)
+        write(os.path.join(self.handoffs, ".T1.report"), json.dumps({"status": report_status, "ts": time.time()}))
+
+    def tasks_py(self, *args):
+        import subprocess
+        scripts = os.path.join(os.path.dirname(HERE), "skills", "run", "scripts")
+        env = {k: v for k, v in self.e.env.items() if v is not None}
+        p = subprocess.run([sys.executable, os.path.join(scripts, "tasks.py")] + list(args), capture_output=True,
+                           text=True, env=env)
+        return p.returncode, p.stdout
+
+    def test_a_ready_task_starts_with_no_parent_and_owner_tick(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.hc(rules=[{"on": "run", "status": "working"}])
+        out = self.tick()
+        self.assertEqual((out["state"], out["step"], out["task"]), ("stepped", "dispatch", "T1"))
+        argv = self.hc_runs()[0]["argv"]
+        self.assertIn("--no-parent", argv)
+        self.assertNotIn("--parent", argv)
+        self.assertEqual(argv[argv.index("--label") + 1], "hsk.run=p")
+        self.assertIn("Coordinator: tick.", argv[-1])
+        self.assertTrue(any(a.startswith("HSK=") for a in argv))
+        with open(self.hc_state) as f:
+            term = json.load(f)["terminals"]["f1"]
+        self.assertEqual((term["parent"], term["labels"]), (None, {"hsk.run": "p"}))
+        t = self.task(1)
+        self.assertEqual((t.get("status"), t.get("owner"), t.get("term")), ("running", "tick", "f1"))
+        self.assertEqual([(e["by"], e["step"], e["task"]) for e in self.events() if e.get("by") == "tick"],
+                         [("tick", "dispatch", "T1")])
+
+    def test_a_held_lock_is_busy(self):
+        import fcntl
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        with open(os.path.join(self.plans, ".p.tick.lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(self.tick(), {"state": "busy"})
+        self.assertEqual(self.hc_runs(), [])
+
+    def test_a_paused_run_does_nothing(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        write(os.path.join(self.plans, ".p.pause"), "")
+        self.assertEqual(self.tick(), {"state": "paused"})
+        self.assertEqual(self.hc_runs(), [])
+
+    def test_a_blocked_worker_writes_the_inbox(self):
+        self.tasksfile([RUNNING])
+        self.live_worker("blocked")
+        out = self.tick()
+        self.assertEqual((out["state"], out["step"], out["task"]), ("stepped", "blocked", "T1"))
+        self.assertEqual(self.task(1).get("status"), "blocked")
+        with open(self.inbox) as f:
+            inbox = json.load(f)
+        self.assertEqual((inbox["event"], inbox["task"], inbox["kind"]), ("blocked", "T1", "blocked"))
+        self.assertTrue(inbox["say"] and inbox["time"])
+        self.assertIn(("tick", "blocked", "T1"), [(e["by"], e.get("step"), e["task"]) for e in self.events()])
+        code, out = self.tasks_py("next", self.tasks)
+        self.assertEqual(json.loads(out)["inbox"], inbox)
+        code, out = self.tasks_py("board", self.tasks)
+        self.assertIn(inbox["say"], out.splitlines()[0])
+        # Nothing new to do: the run waits on the person.
+        self.assertEqual(self.tick()["state"], "idle")
+
+    def test_no_inbox_is_null(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        code, out = self.tasks_py("next", self.tasks)
+        self.assertIsNone(json.loads(out)["inbox"])
+
+    def test_a_worker_step_and_an_ask_ready_both_happen_over_two_ticks(self):
+        self.tasksfile([RUNNING, waiting(2, "done") + " · merge ask"])
+        self.pr_records({2: dict(contexts=self.green(), reviewDecision="APPROVED")})
+        self.live_worker("done")
+        out = self.tick()
+        self.assertEqual((out["step"], out["task"]), ("settle", "T1"))
+        self.assertEqual(self.task(1).get("status"), "done")
+        self.assertFalse(os.path.exists(self.inbox))
+        self.assertEqual([q["event"]["event"] for q in self.sidecar(2)["pending_events"]], ["ready"])
+        out = self.tick()
+        self.assertEqual((out["step"], out["task"]), ("ask", "T2"))
+        with open(self.inbox) as f:
+            inbox = json.load(f)
+        self.assertEqual((inbox["event"], inbox["task"], inbox["kind"]), ("ready", "T2", "merge"))
+        self.assertEqual(self.sidecar(2)["pending_events"], [])
+        self.assertEqual(self.tick(), {"state": "idle"})
+
+    def test_answer_clears_the_inbox(self):
+        self.tasksfile([RUNNING])
+        self.live_worker("blocked")
+        self.tick()
+        self.assertTrue(os.path.exists(self.inbox))
+        code, out, err = self.e.hsk("answer", self.tasks, "T1", stdin="use the other API")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(os.path.exists(self.inbox))
+
+    def test_the_pr_rule_turn_starts_on_one_tick_and_is_collected_on_a_later_one(self):
+        import time
+        write(os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.md"), "The description of {pr} says why.\n")
+        self.tasksfile([waiting(1)])
+        self.pr_records({1: dict(contexts=self.green(), headRefName="p/T1")})
+        self.set_sidecar(1, stage="checks", head_sha=SHA)
+        self.hc(rules=[{"on": "run", "match": "Evaluate this rule once", "status": "working"}])
+        out = self.tick()
+        self.assertEqual((out["step"], out["task"], out["event"]), ("pr_rule_start", "T1", "started"))
+        w = self.sidecar(1)
+        self.assertEqual((w["stage"], w["term"], w["pr_rule_head"]), ("pr_rule_running", "f1", SHA))
+        t = self.task(1)
+        self.assertEqual((t.get("status"), t.get("owner")), ("running", "tick"))
+        # Still working: nothing to collect, and the tick does not wait.
+        self.assertEqual(self.tick(), {"state": "idle"})
+        write(os.path.join(self.handoffs, "T1-gate.md"), "gate: pass says why\n")
+        write(os.path.join(self.handoffs, ".T1-gate.md.ok"), json.dumps({"gate": "pass", "ts": time.time()}))
+        with open(self.hc_state) as f:
+            s = json.load(f)
+        s["terminals"]["f1"].update(status="done", turn=1)
+        write(self.hc_state, json.dumps(s))
+        out = self.tick()
+        self.assertEqual((out["step"], out["event"]), ("pr_rule_collect", "checks_passed"))
+        self.assertEqual(self.task(1).get("status"), "done")
+        self.assertNotIn("term", self.sidecar(1))
+
+    def test_a_complete_run(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status done"])
+        self.assertEqual(self.tick(), {"state": "complete"})
+
+
 if __name__ == "__main__":
     unittest.main()
