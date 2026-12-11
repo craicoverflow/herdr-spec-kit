@@ -26,6 +26,7 @@ import os
 import shlex
 import subprocess
 import time
+import urllib.parse
 
 import forges
 import hsk
@@ -39,11 +40,11 @@ PR_RULE_MESSAGE = ("CI checks on {pr} are already green; do not wait, poll, comm
 
 
 RESUME_FRESH_SECONDS = 300
+CI_LOG_LINES = 40
 FIX_MESSAGE = ("Follow {kit}/skills/build/SKILL.md. Fix round {round} of {allowed} on PR {pr}: {what}. Brief: {brief}. "
-               "Handoff: {handoff}. Failure: {tail}. Fix the cause, then commit and push to {branch} only, the PR's "
-               "own branch. Never comment on, review or merge the PR, and never force-push. Update the handoff, then "
+               "Handoff: {handoff}. Failure: {tail}.{details} {rules} Update the handoff, then "
                "report with python3 \"$HSK\" finish {tasks} {tid} --status done < <handoff file>. Task: {tid}. "
-               "Coordinator: {me}.")
+               "Coordinator: {me}.{custom}")
 
 
 def log(key, tid, by="pr-rule", **record):
@@ -291,18 +292,76 @@ def write_cost(path, tid, w, result):
     w["cost_recorded_attempt"] = attempt_count(t)
 
 
-def failed_tail(tf, t, forge, pr, event):
-    """Write the failed checks (names, URLs, and each GitHub Actions run's failed-job log) to
-    T<n>-gate.log, and its trimmed tail to T<n>-gate.tail.log. Returns the tail's path."""
+def ci_spec_for(ci_table, url):
+    if not ci_table or not url:
+        return None
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    netloc = (parsed.netloc or "").lower()
+    for key, spec in ci_table.items():
+        k = key.lower()
+        if k and (k == host or k == netloc):
+            return spec
+    return None
+
+
+def run_ci_log(cmd, cwd, values):
+    """Run pr.toml's `[ci."<host>"] log` with shell-quoted placeholders (60s cap). Returns output text."""
+    for k, v in values.items():
+        cmd = cmd.replace("{%s}" % k, shlex.quote(str(v or "")))
+    try:
+        p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=WHEN_TIMEOUT,
+                           stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return "(ci log timed out after %ds)" % WHEN_TIMEOUT
+    except OSError as e:
+        return "(ci log failed: %s)" % e
+    text = (p.stdout or "") + (("\n" + p.stderr) if p.returncode != 0 and p.stderr else "")
+    text = text.strip()
+    if p.returncode != 0 and not text:
+        return "(ci log exited %d)" % p.returncode
+    return text
+
+
+def failed_tail(tf, t, forge, pr, event, ci_table=None, cwd=None):
+    """Write the failed checks (names, URLs, GitHub Actions failed-job logs, and matching `[ci."<host>"]`
+    hints and logs) to T<n>-gate.log, and its trimmed tail to T<n>-gate.tail.log. Returns (tail_path,
+    ci_notes_for_message)."""
     handoffs = os.path.dirname(tf.handoff_path(t))
     log_path = os.path.join(handoffs, "%s-gate.log" % t.id)
+    sha = event.get("sha") or ""
     lines = ["Failed checks on %s at %s:" % (pr, event.get("sha"))]
     runs = []
+    notes = []
+    seen_hints, seen_logs = set(), set()
     for c in event.get("failed") or []:
-        lines.append("- %s: %s" % (c.get("name"), c.get("url") or "no url"))
-        run = forge.run_id(c.get("url"))
+        name, url = c.get("name"), c.get("url")
+        lines.append("- %s: %s" % (name, url or "no url"))
+        run = forge.run_id(url)
         if run and run not in runs:
             runs.append(run)
+        spec = ci_spec_for(ci_table, url)
+        if not spec:
+            continue
+        vals = {"url": url or "", "name": name or "", "head_sha": sha}
+        if spec.get("hint"):
+            hint = spec["hint"]
+            for k, v in vals.items():
+                hint = hint.replace("{%s}" % k, v)
+            hint_line = "CI hint (%s): %s" % (name or "check", hint)
+            if hint_line not in seen_hints:
+                seen_hints.add(hint_line)
+                notes.append(hint_line)
+                lines.append("  " + hint_line)
+        if spec.get("log"):
+            log_key = (spec["log"], url or "", name or "")
+            if log_key not in seen_logs:
+                seen_logs.add(log_key)
+                text = run_ci_log(spec["log"], cwd, vals)
+                lines += ["", "# ci log (%s)" % (name or url), text.rstrip("\n")]
+                last_n = "\n".join(text.splitlines()[-CI_LOG_LINES:]).strip()
+                if last_n:
+                    notes.append("CI log (%s):\n%s" % (name or "check", last_n))
     for run in runs:
         try:
             text = forge.failed_log(run, pr)
@@ -310,7 +369,65 @@ def failed_tail(tf, t, forge, pr, event):
             text = "(no log: %s)" % e
         lines += ["", "# gh run view %s --log-failed" % run, text.rstrip("\n")]
     hsk.write_text(log_path, "\n".join(lines) + "\n")
-    return tasks.write_tail(log_path)
+    return tasks.write_tail(log_path), notes
+
+
+def feedback_tail(tf, t, pr, event):
+    """Write unresolved review threads and bot CHANGES_REQUESTED bodies to T<n>-gate.log and T<n>-gate.tail.log,
+    and return (tail_path, summary_text_for_message)."""
+    handoffs = os.path.dirname(tf.handoff_path(t))
+    log_path = os.path.join(handoffs, "%s-gate.log" % t.id)
+    items = []
+    for th in event.get("threads") or []:
+        who = "%s (bot)" % (th.get("author") or "bot") if th.get("bot") else (th.get("author") or "reviewer")
+        path = th.get("path") or "?"
+        loc = "%s:%s" % (path, th["line"]) if th.get("line") is not None else path
+        url = th.get("url") or "no url"
+        body = (th.get("body") or "").strip()
+        items.append("- %s at %s (%s): %s" % (who, loc, url, body))
+    for rv in event.get("reviews") or []:
+        who = rv.get("author") or "bot"
+        url = " (%s)" % rv["url"] if rv.get("url") else ""
+        body = (rv.get("body") or "").strip() or "(changes requested)"
+        items.append("- %s (CHANGES_REQUESTED)%s: %s" % (who, url, body))
+    body_text = "\n".join(["Review feedback on %s at %s:" % (pr, event.get("sha"))] + items)
+    hsk.write_text(log_path, body_text + "\n")
+    tail = os.path.join(handoffs, "%s-gate.tail.log" % t.id)
+    hsk.write_text(tail, body_text + "\n")
+    return tail, "Review feedback:\n" + "\n".join(items)
+
+
+def fix_instructions(tf, settings, toml_path, kind_ev, values):
+    """Custom [fix] instructions from pr.toml (inline and file-based), with placeholders expanded."""
+    table = (settings or {}).get("fix") or {}
+    pairs = [("instructions", table.get("instructions")), ("instructions_file", table.get("instructions_file"))]
+    if kind_ev == "feedback_found":
+        pairs += [("feedback_instructions", table.get("feedback_instructions")),
+                  ("feedback_instructions_file", table.get("feedback_instructions_file"))]
+    elif kind_ev == "checks_failed":
+        pairs += [("checks_instructions", table.get("checks_instructions")),
+                  ("checks_instructions_file", table.get("checks_instructions_file"))]
+    base_dir = os.path.dirname(toml_path) if toml_path else tf.dir
+    blocks = []
+    for key, val in pairs:
+        if not val:
+            continue
+        if key.endswith("_file"):
+            p = os.path.expanduser(val)
+            if not os.path.isabs(p):
+                p = os.path.join(base_dir, p)
+            try:
+                with open(p, encoding="utf-8") as f:
+                    text = f.read()
+            except OSError as e:
+                raise hsk.Fail("cannot read [fix] %s %s: %s" % (key, p, e.strerror))
+        else:
+            text = val
+        for k, v in values.items():
+            text = text.replace("{%s}" % k, str(v or ""))
+        if text.strip():
+            blocks.append(text.strip())
+    return blocks
 
 
 def fresh_session(session):
@@ -338,7 +455,7 @@ def fix(path, tid, cfg, yes=False):
     if not pr:
         raise hsk.Fail("%s has no pr" % tid)
     status = t.get("status")
-    if status not in ("waiting", "blocked"):
+    if status not in ("waiting", "blocked") and not (status == "done" and not t.get("merged")):
         raise hsk.Fail("%s is %s, not waiting or blocked" % (tid, status))
     forge = forges.forge_for(pr)
     snap = snapshot(pr)
@@ -351,7 +468,7 @@ def fix(path, tid, cfg, yes=False):
                 "why": "the PR is on %s, not the task's branch %s" % (snap.get("head_ref"), branch),
                 "say": "%s is on branch %s, not %s: the kit does not push to it. Fix it yourself."
                        % (pr, snap.get("head_ref"), branch)}
-    settings = tasks.pr_toml(tf, t)[0]
+    settings, _, toml_path = tasks.pr_toml(tf, t)
     w = watch.read_sidecar(tf, t)
     if (not yes and settings["checks"]["on_fail"] == "ask"
             and (w.get("stage_event") or {}).get("event") != "pr_rule_failed"):
@@ -360,6 +477,12 @@ def fix(path, tid, cfg, yes=False):
     if not yes and watch.push_guarded(snap, forge, pr, settings["approval"]):
         raise hsk.Fail("%s is approved and a push clears the approval; run hsk fix %s --yes only on the person's yes"
                        % (pr, tid))
+    event = w.get("stage_event") or {}
+    repo_abs = tf.repo_abs(t.get("repo")) or tf.dir
+    repo_cwd = repo_abs if os.path.isdir(repo_abs) else tf.dir
+    sha = event.get("sha") or snap.get("head_sha") or ""
+    custom_blocks = fix_instructions(tf, settings, toml_path, event.get("event"), {
+        "pr": pr, "head_sha": sha, "branch": branch, "task": tid, "repo": repo_abs, "tasks_file": tf.path})
     rounds = int(w.get("fix_rounds") or 0)
     allowed = settings["checks"]["max_fix_rounds"] + int(w.get("extra_fix_rounds") or 0)
     if rounds >= allowed and not yes:
@@ -377,19 +500,47 @@ def fix(path, tid, cfg, yes=False):
         w["extra_fix_rounds"] = int(w.get("extra_fix_rounds") or 0) + 1
         allowed += 1
         watch.write_sidecar(tf, t, w)
-    if status == "blocked":
+    if status in ("blocked", "done"):
         hsk.tset(path, tid, status="waiting")
         tf, t = hsk.load(path, tid)
 
-    event = w.get("stage_event") or {}
     handoffs = os.path.dirname(tf.handoff_path(t))
     tail = os.path.join(handoffs, "%s-gate.tail.log" % tid)
+    details = ""
+    rules = ("Fix the cause, then commit and push to %s only, the PR's own branch. Never comment on, review or merge "
+             "the PR, and never force-push." % branch)
     if event.get("event") == "checks_failed":
-        tail = failed_tail(tf, t, forge, pr, event) or tail
-        if w.get("fail_cost_sha") != event.get("sha"):
+        new_tail, ci_notes = failed_tail(tf, t, forge, pr, event, settings.get("ci"), repo_cwd)
+        tail = new_tail or tail
+        if ci_notes:
+            details = "\n" + "\n".join(ci_notes)
+        if w.get("cost_recorded_attempt") != attempt_count(t) and w.get("fail_cost_sha") != event.get("sha"):
             write_cost(path, tid, w, "fail")
             w["fail_cost_sha"] = event.get("sha")
         what = "its checks failed (%s)" % ", ".join(c.get("name") or "?" for c in event.get("failed") or [])
+    elif event.get("event") == "feedback_found":
+        tail, fb_text = feedback_tail(tf, t, pr, event)
+        details = "\n" + fb_text
+        if w.get("cost_recorded_attempt") != attempt_count(t) and w.get("fail_cost_sha") != event.get("sha"):
+            write_cost(path, tid, w, "fail")
+            w["fail_cost_sha"] = event.get("sha")
+        nt, nr = len(event.get("threads") or []), len(event.get("reviews") or [])
+        parts = []
+        if nt:
+            parts.append("%d review thread%s" % (nt, "" if nt == 1 else "s"))
+        if nr:
+            parts.append("%d review%s requesting changes" % (nr, "" if nr == 1 else "s"))
+        what = "review feedback (%s)" % (" and ".join(parts) or "comments")
+        bots = settings["approval"]["bots"]
+        if bots:
+            rules = ("Address the review feedback, then commit and push to %s only, the PR's own branch. You may "
+                     "reply to a review thread. You may resolve a thread only when its author is a listed bot (%s), "
+                     "and only after pushing the fix. Never resolve a human's thread. Never review or merge the PR, "
+                     "and never force-push." % (branch, ", ".join(bots)))
+        else:
+            rules = ("Address the review feedback, then commit and push to %s only, the PR's own branch. You may "
+                     "reply to a review thread. Never resolve a human's thread (do not resolve any thread on this "
+                     "round). Never review or merge the PR, and never force-push." % branch)
     elif event.get("event") == "pr_rule_failed":
         what = "its pr.md rule failed (%s)" % event.get("why")
     else:
@@ -407,10 +558,11 @@ def fix(path, tid, cfg, yes=False):
 
     tf, t = hsk.load(path, tid)
     o = tf.obj(t)
+    custom = ("\n" + "\n".join(custom_blocks)) if custom_blocks else ""
     message = FIX_MESSAGE.format(kit=hsk.KIT, round=rounds + 1, allowed=allowed, pr=pr, what=what, brief=o["brief"],
                                  handoff=o["handoff"] if o["handoff_exists"] else "none",
-                                 tail=tail if os.path.exists(tail) else "none", branch=branch, tasks=o["tasks"],
-                                 tid=tid, me=hsk.owner())
+                                 tail=tail if os.path.exists(tail) else "none", details=details, rules=rules,
+                                  tasks=o["tasks"], tid=tid, me=hsk.owner(), custom=custom)
     tier, effort = t.get("tier") or o["worker_tier"], t.get("effort") or o["effort"]
     advisor = o.get("attempt_advisor") or o["advisor"]
     resume = fresh_session(t.get("session"))
@@ -582,8 +734,15 @@ def settle_fix(path, tid):
     except hsk.Fail:
         head = None
     if head and w.get("head_sha") and head != w["head_sha"]:
+        prev = w.get("stage_event") or {}
+        if prev.get("event") == "feedback_found":
+            listed_bots = {watch.login_key(b) for b in tasks.pr_toml(tf, t)[0]["approval"]["bots"]}
+            for th in prev.get("threads") or []:
+                if not th.get("bot") and watch.login_key(th.get("author")) not in listed_bots:
+                    watch.apply_mark(w, {"handled_comments": watch.thread_key(th)})
         w.update(stage="checks", head_seen_at=hsk.stamp())
-        w.pop("stage_event", None)
+        for k in ("stage_event", "bot_seen_at", "bot_seen_sha", "bot_timeout_sha"):
+            w.pop(k, None)
         watch.write_sidecar(tf, t, w)
         watch.mark_kit_push(tf, t)
         hsk.tset(path, tid, status="waiting")
@@ -717,7 +876,7 @@ def fingerprint(tf):
         turn = None
         if t.get("status") == "running" and t.get("term"):
             turn = hsk.hcio.state(t.get("term"))[4]
-        parts.append([t.id, list(t.segments), w.get("snap_key"), w.get("main_ci_key"), turn])
+        parts.append([t.id, list(t.segments), w.get("snap_key"), w.get("threads_key"), w.get("main_ci_key"), turn])
     return hashlib.sha1(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
@@ -746,7 +905,8 @@ def idle_for(d, cfg):
 
 # Stops that need the person: tick writes them to the run's inbox.
 PERSON_EVENTS = ("blocked", "dialog", "trust", "ask", "closed", "head_moved", "conflict", "main_failed", "no_checks",
-                 "dequeued", "pr_stopped", "budget_cap", "over_budget", "merge_refused", "error", "idle")
+                 "bot_timeout", "dequeued", "pr_stopped", "budget_cap", "over_budget", "merge_refused", "error",
+                 "idle")
 # Watcher events whose record is the whole step.
 RECORD_ONLY = ("main_passed", "merged", "checks_passed")
 
@@ -881,7 +1041,7 @@ class Tick:
             if r[0] == "event":
                 return "pr_rule_start", r[1]
             return "pr_rule_start", {"event": "started", "task": tid, "term": r[1], "session": r[2]}
-        if name in ("checks_failed", "pr_rule_failed"):
+        if name in ("checks_failed", "pr_rule_failed", "feedback_found"):
             tf, t = hsk.load(path, tid)
             if tasks.pr_toml(tf, t)[0]["checks"]["on_fail"] == "fix":
                 return "fix", fix(path, tid, self.cfg)
@@ -1139,10 +1299,13 @@ def resume_task(path, tid):
             raise hsk.Fail("cannot read %s's head" % t.get("pr"))
         w.update(head_sha=head, head_seen_at=hsk.stamp(), stage="checks")
         w["handled_shas"] = [x for x in w.get("handled_shas") or [] if x.rpartition(":")[2] != head]
-        if w.get("no_checks_alerted_sha") == head:
-            w.pop("no_checks_alerted_sha")
+        if w.get("rerequested_shas"):
+            w["rerequested_shas"] = [x for x in w["rerequested_shas"] if x.rpartition(":")[2] != head]
+        for sha_key in ("no_checks_alerted_sha", "bot_timeout_sha"):
+            if w.get(sha_key) == head:
+                w.pop(sha_key)
         for k in ("stage_event", "expect_new_head", "term", "pr_rule_head", "pr_rule_since", "pr_rule_turn",
-                  "pr_rule_nudged"):
+                  "pr_rule_nudged", "bot_seen_at", "bot_seen_sha"):
             w.pop(k, None)
         watch.write_sidecar(tf, t, w)
         hsk.tset(path, tid, status="waiting")

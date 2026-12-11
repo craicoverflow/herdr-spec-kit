@@ -200,6 +200,34 @@ class Run(unittest.TestCase):
         self.assertFalse(out["cleared"])
         self.assertEqual(self.raw_sends(), [])
 
+    def test_handover_respects_configured_carry_thresholds_and_validates(self):
+        # Lower carry_max_pct (for example 35% below a 40% autoCompactWindow) clears at 36% instead of 55%.
+        self.e.config("[workers]\ncarry_max_pct = 35\n")
+        _, out = self.hand_over(record={"model": "Sonnet 5.5", "context_pct": 36, "context_tokens": 20000})
+        self.assertEqual((out["cleared"], out["clear_why"]), (True, "context 36% >= 35%"))
+        self.assertEqual(self.raw_sends(), ["/clear"])
+        # Raising carry_max_pct keeps 55% warm.
+        self.e.config("[workers]\ncarry_max_pct = 75\n")
+        _, out = self.hand_over(record={"model": "Sonnet 5.5", "context_pct": 60, "context_tokens": 20000})
+        self.assertFalse(out["cleared"])
+        # Custom Haiku carry_max_tokens overrides the 65k default.
+        self.e.config("[workers]\ncarry_max_tokens = 40000\n")
+        _, out = self.hand_over(record={"model": "Haiku 5.5", "context_pct": 20, "context_tokens": 41000})
+        self.assertEqual((out["cleared"], out["clear_why"]), (True, "context 41k >= 40k"))
+        # Invalid values fail closed with exit code 2 naming the key.
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        for bad, key in (("carry_max_pct = 0", "[workers] carry_max_pct"),
+                         ("carry_max_pct = 101", "[workers] carry_max_pct"),
+                         ("carry_max_pct = true", "[workers] carry_max_pct"),
+                         ('carry_max_pct = "55"', "[workers] carry_max_pct"),
+                         ("carry_max_tokens = 0", "[workers] carry_max_tokens"),
+                         ("carry_max_tokens = -10", "[workers] carry_max_tokens"),
+                         ("carry_max_tokens = false", "[workers] carry_max_tokens")):
+            self.e.config("[workers]\n%s\n" % bad)
+            code, _, err = self.e.hsk("dispatch", self.tasks, "T1")
+            self.assertEqual(code, 2, bad)
+            self.assertIn(key, err, bad)
+
     def test_handover_clear_flag(self):
         _, out = self.hand_over(flag="clear")
         self.assertEqual((out["cleared"], out["clear_why"]), (True, "clear flag"))
@@ -311,6 +339,9 @@ class Run(unittest.TestCase):
         self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
         out = self.hsk("settle", self.tasks, "T1")
         self.assertEqual((out["event"], out["class"], out["attempt"]), ("escalated", "capability", "sonnet:medium"))
+        with open(os.path.join(self.e.state, "herdr-spec-kit", "runs", "p", "events.jsonl")) as f:
+            logged = [json.loads(ln) for ln in f]
+        self.assertIs([e for e in logged if e.get("event") == "dispatching"][-1].get("escalate"), True)
         t = self.task(1)
         self.assertEqual((t["attempts"], t["triage"]), (["haiku:low", "haiku:medium", "sonnet:medium"], None))
         self.assertNotEqual(t["session"], session)

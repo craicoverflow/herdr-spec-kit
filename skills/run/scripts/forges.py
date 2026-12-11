@@ -3,7 +3,9 @@
 Interface (`ForgeAdapter`; every method returns plain JSON-ready dicts, lists, strings or None):
 - `pr(url)`: a snapshot of a pull request: `id`, `number`, `url`, `state` (OPEN, CLOSED, MERGED),
   `merged_at`, `merge_sha`, `head_sha`, `head_ref`, `base_ref`, `mergeable`, `merge_state`,
-  `review_decision` (may be empty), `reviews` ([{login, state, bot}]), `contexts` (the head commit's
+  `review_decision` (may be empty), `reviews` ([{login, state, bot, commit, body, url}], latest per
+  reviewer), `all_reviews` (chronological reviews in the same shape), `reviews_error` (one-line reason
+  when review data is unreadable, else None), `contexts` (the head commit's
   checks, see below), `queue` ({state, position, estimated_time_to_merge} or None), `dequeued` (the PR
   left the merge queue after its last push) and `queue_enabled` (None when unreadable).
 - `commit_rollup(repo_url, oid)`: the contexts of one commit's check rollup (`required` is None), []
@@ -111,7 +113,8 @@ PR_QUERY = """query PullRequestSnapshot($owner: String!, $repo: String!, $number
       id number url state mergedAt mergeCommit { oid } headRefOid headRefName baseRefName
       mergeable mergeStateStatus reviewDecision
       isMergeQueueEnabled @include(if: $queue)
-      latestReviews(first: 100) { nodes { state author { login __typename } } }
+      latestReviews(first: 100) { nodes { state body url commit { oid } author { login __typename } } }
+      reviews(last: 100) { nodes { state body url commit { oid } author { login __typename } } }
       mergeQueueEntry { state position estimatedTimeToMerge }
       commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes {
           %s
@@ -164,6 +167,26 @@ def is_bot(author):
     author = author or {}
     login = author.get("login") or ""
     return bool(author.get("isBot") or author.get("__typename") == "Bot" or login.endswith("[bot]"))
+
+
+def review_item(r):
+    author = r.get("author") or {}
+    commit = r.get("commit") if isinstance(r.get("commit"), dict) else {}
+    return {"login": author.get("login"), "state": r.get("state"), "bot": is_bot(author),
+            "commit": commit.get("oid"), "body": r.get("body") or "", "url": r.get("url")}
+
+
+def parse_reviews(conn, field, errors):
+    """(items, error_or_None). Any null connection, null node or GraphQL error on `field` fails closed."""
+    field_errs = [e.get("message") for e in (errors or []) if field in (e.get("path") or []) and e.get("message")]
+    if field_errs:
+        return [], one_line(field_errs[0])
+    if not isinstance(conn, dict) or not isinstance(conn.get("nodes"), list):
+        return [], "unreadable %s" % field
+    nodes = conn["nodes"]
+    if any(not isinstance(r, dict) for r in nodes):
+        return [], "unreadable review node in %s" % field
+    return [review_item(r) for r in nodes], None
 
 
 def context(node, required=True):
@@ -287,11 +310,12 @@ class GitHub(ForgeAdapter):
         rollup = ((commits[-1] or {}).get("commit") or {}).get("statusCheckRollup") if commits else None
         timeline = [(n or {}).get("__typename") for n in ((node.get("timelineItems") or {}).get("nodes") or [])]
         last_push = max([i for i, t in enumerate(timeline) if t in PUSHES], default=-1)
-        reviews = []
-        for r in (node.get("latestReviews") or {}).get("nodes") or []:
-            if r:
-                author = r.get("author") or {}
-                reviews.append({"login": author.get("login"), "state": r.get("state"), "bot": is_bot(author)})
+        reviews, latest_err = parse_reviews(node.get("latestReviews"), "latestReviews", errors)
+        if "reviews" in node:
+            all_reviews, all_err = parse_reviews(node.get("reviews"), "reviews", errors)
+        else:
+            all_reviews, all_err = list(reviews), None
+        reviews_error = latest_err or all_err
         return {
             "id": node.get("id"), "number": node.get("number"), "url": node.get("url") or url,
             "state": node.get("state"), "merged_at": node.get("mergedAt"),
@@ -299,6 +323,7 @@ class GitHub(ForgeAdapter):
             "head_ref": node.get("headRefName"), "base_ref": node.get("baseRefName"),
             "mergeable": node.get("mergeable"), "merge_state": node.get("mergeStateStatus"),
             "review_decision": node.get("reviewDecision") or "", "reviews": reviews,
+            "all_reviews": all_reviews, "reviews_error": reviews_error,
             "contexts": contexts(rollup), "queue": queue_entry(node.get("mergeQueueEntry")),
             "dequeued": any(t == "RemovedFromMergeQueueEvent" for t in timeline[last_push + 1:]),
             "queue_enabled": node.get("isMergeQueueEnabled") if queue else None,
@@ -332,16 +357,30 @@ class GitHub(ForgeAdapter):
 
     def review_threads(self, url):
         _, owner, repo, number = self.where(url)
-        data, _ = self.graphql(THREADS_QUERY, owner=owner, repo=repo, number=number)
+        data, errors = self.graphql(THREADS_QUERY, owner=owner, repo=repo, number=number)
         node = (data.get("repository") or {}).get("pullRequest")
         if node is None:
-            raise ForgeError("ReviewThreads: %s: not found" % url)
+            msg = (errors[0].get("message") if errors else None) or "not found"
+            raise ForgeError("ReviewThreads: %s: %s" % (url, one_line(msg)))
+        rt = node.get("reviewThreads")
+        if errors or not isinstance(rt, dict) or not isinstance(rt.get("nodes"), list):
+            msg = (errors[0].get("message") if errors else None) or "unreadable review threads"
+            raise ForgeError("ReviewThreads: %s: %s" % (url, one_line(msg)))
         out = []
-        for t in ((node.get("reviewThreads") or {}).get("nodes") or []):
-            if not t or t.get("isResolved"):
+        for t in rt["nodes"]:
+            if not isinstance(t, dict):
+                raise ForgeError("ReviewThreads: %s: unreadable thread node" % url)
+            if t.get("isResolved"):
                 continue
-            first = (((t.get("comments") or {}).get("nodes") or [None])[0]) or {}
-            author = first.get("author") or {}
+            comments = t.get("comments")
+            cnodes = comments.get("nodes") if isinstance(comments, dict) else None
+            if not isinstance(cnodes, list) or not cnodes or not isinstance(cnodes[0], dict):
+                raise ForgeError("ReviewThreads: %s: unreadable thread comments" % url)
+            first = cnodes[0]
+            author = first.get("author")
+            if author is not None and not isinstance(author, dict):
+                raise ForgeError("ReviewThreads: %s: unreadable thread author" % url)
+            author = author or {}
             out.append({"path": t.get("path"), "line": t.get("line") or t.get("originalLine"),
                         "author": author.get("login"), "bot": is_bot(author), "body": first.get("body"),
                         "url": first.get("url")})

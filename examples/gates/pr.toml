@@ -25,12 +25,17 @@ rerun_failed_actions = false
 [approval]
 # "forge" waits for the forge's approval (the review decision); "none" does not wait.
 require = "forge"
-# Whose review comments go to a fix round: "humans", "all" or "none". Later phase: not acted on yet.
+# Whose review comments go to a fix round: "humans", "bots", "all" or "none".
 feedback = "humans"
-# Bot logins whose comments count as feedback, such as ["review-bot"]. Later phase: not acted on yet.
+# Bot logins that `hsk watch` waits on per head SHA (and whose comments count as bot feedback / may be
+# resolved by the fix worker after pushing), such as ["review-bot"].
 bots = []
 # Whether a push clears an approval. Unset: the forge's branch rules decide (unreadable counts as true).
 # cleared_by_push = true
+# Optional per-bot command run once per new head after a fix push, for bots that do not run on push.
+# Placeholders, shell-quoted (60 s limit): {pr}, {head_sha}, {task}, {repo}, {tasks_file}.
+# [approval.rerequest."review-bot"]
+# cmd = "gh pr comment {pr} --body '@review-bot review'"
 
 [merge]
 # Who may merge: "never", "ask" or "auto". Unset: the task line's `merge` decides.
@@ -55,6 +60,8 @@ on_verify_fail = "block"
 no_checks = "15m"
 # How long checks usually take. Sets how slowly `hsk watch` polls at most.
 checks = "15m"
+# How long a listed bot in `[approval] bots` may go without reviewing the current head before `bot_timeout`.
+bot_review = "20m"
 # The same, for waiting on an approval.
 approval = "4h"
 # The same, for a PR in the merge queue.
@@ -62,15 +69,31 @@ queue = "30m"
 # The same, for the merge commit's CI with after_merge "main_ci".
 main_ci = "30m"
 
-# One table per CI host whose checks link there. Later phase: read, not acted on yet.
+# One table per CI host whose failed checks link there: `hsk fix` includes `hint` and the last 40 lines
+# of `log` in the fix message (`mcp` and `rerun` are read, not acted on yet).
 # Placeholders: {url} (the check's link), {name} (the check's name), {head_sha}.
 # [ci."ci.example.com"]
-# mcp = "example-ci"                                 # an MCP server that can read this host's logs
+# mcp = "example-ci"                                 # an MCP server that can read this host's logs (later phase)
 # hint = "Read the log with example-ci logs {url}"   # one line for the fix worker
-# log = "example-ci logs {url}"                       # a command that prints the failed job's log
-# rerun = "example-ci rerun {url}"                    # a command that reruns the failed job
+# log = "example-ci logs {url}"                       # a command that prints the failed job's log (60 s limit)
+# rerun = "example-ci rerun {url}"                    # a command that reruns the failed job (later phase)
 
 [hooks]
-# A command run once after the kit records a merge. Later phase: not acted on yet.
-# Placeholders: {task}, {repo}, {pr}, {merge_sha}, {tasks_file}.
+# A command run once per PR when it first becomes clean (green, bots clean, no unresolved in-scope threads),
+# before the `ask` or `auto` merge decision (for example, to request human reviewers). Failure logs an event
+# and does not block. Placeholders, shell-quoted (60 s limit): {task}, {repo}, {pr}, {head_sha}, {tasks_file}.
+# on_ready = "gh pr edit {pr} --add-reviewer my-team"
+# A command run once after the kit records a merge. Failure logs an event and does not block.
+# Placeholders, shell-quoted (60 s limit): {task}, {repo}, {pr}, {merge_sha}, {tasks_file}.
 # on_merged = "notify-example {task} {pr}"
+
+[fix]
+# Extra machine-local instructions or skill/prompt files appended to `hsk fix` worker messages (every round,
+# or only on review feedback / failed checks). Relative file paths resolve from this pr.toml's folder; ~ works.
+# Placeholders: {pr}, {head_sha}, {branch}, {task}, {repo}, {tasks_file}.
+# instructions = "Follow ~/.claude/skills/pr-fix/SKILL.md."
+# instructions_file = "~/rules/fix.md"
+# feedback_instructions = "Use our bot reply convention on {pr}."
+# feedback_instructions_file = "~/rules/fix-feedback.md"
+# checks_instructions = "Check internal build flags first."
+# checks_instructions_file = "~/rules/fix-checks.md"

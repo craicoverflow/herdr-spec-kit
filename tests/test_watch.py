@@ -508,35 +508,46 @@ class PrToml(WatchCase):
         self.assertEqual((source, path), ("none", None))
         self.assertEqual(settings, {
             "checks": {"require": "all", "on_fail": "fix", "max_fix_rounds": 2, "rerun_failed_actions": False},
-            "approval": {"require": "forge", "feedback": "humans", "bots": [], "cleared_by_push": None},
+            "approval": {"require": "forge", "feedback": "humans", "bots": [], "cleared_by_push": None,
+                         "rerequest": {}},
             "merge": {"policy": None, "method": "squash", "delete_branch": False, "when": None,
                       "after_merge": "none", "on_verify_fail": "block"},
-            "timing": {"no_checks": 900, "checks": 900, "approval": 14400, "queue": 1800, "main_ci": 1800},
+            "timing": {"no_checks": 900, "checks": 900, "bot_review": 1200, "approval": 14400, "queue": 1800,
+                       "main_ci": 1800},
             "ci": {},
-            "hooks": {"on_merged": None},
+            "hooks": {"on_ready": None, "on_merged": None},
+            "fix": {"instructions": None, "instructions_file": None, "feedback_instructions": None,
+                    "feedback_instructions_file": None, "checks_instructions": None,
+                    "checks_instructions_file": None},
         })
 
     def test_values_are_read_and_others_default(self):
         settings, source, path = self.load(
             '[checks]\nrequire = ["build", "lint"]\nmax_fix_rounds = 0\n'
-            '[approval]\nbots = ["renovate"]\ncleared_by_push = false\n'
+            '[approval]\nfeedback = "bots"\nbots = ["renovate"]\ncleared_by_push = false\n'
+            '[approval.rerequest."renovate"]\ncmd = "trigger {pr} {head_sha}"\n'
             '[merge]\npolicy = "auto"\nmethod = "queue"\nwhen = "make ready"\n'
-            '[timing]\napproval = "1d"\n'
+            '[timing]\nbot_review = "10m"\napproval = "1d"\n'
             '[ci."ci.example.com"]\nmcp = "jenkins"\nhint = "logs at /job"\n'
-            '[hooks]\non_merged = "notify"\n')
+            '[hooks]\non_ready = "add-reviewers {pr}"\non_merged = "notify"\n'
+            '[fix]\ninstructions = "use our skill"\n')
         self.assertEqual((source, path), ("machine", self.gates("pr.toml")))
         self.assertEqual(settings["checks"]["require"], ["build", "lint"])
         self.assertEqual(settings["checks"]["max_fix_rounds"], 0)
         self.assertEqual(settings["checks"]["on_fail"], "fix")
+        self.assertEqual(settings["approval"]["feedback"], "bots")
         self.assertEqual(settings["approval"]["bots"], ["renovate"])
+        self.assertEqual(settings["approval"]["rerequest"], {"renovate": {"cmd": "trigger {pr} {head_sha}"}})
         self.assertIs(settings["approval"]["cleared_by_push"], False)
         self.assertEqual((settings["merge"]["policy"], settings["merge"]["method"], settings["merge"]["when"]),
                          ("auto", "queue", "make ready"))
+        self.assertEqual(settings["timing"]["bot_review"], 600)
         self.assertEqual(settings["timing"]["approval"], 86400)
         self.assertEqual(settings["timing"]["no_checks"], 900)
         self.assertEqual(settings["ci"], {"ci.example.com": {"mcp": "jenkins", "hint": "logs at /job",
                                                              "log": None, "rerun": None}})
-        self.assertEqual(settings["hooks"]["on_merged"], "notify")
+        self.assertEqual(settings["hooks"], {"on_ready": "add-reviewers {pr}", "on_merged": "notify"})
+        self.assertEqual(settings["fix"]["instructions"], "use our skill")
 
     def test_bad_values_raise_naming_the_key(self):
         import tasks
@@ -548,9 +559,13 @@ class PrToml(WatchCase):
             '[checks]\nmax_fix_rounds = true\n': "[checks] max_fix_rounds",
             '[checks]\nrerun_failed_actions = "yes"\n': "[checks] rerun_failed_actions",
             '[approval]\nrequire = "two"\n': "[approval] require",
-            '[approval]\nfeedback = "bots"\n': "[approval] feedback",
+            '[approval]\nfeedback = "some"\n': "[approval] feedback",
             '[approval]\nbots = "renovate"\n': "[approval] bots",
+            '[approval]\nbots = [""]\n': "[approval] bots",
             '[approval]\ncleared_by_push = 1\n': "[approval] cleared_by_push",
+            '[approval]\nrerequest = "x"\n': "[approval.rerequest]",
+            '[approval.rerequest."b"]\ncmd = ""\n': '[approval.rerequest."b"] cmd',
+            '[approval.rerequest."b"]\nurl = "x"\n': '[approval.rerequest."b"] url',
             '[merge]\npolicy = "always"\n': "[merge] policy",
             '[merge]\nmethod = "fast-forward"\n': "[merge] method",
             '[merge]\ndelete_branch = "no"\n': "[merge] delete_branch",
@@ -558,13 +573,17 @@ class PrToml(WatchCase):
             '[merge]\nafter_merge = "deploy"\n': "[merge] after_merge",
             '[merge]\non_verify_fail = "ignore"\n': "[merge] on_verify_fail",
             '[timing]\nno_checks = "soon"\n': "[timing] no_checks",
+            '[timing]\nbot_review = "soon"\n': "[timing] bot_review",
             '[timing]\nqueue = 30\n': "[timing] queue",
             '[timing]\nslow = "1h"\n': "[timing] slow",
             '[ci."x"]\nmcp = 1\n': '[ci."x"] mcp',
             '[ci."x"]\nurl = "y"\n': '[ci."x"] url',
             'ci = "x"\n': "[ci]",
+            '[hooks]\non_ready = 1\n': "[hooks] on_ready",
             '[hooks]\non_merged = ["a"]\n': "[hooks] on_merged",
             '[hooks]\non_open = "a"\n': "[hooks] on_open",
+            '[fix]\ninstructions = 1\n': "[fix] instructions",
+            '[fix]\nunknown = "x"\n': "[fix] unknown",
             '[extra]\nx = 1\n': "[extra]",
             'checks = 1\n': "[checks]",
         }
@@ -923,6 +942,195 @@ class MainCi(WatchCase):
         self.tasksfile([waiting(1, "done"), self.DEP])
         self.set_sidecar(1, stage="done")
         self.assertEqual(self.watch("--once")["event"], "main_failed")
+
+
+class BotReviewsAndFeedback(WatchCase):
+    """[approval] bots, [timing] bot_review, [approval] feedback, [approval.rerequest], [hooks] and fail-closed."""
+
+    def setUp(self):
+        super().setUp()
+        self.gates = os.path.join(self.xdg, "herdr-spec-kit", "gates")
+
+    def toml(self, text):
+        write(os.path.join(self.gates, "pr.toml"), text)
+
+    def state(self, pr_over=None, threads=None):
+        rec = dict(contexts=self.green(), headRefName="p/T1", headRefOid=SHA)
+        rec.update(pr_over or {})
+        s = {"prs": {URL % 1: fake_gh.pr(URL % 1, **rec)}}
+        if threads is not None:
+            s["threads"] = {URL % 1: threads}
+        write(self.gh_state, json.dumps(s))
+
+    def bot_seen(self, minutes):
+        at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)
+        self.set_sidecar(1, bot_seen_at=at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def test_bot_pending_then_clean_reaches_ready_at_zero_tokens(self):
+        self.toml('[approval]\nrequire = "none"\nbots = ["review-bot"]\nfeedback = "all"\n')
+        self.tasksfile([waiting(1)])
+        # A review on an older commit SHA does not count for the current head.
+        old_sha = "0" * 40
+        self.state(pr_over={"reviews": [fake_gh.review("review-bot", "COMMENTED", bot=True, commit=old_sha)]})
+        out = self.watch("--once")
+        self.assertEqual(out["event"], "pending")
+        self.assertIn("waiting for review-bot", out["tasks"][0]["summary"])
+        self.assertEqual(self.sidecar(1)["stage"], "bot_review")
+        self.assertEqual(self.task(1).get("status"), "waiting")
+        self.assertEqual(self.hc_runs(), [])
+        self.assertIn(("T1", "bot_review", "checks"),
+                      [(e.get("task"), e.get("stage"), e.get("was")) for e in self.events()])
+        # Late bot review arrives on the current head SHA -> checks_passed, then ready.
+        self.state(pr_over={"reviews": [fake_gh.review("review-bot", "COMMENTED", bot=True, commit=old_sha),
+                                        fake_gh.review("review-bot[bot]", "COMMENTED", bot=True, commit=SHA)]})
+        self.assertEqual(self.watch("--once"), {"event": "checks_passed", "task": "T1", "pr": URL % 1})
+        self.assertEqual(self.task(1).get("status"), "done")
+        self.assertEqual(self.watch("--once"),
+                         {"event": "ready", "task": "T1", "pr": URL % 1, "sha": SHA, "effective_merge": "never"})
+        self.assertEqual(self.hc_runs(), [])
+
+    def test_bot_never_reviews_expires_with_bot_timeout(self):
+        self.toml('[approval]\nbots = ["review-bot"]\n[timing]\nbot_review = "10m"\n')
+        self.tasksfile([waiting(1)])
+        self.state()
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.bot_seen(9)
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.bot_seen(11)
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["task"], out["pr"], out["sha"], out["bots"]),
+                         ("bot_timeout", "T1", URL % 1, SHA, ["review-bot"]))
+        self.assertIn("review-bot", out["say"])
+        self.assertIn("10m", out["say"])
+        self.assertEqual(self.task(1).get("status"), "blocked")
+        self.assertIn(("T1", "blocked", "bot_timeout"),
+                      [(e.get("task"), e.get("status"), e.get("why")) for e in self.events()])
+        self.assertEqual(self.hc_runs(), [])
+
+    def test_feedback_scope_filters_bots_and_humans(self):
+        bot_th = fake_gh.thread("review-bot", "null check missing", path="x.py", line=12, bot=True)
+        hum_th = fake_gh.thread("alice", "rename this", path="y.py", line=4, bot=False)
+        bot_rev = fake_gh.review("review-bot", "COMMENTED", bot=True, commit=SHA)
+        # feedback = "none": ignores both.
+        self.toml('[approval]\nbots = ["review-bot"]\nfeedback = "none"\n')
+        self.tasksfile([waiting(1)])
+        self.state(pr_over={"reviews": [bot_rev]}, threads=[bot_th, hum_th])
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+        # feedback = "bots": emits only the bot thread.
+        self.toml('[approval]\nbots = ["review-bot"]\nfeedback = "bots"\n')
+        self.tasksfile([waiting(1)])
+        self.set_sidecar(1, stage="checks", handled_shas=[])
+        out = self.watch("--once")
+        self.assertEqual(out["event"], "feedback_found")
+        self.assertEqual([t["author"] for t in out["threads"]], ["review-bot"])
+        # feedback = "humans": emits only the human thread.
+        self.toml('[approval]\nbots = ["review-bot"]\nfeedback = "humans"\n')
+        self.tasksfile([waiting(1)])
+        self.set_sidecar(1, stage="checks", handled_shas=[])
+        out = self.watch("--once")
+        self.assertEqual(out["event"], "feedback_found")
+        self.assertEqual([t["author"] for t in out["threads"]], ["alice"])
+        # Bot CHANGES_REQUESTED review body without inline threads also triggers feedback_found.
+        self.toml('[approval]\nbots = ["review-bot"]\nfeedback = "all"\n')
+        self.tasksfile([waiting(1)])
+        self.set_sidecar(1, stage="checks", handled_shas=[])
+        self.state(pr_over={"reviews": [fake_gh.review("review-bot", "CHANGES_REQUESTED", bot=True, commit=SHA,
+                                                       body="split this module", url=URL % 1 + "#r9")]}, threads=[])
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["threads"]), ("feedback_found", []))
+        self.assertEqual(out["reviews"], [{"author": "review-bot", "bot": True, "body": "split this module",
+                                           "url": URL % 1 + "#r9"}])
+
+    def test_feedback_under_on_fail_ask_emits_ask_once(self):
+        self.toml('[checks]\non_fail = "ask"\n[approval]\nfeedback = "humans"\n')
+        self.tasksfile([waiting(1)])
+        self.state(threads=[fake_gh.thread("alice", "please add test", path="t.py", line=8)])
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["kind"], out["task"]), ("ask", "feedback_found", "T1"))
+        self.assertEqual(len(out["threads"]), 1)
+        self.assertIn("--yes", out["say"])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+
+    def test_rerequest_runs_once_per_new_head(self):
+        marker = os.path.join(self.e.root, "rereq.log")
+        self.toml('[approval]\nbots = ["review-bot"]\n[approval.rerequest."review-bot"]\n'
+                  'cmd = "printf \'%%s %%s\\n\' {pr} {head_sha} >> %s"\n' % marker)
+        self.tasksfile([waiting(1)])
+        self.state()
+        # Initial head (no fix round yet): does not run rerequest.
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assertFalse(os.path.exists(marker))
+        # Simulate a kit fix push to NEW_SHA.
+        import tasks
+        tf = tasks.TasksFile(self.tasks)
+        self.set_sidecar(1, fix_rounds=1)
+        watch.mark_kit_push(tf, tf.task("T1"))
+        self.state(pr_over={"headRefOid": NEW_SHA})
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        with open(marker) as f:
+            self.assertEqual(f.read().splitlines(), ["%s %s" % (URL % 1, NEW_SHA)])
+
+    def test_on_ready_runs_once_across_two_heads_and_failure_does_not_block(self):
+        marker = os.path.join(self.e.root, "ready.log")
+        self.toml('[approval]\nrequire = "none"\n[hooks]\n'
+                  'on_ready = "printf \'%%s %%s %%s\\n\' {task} {pr} {head_sha} >> %s"\n' % marker)
+        self.tasksfile([waiting(1, "done")])
+        self.state()
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["sha"]), ("ready", SHA))
+        import tasks
+        tf = tasks.TasksFile(self.tasks)
+        watch.mark_kit_push(tf, tf.task("T1"))
+        self.state(pr_over={"headRefOid": NEW_SHA})
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["sha"]), ("ready", NEW_SHA))
+        with open(marker) as f:
+            self.assertEqual(f.read().splitlines(), ["T1 %s %s" % (URL % 1, SHA)])
+        # A failing on_ready hook logs on_ready_failed and still emits ready.
+        self.toml('[approval]\nrequire = "none"\n[hooks]\non_ready = "echo boom >&2; exit 2"\n')
+        self.tasksfile([waiting(1, "done")])
+        self.set_sidecar(1, on_ready_pr=None, ready_notified_sha=None, head_sha=SHA)
+        self.state()
+        out = self.watch("--once")
+        self.assertEqual(out["event"], "ready")
+        self.assertEqual(self.task(1).get("status"), "done")
+        self.assertIn(("T1", "on_ready_failed"), [(e.get("task"), e.get("event")) for e in self.events()])
+
+    def test_on_merged_runs_once_and_failure_does_not_block(self):
+        marker = os.path.join(self.e.root, "merged.log")
+        self.toml('[hooks]\non_merged = "printf \'%%s %%s %%s\\n\' {task} {pr} {merge_sha} >> %s"\n' % marker)
+        self.tasksfile([waiting(1, "done")])
+        self.state(pr_over={"state": "MERGED", "mergedAt": MERGED_AT, "mergeCommit": {"oid": MERGE_SHA}})
+        out = self.watch("--once")
+        self.assertEqual(out["event"], "merged")
+        with open(marker) as f:
+            self.assertEqual(f.read().splitlines(), ["T1 %s %s" % (URL % 1, MERGE_SHA)])
+        # A failing on_merged hook logs on_merged_failed without blocking the merge record.
+        self.toml('[hooks]\non_merged = "exit 3"\n')
+        self.tasksfile([waiting(1, "done")])
+        self.set_sidecar(1, stage="done", on_merged_sha=None)
+        self.state(pr_over={"state": "MERGED", "mergedAt": MERGED_AT, "mergeCommit": {"oid": MERGE_SHA}})
+        self.assertEqual(self.watch("--once")["event"], "merged")
+        self.assertTrue(self.task(1).get("merged"))
+        self.assertIn(("T1", "on_merged_failed"), [(e.get("task"), e.get("event")) for e in self.events()])
+
+    def test_unreadable_reviews_and_threads_block_fail_closed(self):
+        # Unreadable reviews block with why="unreadable_reviews", never pass.
+        self.toml('[approval]\nbots = ["review-bot"]\n')
+        self.tasksfile([waiting(1)])
+        self.state(pr_over={"reviews": "FORBIDDEN"})
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["task"], out["why"]), ("blocked", "T1", "unreadable_reviews"))
+        self.assertEqual(self.task(1).get("status"), "blocked")
+        # Unreadable threads block with why="unreadable_threads", never pass.
+        self.toml('[approval]\nfeedback = "humans"\n')
+        self.tasksfile([waiting(1)])
+        self.set_sidecar(1, stage="checks", handled_shas=[])
+        self.state(threads="FORBIDDEN")
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["task"], out["why"]), ("blocked", "T1", "unreadable_threads"))
+        self.assertEqual(self.task(1).get("status"), "blocked")
 
 
 if __name__ == "__main__":

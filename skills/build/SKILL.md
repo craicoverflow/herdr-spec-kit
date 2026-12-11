@@ -28,8 +28,12 @@ your handoff. Work from the brief alone.
   end your turn. Otherwise don't push. Never wait on CI, poll checks or comment on the PR: the
   coordinator watches it.
 - **Fix rounds.** A fix round's message names the PR and what to fix. Fix it, commit and push to the
-  PR's own branch only, update the handoff and report. Never comment on, review or merge the PR, and
-  never force-push.
+  PR's own branch only, update the handoff and report. Never review or merge the PR, and never
+  force-push. On a check or `pr.md` failure, never comment on the PR. On a review-feedback round,
+  you may reply to a review thread, and you may resolve a thread **only** when its author is a
+  listed bot named in the coordinator's message and **only after** pushing the fix; **never**
+  resolve a human's thread. Follow any extra instructions in the coordinator's fix message (from
+  `pr.toml`'s `[fix]`), while still stopping at the report with no background loop or timer.
 - **Agents you start are your sub-agents.** Start one only when the task says so (its brief's
   `## Agents` section). Start it with `hc run`, never in a tab, with your own address as parent
   so it nests under you in the trail:
@@ -152,7 +156,7 @@ fix them as new commits and update the handoff.
 - Skipping or deleting a failing test to get to green.
 - Saying "done" with failing checks, a dirty tree, or no handoff file.
 - Merging, or pushing anything other than your task branch.
-- Waiting on CI, watching checks or commenting on the PR.
+- Waiting on CI, watching checks, resolving a human's review thread, or commenting on the PR outside a review-feedback fix round.
 - Writing the handoff or any file with `cat >`, `echo >` or another shell redirect instead of the
   Write tool (observed: empty files).
 - Messaging any terminal but the sub-agents you started.

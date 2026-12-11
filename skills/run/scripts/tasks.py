@@ -17,6 +17,7 @@ A task line may carry `merge never|ask|auto` (the planner's merge policy for its
 (what to wait for once merged). Runner keys `merged` (a time, `set ... merged=now`) and `merge_sha` (the merge
 commit, 7 to 40 hex characters) record a merge. A recorded `merged` satisfies `needs T<n>@merged` for good;
 `next --merged T4,T7` also counts those IDs as merged and records `merged=now` on any that lack it.
+`needs T<n>@verified` is met only when T<n> has both `merged` and `verified` recorded; `--merged` never counts as verified.
 pr.toml's `[merge] policy` can only tighten the line's `merge` (`effective_merge`; omitted means never), and
 `after_merge` is main_ci if either says so; `get` shows both as `effective_merge` and `effective_after_merge`.
 `next` stays in `wait` (never `complete`) while an unmerged PR still has a merge or post-merge step ahead, listed
@@ -87,7 +88,7 @@ CHECKBOX_RE = re.compile(r"^- \[( |x)\] ")
 ID_RE = re.compile(r"^T(\d+)$")
 OID_RE = re.compile(r"^[0-9a-f]{7,40}$")
 WORKER_RE = re.compile(r"^W\d+$")
-NEED_RE = re.compile(r"^T(\d+)(?:@(pr-ready|merged))?$")
+NEED_RE = re.compile(r"^T(\d+)(?:@(pr-ready|merged|verified))?$")
 LINK_RES = (re.compile(r"^\[\[.+-briefs/T(\d+)\]\]$"), re.compile(r"^\[\[.+-plan#Task (\d+)\]\]$"))
 SIZING_RE = re.compile(r"^## Sizing\s*$", re.M)
 CARD_RE = re.compile(
@@ -435,11 +436,22 @@ def merge_settings(tf, t):
     return effective_merge(t.get("merge"), merge["policy"]), after
 
 
+def edge_met(tf, nid, kind, merged=()):
+    """Whether a `needs <nid>@<kind>` edge is met. `merged` holds IDs that also count as merged."""
+    pred = tf.by_id[nid]
+    if kind == "pr-ready":
+        return pred.get("status") in PASSED
+    has_merged = nid in merged or bool(pred.get("merged"))
+    if kind == "merged":
+        return has_merged
+    return has_merged and bool(pred.get("verified"))
+
+
 def merge_watch(tf, tasks):
     """PRs with a merge or post-merge step still ahead: [{id, pr, why}]. why is merge (the policy lets the
-    coordinator merge), needs (a `needs T<n>@merged` dependent), after_merge (main_ci), verify, or main_ci
+    coordinator merge), needs (a `needs T<n>@merged` or `@verified` dependent), after_merge (main_ci), verify, or main_ci
     (merged by the kit, `merge_sha` set, waiting for main's CI before `merged`)."""
-    needed = {i for t in tasks for i, k in t.needs() if k == "merged"}
+    needed = {i for t in tasks for i, k in t.needs() if k in ("merged", "verified")}
     res = []
     for t in tasks:
         pr = t.get("pr")
@@ -487,11 +499,6 @@ def cmd_next(tf, merged):
     def ids(s):
         return [t.id for t in tasks if status[t.id] == s]
 
-    def met(nid, kind):
-        if kind == "merged":
-            return nid in merged or bool(tf.by_id[nid].get("merged"))
-        return status[nid] in PASSED
-
     pending = [t for t in tasks if status[t.id] == "pending"]
     merge_pending = []
     ready = None
@@ -500,12 +507,13 @@ def cmd_next(tf, merged):
 
     # A group that has begun goes first, so nothing else switches its branch midway.
     for t in sorted(pending, key=lambda x: (not (x.get("worker") and started(x)), x.n)):
-        unmet = [(i, k) for i, k in t.needs() if not met(i, k)]
+        unmet = [(i, k) for i, k in t.needs() if not edge_met(tf, i, k, merged)]
         in_turn = all(status[x.id] in PASSED for x in tf.group(t) if x.n < t.n)
         if not unmet and in_turn and ready is None:
             ready = t
-        elif unmet and all(k == "merged" and status[i] in PASSED for i, k in unmet):
-            for i, _ in unmet:
+        elif unmet and all(k != "pr-ready" and status[i] in PASSED for i, k in unmet):
+            # A merged but unverified predecessor is listed in verify_pending instead.
+            for i in dict.fromkeys(i for i, _ in unmet if not edge_met(tf, i, "merged", merged)):
                 merge_pending.append({"id": t.id, "needs": i, "pr": tf.by_id[i].get("pr") or None})
 
     verify_pending = [{"id": t.id, "pr": verify_pr(tf, t)} for t in tasks
@@ -648,7 +656,7 @@ def lint_groups(tf):
         if len({tf.repo_abs(t.get("repo")) for t in members}) > 1:
             errors.append("%s: tasks must share one repo" % worker)
         for prev, t in zip(members, members[1:]):
-            if not any(prev.id in part and "@merged" not in part
+            if not any(prev.id in part and "@merged" not in part and "@verified" not in part
                        for part in re.split(r",\s*", t.get("needs") or "")
                        if part.split("@")[0].strip() == prev.id):
                 errors.append("%s: must need %s, the task before it in %s" % (t.id, prev.id, worker))
@@ -668,8 +676,8 @@ def lint_groups(tf):
                     errors.append("%s: needs %s, which does not run before it" % (t.id, nid))
                 if t is first:
                     continue
-                if kind == "merged":
-                    errors.append("%s: only the first task of %s may need @merged" % (t.id, worker))
+                if kind in ("merged", "verified"):
+                    errors.append("%s: only the first task of %s may need @%s" % (t.id, worker, kind))
                 elif other.n > first.n and other.get("worker") != worker:
                     errors.append("%s: needs %s, which runs after %s starts" % (t.id, nid, worker))
     return errors
@@ -884,6 +892,13 @@ def lint(tf, plan=False):
         if t.checked != (status in PASSED):
             err("box is %s but status is %s; tick the box if and only if status done or accepted"
                 % ("ticked" if t.checked else "unticked", status))
+        try:
+            needs = t.needs()
+        except ValueError:
+            needs = []  # already in tf.errors
+        for nid, kind in needs:
+            if kind == "verified" and nid in tf.by_id and tf.by_id[nid].get("verify") is None:
+                err("needs %s@verified, but %s has no verify" % (nid, nid))
         brief = tf.brief_path(t)
         try:
             with open(brief, encoding="utf-8") as f:
@@ -1753,8 +1768,8 @@ PR_TOML = {
     },
     "approval": {
         "require": ("choice", ("forge", "none"), "forge"),
-        "feedback": ("choice", ("humans", "all", "none"), "humans"),
-        "bots": ("strings", None, []),
+        "feedback": ("choice", ("humans", "bots", "all", "none"), "humans"),
+        "bots": ("nonempty_strings", None, []),
         "cleared_by_push": ("bool", None, None),
     },
     "merge": {
@@ -1768,15 +1783,26 @@ PR_TOML = {
     "timing": {
         "no_checks": ("duration", None, "15m"),
         "checks": ("duration", None, "15m"),
+        "bot_review": ("duration", None, "20m"),
         "approval": ("duration", None, "4h"),
         "queue": ("duration", None, "30m"),
         "main_ci": ("duration", None, "30m"),
     },
     "hooks": {
+        "on_ready": ("string", None, None),
         "on_merged": ("string", None, None),
+    },
+    "fix": {
+        "instructions": ("string", None, None),
+        "instructions_file": ("string", None, None),
+        "feedback_instructions": ("string", None, None),
+        "feedback_instructions_file": ("string", None, None),
+        "checks_instructions": ("string", None, None),
+        "checks_instructions_file": ("string", None, None),
     },
 }
 PR_TOML_CI = {k: ("string", None, None) for k in ("mcp", "hint", "log", "rerun")}
+PR_TOML_REREQUEST = {"cmd": ("nonempty_string", None, None)}
 
 
 def read_toml(path):
@@ -1830,9 +1856,15 @@ def pr_toml_section(table, spec, where, path):
         elif kind == "strings":
             ok = isinstance(v, list) and all(isinstance(x, str) for x in v)
             want = "a list of strings"
+        elif kind == "nonempty_strings":
+            ok = isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)
+            want = "a list of non-empty strings"
         elif kind == "string":
             ok = isinstance(v, str)
             want = "a string"
+        elif kind == "nonempty_string":
+            ok = isinstance(v, str) and bool(v.strip())
+            want = "a non-empty string"
         else:  # duration
             ok = isinstance(v, str) and bool(DURATION_RE.match(v))
             want = 'a duration such as "15m", "4h" or "1d"'
@@ -1860,12 +1892,23 @@ def pr_toml(tf, t, gate_file=None):
             raise Usage("%s: [%s] is not a pr.toml table (known: %s, ci)" % (where_file, k, ", ".join(PR_TOML)))
     settings = {}
     for section, spec in PR_TOML.items():
-        settings[section] = pr_toml_section(data.get(section, {}), spec, "[%s]" % section, where_file)
+        raw_sec = data.get(section, {})
+        if section == "approval" and isinstance(raw_sec, dict) and "rerequest" in raw_sec:
+            raw_sec = {k: v for k, v in raw_sec.items() if k != "rerequest"}
+        settings[section] = pr_toml_section(raw_sec, spec, "[%s]" % section, where_file)
+    raw_app = data.get("approval", {})
+    rereq = raw_app.get("rerequest", {}) if isinstance(raw_app, dict) else {}
+    if not isinstance(rereq, dict):
+        raise Usage('%s: [approval.rerequest] must hold [approval.rerequest."<bot>"] tables' % where_file)
+    settings["approval"]["rerequest"] = {
+        bot: pr_toml_section(v, PR_TOML_REREQUEST, '[approval.rerequest."%s"]' % bot, where_file)
+        for bot, v in rereq.items()
+    }
     ci = data.get("ci", {})
     if not isinstance(ci, dict):
         raise Usage('%s: [ci] must hold [ci."<host>"] tables' % where_file)
     settings["ci"] = {host: pr_toml_section(v, PR_TOML_CI, '[ci."%s"]' % host, where_file) for host, v in ci.items()}
-    order = ("checks", "approval", "merge", "timing", "ci", "hooks")
+    order = ("checks", "approval", "merge", "timing", "ci", "hooks", "fix")
     return {k: settings[k] for k in order}, found["source"], path
 
 
@@ -2262,6 +2305,14 @@ def brief_budget(tf, t):
     return card["budget"] if isinstance(card, dict) and card["budget"] > 0 else None
 
 
+def merge_wait_pr(tf, nid, kind):
+    """The PR a `@merged` or `@verified` edge is still waiting on, else None."""
+    if kind == "pr-ready" or edge_met(tf, nid, kind):
+        return None
+    pred = tf.by_id[nid]
+    return pred.get("pr") if kind == "merged" else verify_pr(tf, pred)
+
+
 def board_lines(tf):
     dollars, seen = ledger_dollars(tf)
     tasks = tf.tasks()
@@ -2273,10 +2324,10 @@ def board_lines(tf):
             if unmet:
                 waits[t.id] = ", ".join(unmet)
             else:
-                merged = [i for i, k in t.needs() if k == "merged" and tf.by_id[i].get("pr")
-                          and not tf.by_id[i].get("merged")]
-                if merged:
-                    waits[t.id] = "PR " + tf.by_id[merged[0]].get("pr")
+                prs = [merge_wait_pr(tf, i, k) for i, k in t.needs()]
+                prs = [pr for pr in prs if pr]
+                if prs:
+                    waits[t.id] = "PR " + prs[0]
         elif status[t.id] in PASSED and t.get("verify") and not t.get("verified"):
             waits[t.id] = "PR " + (verify_pr(tf, t) or "-")
         elif status[t.id] == "blocked":

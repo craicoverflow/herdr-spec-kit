@@ -1780,6 +1780,107 @@ class Sizing(unittest.TestCase):
         self.assertEqual((out["kind"], out["advisor"], out["budget"]), ("refactor", "opus", 0.07))
 
 
+class VerifiedEdge(unittest.TestCase):
+    """`needs T<n>@verified`: met only once the predecessor has merged and passed its verify."""
+
+    BASE = "repo . · tier haiku · gate pr · "
+    PR = "https://x/1"
+
+    def fixture(self, first="status done · merged 2026-12-11T10:00:00Z", kind="verified"):
+        body = (
+            line(1, self.BASE + "verify cmd:test -f flag · pr %s · %s" % (self.PR, first), checked=True)
+            + line(2, "needs T1@%s · " % kind + self.BASE + "status pending")
+        )
+        return Fixture(self, body)
+
+    def next(self, fx, *args):
+        code, out, err = run("next", fx.path, *args)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def board(self, fx):
+        p = subprocess.run([sys.executable, SCRIPT, "board", fx.path], capture_output=True,
+                           text=True, encoding="utf-8")
+        return [x for x in p.stdout.splitlines() if x.startswith("T2 ")][0]
+
+    def test_waits_for_verify_to_pass(self):
+        fx = self.fixture()
+        code, _, _ = run("verify", fx.path, "T1")
+        self.assertEqual(code, 5)
+        out = self.next(fx)
+        self.assertEqual((out["state"], out["task"], out["merge_pending"]), ("wait", None, []))
+        open(os.path.join(fx.root, "flag"), "w").close()
+        code, _, err = run("verify", fx.path, "T1")
+        self.assertEqual(code, 0, err)
+        setget(fx.path, "T1", "verified=now")
+        out = self.next(fx)
+        self.assertEqual((out["state"], out["task"]["id"]), ("ready", "T2"))
+
+    def test_merged_flag_does_not_count_as_verified(self):
+        fx = self.fixture(first="status done")
+        out = self.next(fx, "--merged", "T1")
+        self.assertEqual(out["state"], "wait")
+        self.assertEqual([x["id"] for x in out["verify_pending"]], ["T1"])
+        self.assertEqual(out["merge_pending"], [])
+
+    def test_verified_without_merge_does_not_meet_the_edge(self):
+        fx = self.fixture(first="status done · verified 2026-12-11T10:00:00Z")
+        self.assertEqual(self.next(fx)["state"], "wait")
+
+    def test_unmerged_predecessor_is_watched_pending_and_on_the_board(self):
+        fx = self.fixture(first="status done")
+        out = self.next(fx)
+        self.assertEqual(out["merge_watch"], [{"id": "T1", "pr": self.PR, "why": "needs"}])
+        self.assertEqual(out["merge_pending"], [{"id": "T2", "needs": "T1", "pr": self.PR}])
+        self.assertTrue(self.board(fx).endswith("PR " + self.PR))
+        setget(fx.path, "T1", "merged=now")
+        self.assertTrue(self.board(fx).endswith("PR " + self.PR))
+        setget(fx.path, "T1", "verified=now")
+        self.assertNotIn(self.PR, self.board(fx))
+
+    def test_merged_edge_does_not_wait_for_verify(self):
+        out = self.next(self.fixture(kind="merged"))
+        self.assertEqual((out["state"], out["task"]["id"]), ("ready", "T2"))
+
+
+class VerifiedLint(unittest.TestCase):
+    BASE = "repo . · tier haiku · status pending · gate "
+
+    def lint(self, *rests):
+        body = "".join(line(n, rest) for n, rest in enumerate(rests, 1))
+        fx = Fixture(self, body, status="draft", briefs=range(1, len(rests) + 1))
+        code, out, _ = run("lint", fx.path)
+        return code, out["errors"]
+
+    def test_second_member_cannot_need_the_one_before_as_verified(self):
+        code, errors = self.lint(
+            "worker W1 · " + self.BASE + "cmd:true · verify cmd:true",
+            "needs T1@verified · worker W1 · " + self.BASE + "pr")
+        self.assertEqual(code, 2)
+        self.assertIn("T2: only the first task of W1 may need @verified", errors)
+        self.assertIn("T2: must need T1, the task before it in W1", errors)
+
+    def test_later_member_cannot_need_an_outside_task_as_verified(self):
+        code, errors = self.lint(
+            self.BASE + "pr · verify cmd:true",
+            "worker W1 · " + self.BASE + "cmd:true",
+            "needs T2, T1@verified · worker W1 · " + self.BASE + "pr")
+        self.assertEqual(code, 2)
+        self.assertEqual(errors, ["T3: only the first task of W1 may need @verified"])
+
+    def test_first_member_may_need_verified(self):
+        code, errors = self.lint(
+            self.BASE + "pr · verify cmd:true",
+            "needs T1@verified · worker W1 · " + self.BASE + "cmd:true",
+            "needs T2 · worker W1 · " + self.BASE + "pr")
+        self.assertEqual((code, errors), (0, []))
+
+    def test_predecessor_needs_a_verify(self):
+        code, errors = self.lint(self.BASE + "pr", "needs T1@verified · " + self.BASE + "pr")
+        self.assertEqual(code, 2)
+        self.assertEqual(errors, ["T2: needs T1@verified, but T1 has no verify"])
+
+
 class MergeKeys(unittest.TestCase):
     BASE = "repo . · tier haiku · gate pr · "
 

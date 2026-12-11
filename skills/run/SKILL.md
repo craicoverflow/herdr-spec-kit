@@ -44,8 +44,11 @@ Each pass starts with `tasks next <file>`. Act on `state`:
 - `wait`: for each `verify_pending` entry whose task has `merged` (`tasks get <file> T<n>`; on
   `pr: null`, ask the person), run `tasks verify <file> T<n>` in the background. Exit 5:
   `tasks set <file> T<n> status=blocked`, give the person the log path, never read it. When they say it
-  is fixed, `tasks verify` again; on a pass, `status=done`. Otherwise start `hsk watch <file>` in the
-  background and end your turn (see PRs).
+  is fixed, `tasks verify` again; on a pass, `status=done`. After any verify passes, run `tasks next`
+  again, so a held dependent is dispatched: `wait` also holds `@verified` dependents until the
+  predecessor's verify passes (untested with the Cursor `agent` and `codex` adapters; only the
+  `claude` row is verified). Otherwise start `hsk watch <file>` in the background and end your turn
+  (see PRs).
 - `complete`: `hsk cost <prefix> --freeze --phase run --text` and show its output (`<prefix>` is the
   tasks file's name without `-tasks.md`). Report tasks done, `attempts` per task and PR URLs. If
   `unaccepted` is not empty, ask whether the person accepts those tasks; on an explicit yes,
@@ -68,7 +71,7 @@ per event. Never add `sleep`, a loop or a second wait.
 | settle, triage | `pass` | loop |
 | settle | `retry` | start `hsk wait` |
 | settle, triage | `escalated` | tell the person the class and what `reset` did (`backup`, `untracked`, or `reason`), start `hsk wait` |
-| settle, triage, pr-rule, fix | `blocked` | tell the person `why` (and `class`, `triage` path). Stop. |
+| settle, triage, pr-rule, fix, watch | `blocked` | tell the person `why` (and `say`, `class`, `triage` path). Stop. |
 | settle | `waiting` | a `pr` gate (it has `pr`), or a fix round that pushed: loop. Otherwise tell the person `why`; for a manual gate, when they confirm it passed, `hsk settle <file> T<n> --gate-result pass`. |
 
 Run `hsk settle` and `hsk triage` in the background too: they run the gate or the triage agent.
@@ -85,12 +88,12 @@ end your turn.
 | `ready` | see Merging |
 | `dequeued` | the merge queue dropped the PR: tell the person the task and PR. Stop. Do not `hsk fix` it |
 | `main_failed` | the merge commit's CI failed: tell the person the task and the `failed` checks. Stop |
-| `ask` (`checks_failed`) | `[checks] on_fail = "ask"`: tell the person its `say` line. Only on their explicit yes, `hsk fix <file> T<n> --yes` |
+| `ask` (`checks_failed` or `feedback_found`) | `[checks] on_fail = "ask"`: tell the person its `say` line. Only on their explicit yes, `hsk fix <file> T<n> --yes` |
 | `pr_rule_ready` | `hsk pr-rule <file> T<n>`. It runs one agent turn and returns its own event. Never `hsk wait` or `hsk settle` it |
-| `checks_failed`, `pr_rule_failed` | `hsk fix <file> T<n>` |
+| `checks_failed`, `pr_rule_failed`, `feedback_found` | `hsk fix <file> T<n>` |
 | `repo_busy` | loop: `hsk watch` brings the task back when its repo is free |
 | `ask` (`push_clears_approval`) | tell the person its `say` line. Only on their explicit yes, `hsk fix <file> T<n> --yes` |
-| `no_checks`, `closed`, `head_moved`, `conflict` | tell the person its `say` line (or the event and PR). Stop |
+| `no_checks`, `bot_timeout`, `closed`, `head_moved`, `conflict`, `blocked` | tell the person its `say` line (or `why` and PR). Stop |
 | `none` | nothing is left to watch: tell the person what is waiting. Stop. Do not loop |
 
 `hsk fix` returns `started`: a fix round is a normal worker, so `hsk wait`, then `hsk settle`. A
