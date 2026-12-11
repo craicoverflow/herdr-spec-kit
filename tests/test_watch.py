@@ -30,7 +30,7 @@ def waiting(n, status="waiting"):
     return "repo . · tier haiku · effort low · gate pr · status %s · pr %s" % (status, URL % n)
 
 
-class Checks(unittest.TestCase):
+class WatchCase(unittest.TestCase):
     def setUp(self):
         self.e = Env(self)
         os.chmod(FAKE_GH, 0o755)
@@ -58,6 +58,11 @@ class Checks(unittest.TestCase):
     def prs(self, contexts_by_n):
         write(self.gh_state, json.dumps({"prs": {URL % n: fake_gh.pr(URL % n, contexts=c)
                                                  for n, c in contexts_by_n.items()}}))
+
+    def pr_records(self, records):
+        """records: {n: fields to override on the default open PR}."""
+        write(self.gh_state, json.dumps({"prs": {URL % n: fake_gh.pr(URL % n, **over)
+                                                 for n, over in records.items()}}))
 
     def watch(self, *extra):
         code, out, err = self.e.hsk("watch", self.tasks, *extra)
@@ -101,6 +106,9 @@ class Checks(unittest.TestCase):
 
     def green(self):
         return [fake_gh.check_run("build"), fake_gh.status_context("ci/lint")]
+
+
+class Checks(WatchCase):
 
     # The rule.
 
@@ -261,6 +269,113 @@ class Checks(unittest.TestCase):
         self.assertEqual((out["event"], out["failed"]), ("checks_failed", [{"name": "old", "url": "https://ci/9"}]))
         self.assertEqual(self.watch("--once")["event"], "checks_failed")  # repeated while idle, same sha
         self.assertEqual(self.sidecar(1)["handled_shas"], [SHA])
+
+
+MERGE_SHA = "b" * 40
+NEW_SHA = "c" * 40
+MERGED_AT = "2026-12-11T09:30:00Z"
+
+
+class Merges(WatchCase):
+    def merged_pr(self, n):
+        return {n: {"state": "MERGED", "mergedAt": MERGED_AT, "mergeCommit": {"oid": MERGE_SHA},
+                    "contexts": self.green()}}
+
+    def next_state(self):
+        import tasks
+        code, data = watch.call_tasks(tasks.cmd_next, tasks.TasksFile(self.tasks), set())
+        return data
+
+    def test_merge_records_merged_and_starts_dependents(self):
+        self.tasksfile([waiting(1, "done"), "needs T1@merged · repo . · tier haiku · gate pr · status pending"])
+        self.pr_records(self.merged_pr(1))
+        self.assertEqual(self.next_state()["state"], "wait")
+        self.assertEqual(self.watch("--once"),
+                         {"event": "merged", "task": "T1", "pr": URL % 1, "merge_sha": MERGE_SHA})
+        t = self.task(1)
+        self.assertEqual((t.get("merged"), t.get("merge_sha"), t.get("status")), (MERGED_AT, MERGE_SHA, "done"))
+        w = self.sidecar(1)
+        self.assertEqual(w["stage"], "merged")
+        self.assertTrue(w["merge_seen_at"])
+        self.assertEqual(self.ledger(), [])  # done already: no second cost line
+        self.assertIn(("T1", "merged"), [(e.get("task"), e.get("stage")) for e in self.events()])
+        nxt = self.next_state()
+        self.assertEqual((nxt["state"], nxt["task"]["id"]), ("ready", "T2"))
+        self.assertEqual(self.watch("--once"), {"event": "none"})  # merged: no longer watched
+
+    def test_merge_while_waiting_makes_it_done(self):
+        self.tasksfile([waiting(1)])
+        self.pr_records(self.merged_pr(1))
+        self.assertEqual(self.watch("--once")["event"], "merged")
+        self.assertEqual(self.task(1).get("status"), "done")
+        self.assertEqual([(l["task"], l["result"]) for l in self.ledger()], [("T1", "pass")])
+        self.assertEqual(self.sidecar(1)["cost_recorded_attempt"], 0)
+        self.assertEqual(self.next_state()["state"], "complete")
+
+    def test_merge_while_waiting_skips_a_recorded_cost(self):
+        self.tasksfile([waiting(1) + " · attempts haiku:low"])
+        self.set_sidecar(1, cost_recorded_attempt=1, stage="pr_rule")
+        self.pr_records(self.merged_pr(1))
+        self.assertEqual(self.watch("--once")["event"], "merged")
+        self.assertEqual(self.task(1).get("status"), "done")
+        self.assertEqual(self.ledger(), [])
+
+    def test_checks_passed_records_the_cost_attempt(self):
+        self.tasksfile([waiting(1) + " · attempts haiku:low>sonnet:medium"])
+        self.prs({1: self.green()})
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+        self.assertEqual(self.sidecar(1)["cost_recorded_attempt"], 2)
+
+    def test_closed_blocks(self):
+        self.tasksfile([waiting(1)])
+        self.pr_records({1: {"state": "CLOSED", "contexts": self.green()}})
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["task"], out["pr"]), ("closed", "T1", URL % 1))
+        self.assertTrue(out["say"])
+        self.assertEqual(self.task(1).get("status"), "blocked")
+        self.assertIn(("T1", "blocked", "closed"),
+                      [(e.get("task"), e.get("status"), e.get("why")) for e in self.events()])
+        self.assertEqual(self.watch("--once"), {"event": "none"})
+
+    def test_head_moved_outside_the_kit_blocks(self):
+        self.tasksfile([waiting(1)])
+        self.prs({1: []})
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.pr_records({1: {"headRefOid": NEW_SHA, "contexts": self.green()}})
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["task"], out["pr"], out["old_sha"], out["new_sha"]),
+                         ("head_moved", "T1", URL % 1, SHA, NEW_SHA))
+        self.assertEqual(self.task(1).get("status"), "blocked")
+        self.assertEqual(self.sidecar(1)["head_sha"], SHA)  # not taken: hsk resume confirms it
+        self.assertIn(("T1", "blocked", "head_moved"),
+                      [(e.get("task"), e.get("status"), e.get("why")) for e in self.events()])
+
+    def test_kit_push_takes_the_new_head_silently(self):
+        self.tasksfile([waiting(1)])
+        self.prs({1: [fake_gh.check_run("build", conclusion="FAILURE")]})
+        self.assertEqual(self.watch("--once")["event"], "checks_failed")
+        import tasks
+        tf = tasks.TasksFile(self.tasks)
+        watch.mark_kit_push(tf, tf.task("T1"))
+        self.assertTrue(self.sidecar(1)["expect_new_head"])
+        self.pr_records({1: {"headRefOid": NEW_SHA, "contexts": []}})
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        w = self.sidecar(1)
+        self.assertEqual((w["head_sha"], w["stage"]), (NEW_SHA, "checks"))
+        self.assertNotIn("expect_new_head", w)
+        self.assertEqual(self.task(1).get("status"), "waiting")
+        # The new head's checks are decided as usual.
+        self.pr_records({1: {"headRefOid": NEW_SHA, "contexts": self.green()}})
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+
+    def test_conflict_once_per_head(self):
+        self.tasksfile([waiting(1)])
+        self.pr_records({1: {"mergeStateStatus": "DIRTY", "contexts": []}})
+        self.assertEqual(self.watch("--once"), {"event": "conflict", "task": "T1", "pr": URL % 1})
+        self.assertEqual(self.task(1).get("status"), "waiting")
+        self.assertIn("conflict:" + SHA, self.sidecar(1)["handled_shas"])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assertIn(("T1", "conflict"), [(e.get("task"), e.get("event")) for e in self.events()])
 
 
 if __name__ == "__main__":

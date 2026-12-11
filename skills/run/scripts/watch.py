@@ -6,11 +6,17 @@ Watched: tasks with a `pr` whose status is `waiting`, or `done` without `merged`
 (`forges.forge_for`); any other PR is left to the person.
 
 Sidecar `plans/<prefix>-handoffs/.T<n>.watch.json` (written atomically): `head_sha`, `head_seen_at`,
-`merge_seen_at`, `stage` (checks, pr_rule, fix_needed, done), `fix_rounds`, `extra_fix_rounds`,
-`handled_shas`, `handled_comments`, `rerun_shas`, `ready_notified_sha`, `no_checks_alerted_sha`,
-`on_merged_sha`, `summary`, `polled_at`, plus `pending_events` (events found but not yet printed, each
-with the once-only mark to set when it is) and `stage_event` (the event a pr_rule or fix_needed stage
-repeats).
+`merge_seen_at`, `stage` (checks, pr_rule, fix_needed, done, merged), `fix_rounds`, `extra_fix_rounds`,
+`handled_shas` (also `conflict:<sha>`), `handled_comments`, `rerun_shas`, `ready_notified_sha`,
+`no_checks_alerted_sha`, `on_merged_sha`, `summary`, `polled_at`, `cost_recorded_attempt` (the number of
+`attempts` when a cost line was last written: one line per attempt), `expect_new_head` (the kit pushed:
+take the next head SHA without an event; set by `mark_kit_push`), plus `pending_events` (events found but
+not yet printed, each with the once-only mark to set when it is) and `stage_event` (the event a pr_rule or
+fix_needed stage repeats).
+
+Outcomes, checked before the checks on every poll: MERGED records `merged` and `merge_sha` on the task
+(a still-waiting task becomes done) and stops watching it; CLOSED blocks; a head SHA the kit did not push
+blocks (`head_moved`; the new SHA is not taken); a DIRTY merge state emits `conflict` once per head.
 
 Delivery: a once-only mark (`handled_shas`, `no_checks_alerted_sha`, ...) means "the event reached the
 caller", so it is set only for the event actually printed. Other events found in the same poll wait in
@@ -155,6 +161,13 @@ def write_sidecar(tf, t, w):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(w, f, ensure_ascii=False)
     os.replace(tmp, path)
+
+
+def mark_kit_push(tf, t):
+    """Say the kit itself pushed to the task's PR, so the watcher takes the next head without an event."""
+    w = read_sidecar(tf, t)
+    w["expect_new_head"] = True
+    write_sidecar(tf, t, w)
 
 
 def apply_mark(w, mark):
@@ -305,9 +318,11 @@ class Watch:
         ev = evaluate(snap.get("contexts"), "all")
         w["summary"] = self.summary(snap, ev)
         w["polled_at"] = stamp()
-        found = None
+        found = self.outcome(t, w, snap, sha)
         stage = w["stage"]
-        if t.get("status") == "waiting" and stage in REPEATED:
+        if found or t.get("status") not in ("waiting", "done"):
+            pass  # merged, closed, head moved or a conflict: that event goes first
+        elif t.get("status") == "waiting" and stage in REPEATED:
             # Found by an earlier call: repeat it only once its repo has no running agent.
             if w.get("stage_event") and not self.repo_busy(t) and not w.get("pending_events"):
                 found = (w["stage_event"], {})
@@ -315,6 +330,72 @@ class Watch:
             found = self.decide(t, w, snap, sha, ev)
         write_sidecar(self.tf, t, w)
         return found
+
+    def outcome(self, t, w, snap, sha):
+        """What happened to the PR besides its checks: merged, closed, a new head or a conflict.
+        Returns (event, mark) for the coordinator, or None to go on to the checks."""
+        pr = t.get("pr")
+        state = snap.get("state")
+        if state == "MERGED":
+            return self.merged(t, w, snap), {}
+        if state == "CLOSED":
+            was = t.get("status")
+            self.tset(t.id, status="blocked")
+            self.log(t, status="blocked", was=was, why="closed", sha=sha)
+            say = ("PR #%s was closed without a merge. Reopen it and resume the task, or drop the task."
+                   % snap.get("number"))
+            return {"event": "closed", "task": t.id, "pr": pr, "say": say}, {}
+        old = w.get("head_sha")
+        if sha and old and sha != old:
+            if w.get("expect_new_head"):
+                # The kit pushed (a fix round or a pr.md turn): watch the new head's checks from now.
+                w["head_sha"] = sha
+                w["head_seen_at"] = stamp()
+                w.pop("expect_new_head", None)
+                w.pop("stage_event", None)
+                self.log(t, stage="checks", was=w.get("stage"), why="kit_push", sha=sha)
+                w["stage"] = "checks"
+            else:
+                was = t.get("status")
+                self.tset(t.id, status="blocked")
+                self.log(t, status="blocked", was=was, why="head_moved", sha=sha, old_sha=old)
+                say = ("PR #%s's head moved from %s to %s, and the kit did not push it. Check the new commits, "
+                       "then run hsk resume to accept them." % (snap.get("number"), old[:7], sha[:7]))
+                return {"event": "head_moved", "task": t.id, "pr": pr, "old_sha": old, "new_sha": sha,
+                        "say": say}, {}
+        if snap.get("merge_state") == "DIRTY":
+            tag = "conflict:%s" % sha
+            if tag not in (w.get("handled_shas") or []):
+                self.log(t, event="conflict", sha=sha)
+                return {"event": "conflict", "task": t.id, "pr": pr}, {"handled_shas": tag}
+        return None
+
+    def merged(self, t, w, snap):
+        """Record the merge on the task line (one set), finishing a task that was still waiting."""
+        kv = {"merged": snap.get("merged_at") or "now"}
+        if snap.get("merge_sha"):
+            kv["merge_sha"] = snap["merge_sha"]
+        was = t.get("status")
+        if was == "waiting":
+            self.record_cost(t, w)
+            kv["status"] = "done"
+        self.tset(t.id, **kv)
+        w["merge_seen_at"] = stamp()
+        w.pop("stage_event", None)
+        record = {"stage": "merged", "was": w.get("stage"), "sha": snap.get("merge_sha")}
+        if was == "waiting":
+            record.update(status="done", why="merged_early")
+        self.log(t, **record)
+        w["stage"] = "merged"
+        return {"event": "merged", "task": t.id, "pr": t.get("pr"), "merge_sha": snap.get("merge_sha")}
+
+    def record_cost(self, t, w):
+        """Write this attempt's cost line once: skipped when one was already written for it."""
+        n = len([a for a in (t.get("attempts") or "").split(">") if a])
+        if w.get("cost_recorded_attempt") == n:
+            return
+        call_tasks(tasks.cmd_cost, tasks.TasksFile(self.path), t.id, "pass")
+        w["cost_recorded_attempt"] = n
 
     def set_stage(self, t, w, stage):
         if w.get("stage") != stage:
@@ -352,7 +433,7 @@ class Watch:
             self.set_stage(t, w, "pr_rule")
             w["stage_event"] = event
             return event, {}
-        call_tasks(tasks.cmd_cost, tasks.TasksFile(self.path), t.id, "pass")
+        self.record_cost(t, w)
         self.tset(t.id, status="done")
         self.log(t, status="done", was="waiting", why="checks_passed", sha=sha)
         self.set_stage(t, w, "done")
