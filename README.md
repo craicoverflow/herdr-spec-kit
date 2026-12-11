@@ -99,7 +99,8 @@ A task line may carry `verify cmd:<command>`: a check that runs after the task's
 Plain `verify` is not a gate: only a `needs T<n>@verified` edge on that task's `verify` gates its dependents,
 which then wait until the PR has merged and the check has passed. When the run waits on merges it also checks
 each such PR, runs `tasks.py verify` once merged, and records `verified`. A failing check blocks the task and
-names its log; nothing is rolled back. The run is not complete until every `verify` has passed.
+names its log; nothing is rolled back. A check that exits 75 or times out is recorded as unknown: it blocks the
+same way and is never a pass. The run is not complete until every `verify` has passed.
 
 ### The hsk command
 

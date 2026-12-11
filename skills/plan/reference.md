@@ -247,7 +247,8 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
   (`code on`) or `true` (`code off`).
 - **Verify.** Use `verify` for a check that only makes sense after the PR is merged. `verify` alone is not a gate;
   only a `@verified` edge on it gates dependents. It runs after the merge, and a failure blocks the task
-  without undoing anything. The run waits on it before it reports the plan complete.
+  without undoing anything. The run waits on it before it reports the plan complete. The command exits 75 when
+  the check cannot be evaluated (credentials missing, environment unreachable), which records unknown.
 - The runner adds `status`, `attempts`, `owner`, `pr`, `term`, `started`, `head`, `verified`, `merged` (when
   the PR merged) and `merge_sha` (its merge commit), and ticks the box.
   Each agent is a sub-agent of the coordinator (`hc run --parent`), so the trail runs

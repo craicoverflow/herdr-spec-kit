@@ -42,12 +42,13 @@ Each pass starts with `tasks next <file>`. Act on `state`:
   they answer: if the task has a `term`, pipe their words unedited to `hsk answer <file> T<n>` and
   start `hsk wait`; if it has none (a trust block), `tasks set <file> T<n> status=pending` and loop.
 - `wait`: for each `verify_pending` entry whose task has `merged` (`tasks get <file> T<n>`; on
-  `pr: null`, ask the person), run `tasks verify <file> T<n>` in the background. Exit 5:
-  `tasks set <file> T<n> status=blocked`, give the person the log path, never read it. When they say it
+  `pr: null`, ask the person), run `tasks verify <file> T<n>` in the background. Exit 5 (`result`
+  `fail`, or `unknown`: exit 75 or a timeout, never a pass): `tasks set <file> T<n> status=blocked`,
+  tell the person which `result` it was and the log path, never read the log. When they say it
   is fixed, `tasks verify` again; on a pass, `status=done`. After any verify passes, run `tasks next`
   again, so a held dependent is dispatched: `wait` also holds `@verified` dependents until the
-  predecessor's verify passes (untested with the Cursor `agent` and `codex` adapters; only the
-  `claude` row is verified). Otherwise start `hsk watch <file>` in the background and end your turn
+  predecessor's verify passes (this wait and the `unknown` result are untested with the Cursor `agent`
+  and `codex` adapters; only the `claude` row is verified). Otherwise start `hsk watch <file>` in the background and end your turn
   (see PRs).
 - `complete`: `hsk cost <prefix> --freeze --phase run --text` and show its output (`<prefix>` is the
   tasks file's name without `-tasks.md`). Report tasks done, `attempts` per task and PR URLs. If
