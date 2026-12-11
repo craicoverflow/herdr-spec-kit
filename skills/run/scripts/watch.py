@@ -6,7 +6,7 @@ Watched: tasks with a `pr` whose status is `waiting`, or `done` without `merged`
 (`forges.forge_for`); any other PR is left to the person.
 
 Sidecar `plans/<prefix>-handoffs/.T<n>.watch.json` (written atomically): `head_sha`, `head_seen_at`,
-`merge_seen_at`, `stage` (checks, pr_rule, fix_needed, done, queued, merged), `fix_rounds`,
+`merge_seen_at`, `stage` (checks, pr_rule, fix_needed, done, queued, main_ci, merged), `fix_rounds`,
 `extra_fix_rounds`, `handled_shas` (also `conflict:<sha>`, `ask:<sha>` and `dequeued:<sha>`), `handled_comments`,
 `rerun_shas`, `ready_notified_sha`, `no_checks_alerted_sha`, `on_merged_sha`, `summary`, `polled_at`,
 `cost_recorded_attempt` (the number of `attempts` when a cost line was last written: one line per attempt),
@@ -15,7 +15,10 @@ Sidecar `plans/<prefix>-handoffs/.T<n>.watch.json` (written atomically): `head_s
 `stage_event` (the event a pr_rule or fix_needed stage repeats).
 
 Outcomes, checked before the checks on every poll: MERGED records `merged` and `merge_sha` on the task
-(a still-waiting task becomes done) and stops watching it; CLOSED blocks; a head SHA the kit did not push
+(a still-waiting task becomes done) and stops watching it; with an effective `after_merge main_ci` (task line
+or pr.toml) it records only `merge_sha`, sets stage `main_ci` and polls the merge commit's rollup with the
+same rule (empty is pending, never a pass): green records `merged` and emits `main_passed`, red blocks with
+`main_failed`, empty past `[timing] no_checks` (from `merge_seen_at`) blocks with `no_checks` (stage main_ci); CLOSED blocks; a head SHA the kit did not push
 blocks (`head_moved`; the new SHA is not taken); a DIRTY merge state emits `conflict` once per head.
 
 Check policy (pr.toml, via tasks.pr_toml, re-read every poll): `[checks] require` picks the checks that count
@@ -450,7 +453,9 @@ class Watch:
         pr = t.get("pr")
         state = snap.get("state")
         if state == "MERGED":
-            return self.merged(t, w, snap), {}
+            if w.get("stage") == "main_ci":
+                return self.main_ci(t, w)
+            return self.merged(t, w, snap)
         if state == "CLOSED":
             was = t.get("status")
             self.tset(t.id, status="blocked")
@@ -484,8 +489,11 @@ class Watch:
         return None
 
     def merged(self, t, w, snap):
-        """Record the merge on the task line (one set), finishing a task that was still waiting."""
-        kv = {"merged": snap.get("merged_at") or "now"}
+        """Record the merge on the task line (one set), finishing a task that was still waiting. With an
+        effective `after_merge main_ci` only `merge_sha` is set: `merged` waits for the merge commit's checks
+        (`main_ci`). Returns (event, mark) or None."""
+        main_ci = tasks.merge_settings(self.tf, t)[1] == "main_ci" and snap.get("merge_sha")
+        kv = {} if main_ci else {"merged": snap.get("merged_at") or "now"}
         if snap.get("merge_sha"):
             kv["merge_sha"] = snap["merge_sha"]
         was = t.get("status")
@@ -495,12 +503,60 @@ class Watch:
         self.tset(t.id, **kv)
         w["merge_seen_at"] = stamp()
         w.pop("stage_event", None)
-        record = {"stage": "merged", "was": w.get("stage"), "sha": snap.get("merge_sha")}
+        stage = "main_ci" if main_ci else "merged"
+        record = {"stage": stage, "was": w.get("stage"), "sha": snap.get("merge_sha")}
         if was == "waiting":
             record.update(status="done", why="merged_early")
         self.log(t, **record)
+        w["stage"] = stage
+        if main_ci:
+            return self.main_ci(self.task(t.id), w)
+        return {"event": "merged", "task": t.id, "pr": t.get("pr"), "merge_sha": snap.get("merge_sha")}, {}
+
+    def main_ci(self, t, w):
+        """Poll the merge commit's check rollup: `main_passed` records `merged`; a failure blocks with
+        `main_failed` (cleared by hsk resume); an empty rollup is pending and blocks with `no_checks` after
+        `[timing] no_checks` from `merge_seen_at`. Returns (event, mark) or None."""
+        pr, sha = t.get("pr"), t.get("merge_sha")
+        settings = tasks.pr_toml(self.tf, t)[0]
+        top = stage_ceiling(settings, "main_ci", self.floor)
+        try:
+            contexts = forges.forge_for(pr).commit_rollup(pr, sha)
+        except forges.RateLimited as e:
+            self.pace_after(t, retry_after=e.retry_after, ceiling=top)
+            return None
+        except forges.ForgeError as e:
+            print("hsk watch: %s: %s" % (t.id, e), file=sys.stderr)
+            self.pace_after(t, snap={"error": str(e)}, ceiling=top)
+            return None
+        self.pace_after(t, snap={"main_ci": sha, "contexts": contexts}, ceiling=top)
+        ev = evaluate(contexts, settings["checks"]["require"])
+        if ev["result"] == "pending":
+            if not ev["empty"] or w.get("no_checks_alerted_sha") == sha:
+                return None
+            seen = tasks.parse_time(w.get("merge_seen_at"))
+            limit = settings["timing"]["no_checks"]
+            if seen is None or (tasks.now_utc() - seen).total_seconds() < limit:
+                return None
+            self.tset(t.id, status="blocked")
+            self.log(t, status="blocked", was=t.get("status"), why="no_checks", stage="main_ci", sha=sha)
+            what = ("not reported %s" % ", ".join(str(n) for n in ev["missing"]) if ev["missing"]
+                    else "reported no checks")
+            say = ("The merge commit %s of %s has %s for %s. hsk watch never passes an empty or incomplete "
+                   "check list: check main's CI runs, then run hsk resume." % ((sha or "?")[:7], pr, what,
+                                                                            duration_text(limit)))
+            event = {"event": "no_checks", "task": t.id, "pr": pr, "sha": sha, "stage": "main_ci", "say": say}
+            if ev["missing"]:
+                event["missing"] = ev["missing"]
+            return event, {"no_checks_alerted_sha": sha}
+        if ev["result"] == "failed":
+            self.tset(t.id, status="blocked")
+            self.log(t, status="blocked", was=t.get("status"), why="main_failed", stage="main_ci", sha=sha)
+            return {"event": "main_failed", "task": t.id, "sha": sha, "failed": ev["failed"]}, {}
+        self.tset(t.id, merged="now")
+        self.log(t, stage="merged", was="main_ci", event="main_passed", sha=sha)
         w["stage"] = "merged"
-        return {"event": "merged", "task": t.id, "pr": t.get("pr"), "merge_sha": snap.get("merge_sha")}
+        return {"event": "main_passed", "task": t.id, "sha": sha}, {}
 
     def record_cost(self, t, w):
         """Write this attempt's cost line once: skipped when one was already written for it."""

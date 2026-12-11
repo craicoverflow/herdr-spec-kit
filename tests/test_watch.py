@@ -808,5 +808,122 @@ class Ready(WatchCase):
         self.assertEqual(self.watch("--once")["event"], "pending")
 
 
+class MainCi(WatchCase):
+    """after_merge main_ci: `merged` waits for green checks on the merge commit."""
+
+    DEP = "needs T1@merged · repo . · tier haiku · gate pr · status pending"
+
+    def setUp(self):
+        super().setUp()
+        self.gates = os.path.join(self.xdg, "herdr-spec-kit", "gates")
+
+    def toml(self, text):
+        write(os.path.join(self.gates, "pr.toml"), text)
+
+    def merged_pr(self, commit=None):
+        state = {"prs": {URL % 1: fake_gh.pr(URL % 1, state="MERGED", mergedAt=MERGED_AT,
+                                             mergeCommit={"oid": MERGE_SHA}, contexts=self.green())}}
+        if commit is not None:
+            state["commits"] = {MERGE_SHA: commit}
+        write(self.gh_state, json.dumps(state))
+
+    def next_state(self):
+        return Merges.next_state(self)
+
+    def merge_seen(self, minutes):
+        at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)
+        self.set_sidecar(1, merge_seen_at=at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def assert_held(self):
+        t = self.task(1)
+        self.assertIsNone(t.get("merged"))
+        self.assertEqual(t.get("merge_sha"), MERGE_SHA)
+        w = self.sidecar(1)
+        self.assertEqual(w["stage"], "main_ci")
+        self.assertTrue(w["merge_seen_at"])
+
+    def test_merged_while_waiting_becomes_done_then_completes(self):
+        self.tasksfile([waiting(1) + " · after_merge main_ci"])
+        self.merged_pr([])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assert_held()
+        self.assertEqual(self.task(1).get("status"), "done")
+        self.assertEqual([(l["task"], l["result"]) for l in self.ledger()], [("T1", "pass")])
+        self.assertEqual(self.next_state()["state"], "wait")
+        self.merged_pr(self.green())
+        self.assertEqual(self.watch("--once"), {"event": "main_passed", "task": "T1", "sha": MERGE_SHA})
+        self.assertEqual(self.next_state()["state"], "complete")
+        self.assertEqual(len(self.ledger()), 1)  # no second cost line
+
+    def test_task_line_holds_merged_until_green(self):
+        self.tasksfile([waiting(1, "done") + " · after_merge main_ci", self.DEP])
+        self.merged_pr([fake_gh.check_run("build", "IN_PROGRESS", None)])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assert_held()
+        self.assertEqual(self.next_state()["state"], "wait")
+        self.assertEqual(self.watch("--once")["event"], "pending")  # still held, no second merge record
+        self.merged_pr(self.green())
+        self.assertEqual(self.watch("--once"), {"event": "main_passed", "task": "T1", "sha": MERGE_SHA})
+        t = self.task(1)
+        self.assertTrue(t.get("merged"))
+        self.assertEqual(self.sidecar(1)["stage"], "merged")
+        nxt = self.next_state()
+        self.assertEqual((nxt["state"], nxt["task"]["id"]), ("ready", "T2"))
+        self.assertEqual(self.watch("--once"), {"event": "none"})
+        self.assertIn(("T1", "merged", "main_ci"),
+                      [(e.get("task"), e.get("stage"), e.get("was")) for e in self.events()])
+
+    def test_empty_rollup_blocks_with_no_checks_after_the_timer(self):
+        self.toml('[timing]\nno_checks = "5m"\n')
+        self.tasksfile([waiting(1, "done") + " · after_merge main_ci"])
+        self.merged_pr([])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.merge_seen(4)
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.merge_seen(6)
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["task"], out["stage"], out["sha"]),
+                         ("no_checks", "T1", "main_ci", MERGE_SHA))
+        self.assertTrue(out["say"])
+        t = self.task(1)
+        self.assertEqual(t.get("status"), "blocked")
+        self.assertIsNone(t.get("merged"))
+
+    def test_require_none_passes_an_empty_rollup(self):
+        self.toml('[checks]\nrequire = "none"\n')
+        self.tasksfile([waiting(1, "done") + " · after_merge main_ci"])
+        self.merged_pr([])
+        self.assertEqual(self.watch("--once")["event"], "main_passed")
+        self.assertTrue(self.task(1).get("merged"))
+
+    def test_red_rollup_blocks_with_main_failed(self):
+        self.tasksfile([waiting(1, "done") + " · after_merge main_ci", self.DEP])
+        self.merged_pr([fake_gh.check_run("build", conclusion="FAILURE", url=FAIL_URL), fake_gh.status_context("ci/lint")])
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["task"], out["sha"]), ("main_failed", "T1", MERGE_SHA))
+        self.assertEqual(out["failed"], [{"name": "build", "url": FAIL_URL}])
+        t = self.task(1)
+        self.assertEqual(t.get("status"), "blocked")
+        self.assertIsNone(t.get("merged"))
+        self.assertNotEqual(self.next_state().get("state"), "ready")
+        self.assertIn(("T1", "blocked", "main_failed"),
+                      [(e.get("task"), e.get("status"), e.get("why")) for e in self.events()])
+
+    def test_pr_toml_after_merge_alone_holds_merged(self):
+        self.toml('[merge]\nafter_merge = "main_ci"\n')
+        self.tasksfile([waiting(1, "done"), self.DEP])
+        self.merged_pr([])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assert_held()
+        self.assertEqual(self.next_state()["state"], "wait")
+        self.merged_pr(self.green())
+        self.assertEqual(self.watch("--once")["event"], "main_passed")
+        self.assertEqual(self.next_state()["task"]["id"], "T2")
+        self.merged_pr([fake_gh.check_run("build", conclusion="FAILURE")])
+        self.tasksfile([waiting(1, "done"), self.DEP])
+        self.set_sidecar(1, stage="done")
+        self.assertEqual(self.watch("--once")["event"], "main_failed")
+
+
 if __name__ == "__main__":
     unittest.main()
