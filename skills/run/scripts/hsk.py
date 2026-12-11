@@ -423,14 +423,24 @@ def worker_settings(advisor):
     return settings
 
 
+def work_cwd(tf, o):
+    return o.get("worktree") or o.get("repo_abs") or tf.dir
+
+
 def branch_note(tf, t, kept=True):
-    """Where the repo is left. While an agent is kept the checkout stays on the task's branch."""
+    """Where the worktree (or repo) is left while an agent or PR is active."""
     o = tf.obj(t)
+    wt = o.get("worktree")
     note = {"branch": o.get("branch"), "repo": o.get("repo_abs"),
             "restore": "python3 %s restore %s %s" % (TASKS_PY, o["tasks"], t.id)}
-    if kept and o.get("branch") and o.get("repo_abs"):
-        note["say"] = ("%s is on branch %s while the agent is kept; `tasks restore` takes it back."
-                       % (o["repo_abs"], o["branch"]))
+    if wt:
+        note["worktree"] = wt
+    if kept and o.get("branch") and (wt or o.get("repo_abs")):
+        if wt:
+            note["say"] = "Worktree %s is on branch %s; `tasks restore` removes it." % (wt, o["branch"])
+        else:
+            note["say"] = ("%s is on branch %s while the agent is kept; `tasks restore` takes it back."
+                           % (o["repo_abs"], o["branch"]))
     return note
 
 
@@ -526,11 +536,12 @@ def launch(path, tf, t, o, cfg, tier, effort, advisor, message, resume=None, cod
     why = None
     if code_mode is None:
         code_mode, why = code_mode_for(cfg, o, cfg.tier_model(tier))
+    cwd = work_cwd(tf, o)
     for attempt in ((1,) if resume else (1, 2)):
         start, start_ts = stamp(), time.time()
         r = make_argv(cfg, "worker", key, message, model=cfg.tier_model(tier), effort=effort, task=t.id,
                       settings=worker_settings(advisor), resume=resume, code_mode=code_mode)
-        s = hcio.start(r["argv"], "t%d-%s" % (t.n, t.id), o["repo_abs"] or tf.dir, mode="hc", notify=False,
+        s = hcio.start(r["argv"], "t%d-%s" % (t.n, t.id), cwd, mode="hc", notify=False,
                        keep=True, outlive=True, label=run_label(tf))
         term = s["term"]
         ledger.update(key, r["session"], term=term)
@@ -540,9 +551,10 @@ def launch(path, tf, t, o, cfg, tier, effort, advisor, message, resume=None, cod
             if not resume:
                 ledger.update(key, r["session"], failed=True)
             tset(path, t.id, status="blocked", owner="", term="", started="")
-            ev = {"event": "trust", "folder": o["repo_abs"],
-                  "say": "Trust this folder once: cd %s && claude, accept the prompt, exit." % o["repo_abs"]}
-            ev.update(restore(path, t.id))
+            ev = {"event": "trust", "folder": cwd,
+                  "say": "Trust this folder once: cd %s && claude, accept the prompt, exit." % cwd}
+            if not o.get("worktree"):
+                ev.update(restore(path, t.id))
             return ("event", ev)
         if res in ("started", "dialog"):
             info = dict(info or {})
@@ -556,6 +568,10 @@ def launch(path, tf, t, o, cfg, tier, effort, advisor, message, resume=None, cod
             return ("no-start", res)
         ledger.update(key, r["session"], failed=True)
     tset(path, t.id, term="", owner="")
+    if o.get("pr") and o.get("worktree"):
+        tset(path, t.id, status="blocked")
+        return ("event", {"event": "blocked", "task": t.id, "why": "the agent did not start twice (%s)" % res,
+                          "restored": None, "worktree": o["worktree"]})
     return ("event", blocked(path, t.id, "the agent did not start twice (%s)" % res, kept=False))
 
 
@@ -641,6 +657,7 @@ def dispatch(path, tid, cfg, escalate=False, context=None):
         tset(path, tid, status="blocked")
         return {"event": "blocked", "task": tid, "why": "git refused the branch: %s" % e}
     branch = br.get("branch")
+    o = tf.obj(t)
     ledger.open_window(run_key(tf))
     me = owner()
     tk = tokens(t)
@@ -845,8 +862,12 @@ def pass_task(path, tid, record_cost=True):
     res = {"event": "pass", "task": tid, "head": data.get("changed", {}).get("head")}
     if o["last_in_group"]:
         hcio.end(o["term"])
-        code, rr = call_tasks(tasks.cmd_restore, tf, tid)
-        res.update(ended=o["term"], restored=rr.get("restored"))
+        res["ended"] = o["term"]
+        if not o.get("pr") and (o.get("gate") or {}).get("kind") != "pr":
+            code, rr = call_tasks(tasks.cmd_restore, tf, tid)
+            res["restored"] = rr.get("restored")
+        else:
+            res["restored"] = None
     else:
         res["kept"] = o["term"]
     return res
@@ -924,14 +945,15 @@ def triage(path, tid, cfg, result, gate=None):
     for f in (out_path, submit_marker(out_path)):
         if os.path.exists(f):
             os.unlink(f)
+    cwd = work_cwd(tf, o)
     prompt = ("Follow %s/skills/run/triage.md. Task: %s. Brief: %s. Handoff: %s. Gate log tail: %s. Repo: %s.%s "
               "Write the result with python3 \"$HSK\" submit --out %s, then end your turn." % (
                   KIT, tid, o["brief"], o["handoff"] if o["handoff_exists"] else "none",
-                  tail if os.path.exists(tail) else (log if os.path.exists(log) else "none"), o["repo_abs"],
+                  tail if os.path.exists(tail) else (log if os.path.exists(log) else "none"), cwd,
                   " Worker terminal: %s." % o["term"] if result in ("timeout", "exit") and o["term"] else "",
                   out_path))
     r = make_argv(cfg, "triage", run_key(tf), prompt, task=tid)
-    started = hcio.start(r["argv"], "triage-%s" % tid.lower(), o["repo_abs"] or tf.dir, notify=False, keep=True,
+    started = hcio.start(r["argv"], "triage-%s" % tid.lower(), cwd, notify=False, keep=True,
                          label=run_label(tf))
     term = started["term"]
     ledger.update(run_key(tf), r["session"], term=term)
@@ -1037,8 +1059,9 @@ def settle(path, tid, cfg, gate_result=None, timeout=1800):
         # The worker ends at the push: no LLM waits on CI. `hsk watch` follows the PR, and the cost
         # line is written when its checks settle, so first-try pass rates stay honest.
         # A linted `gate pr` task is the last of its group, so ending the terminal is safe.
+        # Its Herdr worktree stays on disk (reused by `hsk pr-rule` and `hsk fix`) until `merged`.
         hcio.end(o["term"])
-        rr = restore(path, tid)
+        rr = restore(path, tid) if not o.get("worktree") else {"restored": None}
         tset(path, tid, status="waiting")
         wpath = watch_file(tf, t)
         w = tasks.read_json(wpath) or {}
@@ -1046,8 +1069,11 @@ def settle(path, tid, cfg, gate_result=None, timeout=1800):
         w.setdefault("fix_rounds", 0)
         w.setdefault("extra_fix_rounds", 0)
         write_text(wpath, json.dumps(w))
-        return {"event": "waiting", "task": tid, "pr": pr, "why": "PR pushed; hsk watch follows its checks",
-                "ended": o["term"], "restored": rr.get("restored")}
+        res = {"event": "waiting", "task": tid, "pr": pr, "why": "PR pushed; hsk watch follows its checks",
+               "ended": o["term"], "restored": rr.get("restored")}
+        if o.get("worktree"):
+            res["worktree"] = o["worktree"]
+        return res
     tset(path, tid, status="waiting")
     return dict({"event": "waiting", "task": tid, "why": "manual gate: the person confirms it passed"},
                 **branch_note(tf, t))
@@ -1137,7 +1163,7 @@ def cmd_end(a, cfg):
 # ---------------------------------------------------------------- inside a worker or reviewer
 
 def tree_dirty(tf, t):
-    repo = tasks.git_repo(tf, t)
+    repo = tasks.work_git_repo(tf, t)
     if repo is None:
         return []
     r = subprocess.run(["git", "-C", repo, "status", "--porcelain"] + tasks.own_files_excluded(tf, repo),
