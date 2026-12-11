@@ -1119,6 +1119,49 @@ class GateRule(unittest.TestCase):
         self.assertEqual((out["source"], out["path"]), ("session", None))
         self.assertTrue(out["missing"].endswith("nope.md"))
 
+    APP = ("folders", "code", "example.com", "org", "app")
+
+    def test_toml_none_when_no_file_exists(self):
+        self.rule("pr.md")
+        self.assertEqual(self.resolve(self.tasks(), "--toml"), {"source": "none", "path": None})
+
+    def test_toml_machine_then_folder_then_session(self):
+        fx_plain = self.tasks()
+        machine = self.rule("pr.toml")
+        self.assertEqual(self.resolve(fx_plain, "--toml"), {"source": "machine", "path": machine})
+        self.rule("folders", "code", "example.com", "org", "pr.toml")
+        folder = self.rule(*self.APP, "pr.toml")
+        self.assertEqual(self.resolve(fx_plain, "--toml"), {"source": "folder", "path": folder})
+        mine = os.path.join(self.home, "mine.toml")
+        open(mine, "w").write("")
+        fx = self.tasks("gate_override: %s\n" % mine)
+        self.assertEqual(self.resolve(fx, "--toml"), {"source": "session", "path": mine})
+        flag = os.path.join(self.home, "flag.toml")
+        open(flag, "w").write("")
+        self.assertEqual(self.resolve(fx, "--toml", "--gate-file", flag), {"source": "session", "path": flag})
+
+    def test_toml_ignores_md_session_and_md_ignores_toml_session(self):
+        md = self.rule(*self.APP, "pr.md")
+        toml = self.rule(*self.APP, "pr.toml")
+        mine = os.path.join(self.home, "mine.md")
+        open(mine, "w").write("x")
+        fx = self.tasks("gate_override: %s\n" % mine)
+        self.assertEqual(self.resolve(fx, "--toml"), {"source": "folder", "path": toml})
+        self.assertEqual(self.resolve(self.tasks(), "--gate-file", os.path.join(self.home, "x.toml")),
+                         {"source": "folder", "path": md})
+
+    def test_toml_missing_session_file_does_not_fall_back(self):
+        self.rule("pr.toml")
+        self.rule(*self.APP, "pr.toml")
+        out = self.resolve(self.tasks("gate_override: nope.toml\n"), "--toml")
+        self.assertEqual((out["source"], out["path"]), ("session", None))
+        self.assertTrue(out["missing"].endswith("nope.toml"))
+
+    def test_toml_gate_override_does_not_hide_folder_pr_md(self):
+        p = self.rule(*self.APP, "pr.md")
+        fx = self.tasks("gate_override: policy.toml\n")
+        self.assertEqual(self.resolve(fx), {"source": "folder", "path": p})
+
 
 class Verify(unittest.TestCase):
     def test_next_waits_on_verify_pending(self):
