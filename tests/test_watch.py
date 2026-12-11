@@ -722,5 +722,91 @@ class ChecksPolicy(WatchCase):
         self.assertEqual(watch.stage_ceiling(settings, "done"), watch.ceiling(3600))
 
 
+class Ready(WatchCase):
+    """`ready`: a done task's PR with green checks on its head and approval satisfied, once per head SHA."""
+
+    def setUp(self):
+        super().setUp()
+        self.gates = os.path.join(self.xdg, "herdr-spec-kit", "gates")
+
+    def toml(self, text):
+        write(os.path.join(self.gates, "pr.toml"), text)
+
+    def records(self, *ns, **over):
+        rec = dict(contexts=self.green(), reviewDecision="APPROVED")
+        rec.update(over)
+        self.pr_records({n: rec for n in ns})
+
+    def ready(self, n, sha=SHA, policy="never"):
+        return {"event": "ready", "task": "T%d" % n, "pr": URL % n, "sha": sha, "effective_merge": policy}
+
+    def test_forge_waits_for_approval(self):
+        self.tasksfile([waiting(1, "done")])
+        self.records(1, reviewDecision="REVIEW_REQUIRED")
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assertNotIn("ready_notified_sha", self.sidecar(1))
+        self.records(1, reviewDecision=None, latestReviews=[fake_gh.review("ana"),
+                                                            fake_gh.review("bo", "CHANGES_REQUESTED")])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.records(1, reviewDecision=None, latestReviews=[fake_gh.review("ana")])
+        self.assertEqual(self.watch("--once"), self.ready(1))
+
+    def test_forge_is_the_default_and_none_skips_the_wait(self):
+        self.tasksfile([waiting(1, "done")])
+        self.records(1, reviewDecision=None)
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.toml('[approval]\nrequire = "none"\n')
+        self.assertEqual(self.watch("--once"), self.ready(1))
+
+    def test_red_or_pending_checks_are_not_ready(self):
+        self.tasksfile([waiting(1, "done")])
+        self.records(1, contexts=[fake_gh.check_run("build", "IN_PROGRESS", None)])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.records(1, contexts=[])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+
+    def test_never_notifies_once_per_sha_and_still_reports_merged(self):
+        self.tasksfile([waiting(1, "done")])
+        self.records(1)
+        self.assertEqual(self.watch("--once"), self.ready(1))
+        self.assertEqual(self.sidecar(1)["ready_notified_sha"], SHA)
+        self.assertIn(("T1", "ready", "never"),
+                      [(e.get("task"), e.get("event"), e.get("effective_merge")) for e in self.events()])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.records(1, state="MERGED", mergedAt=MERGED_AT, mergeCommit={"oid": MERGE_SHA})
+        self.assertEqual(self.watch("--once"),
+                         {"event": "merged", "task": "T1", "pr": URL % 1, "merge_sha": MERGE_SHA})
+
+    def test_a_new_head_gets_a_new_ready(self):
+        self.tasksfile([waiting(1, "done")])
+        self.records(1)
+        self.assertEqual(self.watch("--once"), self.ready(1))
+        import tasks
+        tf = tasks.TasksFile(self.tasks)
+        watch.mark_kit_push(tf, tf.task("T1"))
+        self.records(1, headRefOid=NEW_SHA)
+        self.assertEqual(self.watch("--once"), self.ready(1, NEW_SHA))
+        self.assertEqual(self.watch("--once")["event"], "pending")
+
+    def test_effective_merge_is_clamped_by_pr_toml(self):
+        self.tasksfile([waiting(1, "done") + " · merge auto", waiting(2, "done")])
+        self.toml('[merge]\npolicy = "ask"\n')
+        self.records(1)
+        self.assertEqual(self.watch("--once"), self.ready(1, policy="ask"))
+        self.toml('[merge]\npolicy = "auto"\n')
+        self.records(2)
+        self.assertEqual(self.watch("--once"), self.ready(2))  # omitted line: never, whatever pr.toml says
+
+    def test_two_prs_ready_in_one_poll_are_both_reported(self):
+        self.tasksfile([waiting(1, "done"), waiting(2, "done")])
+        self.records(1, 2)
+        first = self.watch("--once")
+        self.assertEqual(first, self.ready(1))
+        self.assertNotIn("ready_notified_sha", self.sidecar(2))
+        self.assertEqual(self.watch("--once"), self.ready(2))
+        self.assertEqual(self.sidecar(2)["ready_notified_sha"], SHA)
+        self.assertEqual(self.watch("--once")["event"], "pending")
+
+
 if __name__ == "__main__":
     unittest.main()

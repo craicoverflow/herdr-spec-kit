@@ -27,6 +27,10 @@ head SHA; `hsk fix --yes` on the person's yes goes on from there. pr.toml's `[ap
 overrides the forge's rules. With `[checks] on_fail = "ask"`, every `checks_failed` becomes an `ask` (kind
 `checks_failed`), once per head SHA, and `hsk fix` refuses without `--yes`.
 
+Ready: a `done` task's PR whose checks pass on the current head and whose approval is satisfied (pr.toml's
+`[approval] require`: "forge" waits for `approved`, "none" does not) emits `ready` with the task's
+`effective_merge`, once per head SHA (`ready_notified_sha`), for every policy; the PR stays watched for `merged`.
+
 Delivery: a once-only mark (`handled_shas`, `no_checks_alerted_sha`, ...) means "the event reached the
 caller", so it is set only for the event actually printed. Other events found in the same poll wait in
 `pending_events`, and the next `hsk watch` prints one of them first, before polling.
@@ -225,6 +229,11 @@ def approved(snap):
     return "APPROVED" in states and "CHANGES_REQUESTED" not in states
 
 
+def approval_satisfied(snap, settings):
+    """pr.toml's `[approval] require`: "forge" (the default) waits for `approved`; "none" skips the wait."""
+    return (settings or {}).get("require") == "none" or approved(snap)
+
+
 def cleared_by_push(settings, forge, url):
     """Whether a push to the PR dismisses its approvals. `settings` (pr.toml's [approval], when there is
     one) decides when it sets `cleared_by_push`; else the forge's branch rules, where unreadable is True."""
@@ -415,6 +424,8 @@ class Watch:
                 found = self.guard(t, snap, sha, w["stage_event"], {}, settings)
         elif t.get("status") == "waiting" and stage == "checks":
             found = self.decide(t, w, snap, sha, ev, settings)
+        elif t.get("status") == "done":
+            found = self.ready(t, w, snap, sha, ev, settings)
         write_sidecar(self.tf, t, w)
         return found
 
@@ -531,6 +542,19 @@ class Watch:
         self.set_stage(t, w, "done")
         w.pop("stage_event", None)
         return {"event": "checks_passed", "task": t.id, "pr": pr}, {}
+
+    def ready(self, t, w, snap, sha, ev, settings):
+        """`ready` once per head SHA: a done task's PR with its checks green on that head and its approval
+        satisfied. It names the effective merge policy; with `never` it is a notice. The PR stays watched
+        for `merged`."""
+        if not sha or w.get("ready_notified_sha") == sha or ev["result"] != "passed":
+            return None
+        if snap.get("merge_state") == "DIRTY" or not approval_satisfied(snap, settings["approval"]):
+            return None
+        policy = tasks.effective_merge(t.get("merge"), settings["merge"]["policy"])
+        self.log(t, event="ready", sha=sha, effective_merge=policy)
+        return ({"event": "ready", "task": t.id, "pr": t.get("pr"), "sha": sha, "effective_merge": policy},
+                {"ready_notified_sha": sha})
 
     def guard(self, t, snap, sha, event, mark, settings):
         """The fix event, or `ask` in its place (once per head SHA: after that, nothing until the person
