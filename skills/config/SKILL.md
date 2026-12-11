@@ -27,6 +27,8 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `profiles.dirs` | Folders searched (recursively) for domain profile files. Unset means `~/.config/herdr-spec-kit/profiles/` and `profiles/` in the current working folder; setting it replaces both; relative entries resolve against the current working folder | unset |
 | `workers.extra_args` | Extra `claude` arguments appended to every worker the `run` skill starts (after `--model`/`--effort`, before the prompt) | `[]` |
 | `workers.code_mode` | Claude Code's experimental Code Mode for workers: `false` never, `"task"` only tasks marked `code on`, `true` every worker except tasks marked `code off`. Needs a one-time opt-in in Claude Code (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude`, pick "Yes, turn on Code Mode") | `false` |
+| `workers.carry_max_pct` | Context percentage (`1`..`100`) at or above which a worker-group hand-over sends `/clear` instead of carrying context (lower this below Claude Code's `autoCompactWindow` ratio so clearing lands between tasks) | `55` |
+| `workers.carry_max_tokens` | Context token ceiling (`> 0`) on Haiku at or above which a worker-group hand-over clears context | `65000` |
 | `lean.connectors` | Keep claude.ai connectors in the agents the kit launches (`true`), or turn them off (`false`). A `[lean.<role>]` table overrides it for one role | `false` |
 | `lean.skill_budget` | `SLASH_COMMAND_TOOL_CHAR_BUDGET` for launched agents: caps the skills list; `0` leaves it unset | `1500` |
 | `lean.exclude_dynamic` | Pass `--exclude-dynamic-system-prompt-sections` to launched agents | `true` |
@@ -82,6 +84,8 @@ you write the file.
    - `workers.code_mode`: `false`, `true` or `"task"`. When the person turns it on, tell them to run
      `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude` once and pick "Yes, turn on Code Mode"; never edit
      `~/.claude.json` for them.
+   - `workers.carry_max_pct`: a whole number from `1` to `100`.
+   - `workers.carry_max_tokens`: a positive whole number (`> 0`).
    - `review.rounds`: refused; tell the person to edit the file.
    - `lean.connectors`, `lean.exclude_dynamic`, `lean.strict_mcp`, `lean.tools`: `true` or `false`.
      `lean.skill_budget`: a whole number, `0` or more. A per-role `[lean.<role>]` table (a tool list, or the
@@ -138,6 +142,8 @@ argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 [workers]
 extra_args = []
 code_mode = false
+carry_max_pct = 55
+carry_max_tokens = 65000
 
 [lean]
 connectors = false

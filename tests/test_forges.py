@@ -74,9 +74,12 @@ class Snapshot(Base):
         self.assertEqual((snap["mergeable"], snap["merge_state"]), ("MERGEABLE", "CLEAN"))
         self.assertIsNone(snap["merge_sha"])
         self.assertEqual(snap["review_decision"], "APPROVED")
-        self.assertEqual(snap["reviews"], [{"login": "alice", "state": "APPROVED", "bot": False},
-                                           {"login": "helper", "state": "COMMENTED", "bot": True},
-                                           {"login": "lint[bot]", "state": "COMMENTED", "bot": True}])
+        self.assertEqual(snap["reviews"], [
+            {"login": "alice", "state": "APPROVED", "bot": False, "commit": None, "body": "", "url": None},
+            {"login": "helper", "state": "COMMENTED", "bot": True, "commit": None, "body": "", "url": None},
+            {"login": "lint[bot]", "state": "COMMENTED", "bot": True, "commit": None, "body": "", "url": None}])
+        self.assertEqual(snap["all_reviews"], snap["reviews"])
+        self.assertIsNone(snap["reviews_error"])
         self.assertEqual(snap["contexts"], [
             {"type": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS", "state": None,
              "required": True, "url": "https://github.com/owner/repo/actions/runs/55/job/9"},
@@ -147,6 +150,30 @@ class Snapshot(Base):
         s["prs"][URL].update(state="CLOSED")
         self.set(s)
         self.assertEqual(self.gh.pr(URL)["state"], "CLOSED")
+
+    def test_Enterprise_and_chronological_reviews_with_commits(self):
+        sha1, sha2 = "1" * 40, "2" * 40
+        p = fake_gh.pr(URL, headRefOid=sha2, reviews=[
+            fake_gh.review("review-bot", "CHANGES_REQUESTED", bot=True, commit=sha1, body="fix bug", url=URL + "#r1"),
+            fake_gh.review("review-bot", "COMMENTED", bot=True, commit=sha2, body="lgtm", url=URL + "#r2"),
+            fake_gh.review("alice", "APPROVED", commit=sha2)])
+        self.set({"prs": {URL: p}})
+        snap = self.gh.pr(URL)
+        self.assertIsNone(snap["reviews_error"])
+        # latestReviews keeps GitHub's opinionated review on sha1, while all_reviews holds both commits' reviews.
+        self.assertEqual([(r["login"], r["state"], r["commit"]) for r in snap["reviews"]],
+                         [("review-bot", "CHANGES_REQUESTED", sha1), ("alice", "APPROVED", sha2)])
+        self.assertEqual([(r["login"], r["state"], r["commit"], r["body"]) for r in snap["all_reviews"]],
+                         [("review-bot", "CHANGES_REQUESTED", sha1, "fix bug"),
+                          ("review-bot", "COMMENTED", sha2, "lgtm"),
+                          ("alice", "APPROVED", sha2, "")])
+
+    def test_unreadable_reviews_set_reviews_error(self):
+        for bad in ({"reviews": "FORBIDDEN"}, {"latestReviews": "FORBIDDEN"},
+                    {"reviews": [fake_gh.review("alice"), None]}):
+            self.set({"prs": {URL: fake_gh.pr(URL, **bad)}})
+            snap = self.gh.pr(URL)
+            self.assertTrue(snap["reviews_error"], bad)
 
     def test_enterprise_host_passes_hostname(self):
         url = "https://git.example.com/owner/repo/pull/7"
@@ -220,6 +247,22 @@ class Threads(Base):
             {"path": "a.py", "line": 3, "author": "rev", "bot": True, "body": "fix", "url": URL + "#c1"},
             {"path": "c.py", "line": 9, "author": "sam", "bot": False, "body": "old", "url": URL + "#c4"}])
         self.assertEqual(self.calls()[-1]["op"], "ReviewThreads")
+
+    def test_unreadable_threads_fail_closed(self):
+        for bad in ("FORBIDDEN", [None], [{"isResolved": False, "path": "a.py", "line": 1, "comments": "FORBIDDEN"}],
+                    [{"isResolved": False, "path": "a.py", "line": 1, "comments": []}]):
+            self.set({"prs": {URL: fake_gh.pr(URL)}, "threads": {URL: bad}})
+            with self.assertRaises(forges.ForgeError, msg=repr(bad)):
+                self.gh.review_threads(URL)
+
+    def test_resolve_thread_mutation_in_fake(self):
+        th = fake_gh.thread("rev", "fix", path="a.py", line=7, bot=True, id="PRRT_7")
+        self.set({"prs": {URL: fake_gh.pr(URL)}, "threads": {URL: [th]}})
+        self.assertEqual(len(self.gh.review_threads(URL)), 1)
+        self.gh.graphql("mutation ResolveReviewThread($id: ID!) { resolveReviewThread(input: {threadId: $id}) { "
+                        "thread { id isResolved } } }", id="PRRT_7")
+        self.assertEqual(self.gh.review_threads(URL), [])
+        self.assertEqual(self.state()["resolved_threads"], ["PRRT_7"])
 
 
 class Writes(Base):

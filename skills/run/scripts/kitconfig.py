@@ -32,7 +32,7 @@ DEFAULTS = {
     "review": {"argv": ["claude", "--model", "sonnet", "--effort", "medium"]},
     # code_mode: false (never), "task" (tasks whose line says `code on`), true (every worker, except
     # tasks whose line says `code off`). Claude Code's experimental Code Mode (docs/spike-code-mode.md).
-    "workers": {"extra_args": [], "code_mode": False},
+    "workers": {"extra_args": [], "code_mode": False, "carry_max_pct": 55, "carry_max_tokens": 65000},
     "layout": {"agent_tabs": True},
     "gates": {"pr": {"timeout_minutes": 120}},
     # billing: no default here; Config.billing() reads it from the login (login_billing).
@@ -267,10 +267,26 @@ class Config:
 
     def code_mode(self):
         """[workers] code_mode: False, True or "task"."""
+        workers = self.data.get("workers", {})
+        if not isinstance(workers, dict):
+            raise ConfigError("[workers] must be a table")
         v = self.get("workers", "code_mode")
         if not isinstance(v, bool) and v != "task":
             raise ConfigError("[workers] code_mode must be false, true or \"task\"")
         return v
+
+    def carry_limits(self):
+        """([workers] carry_max_pct, [workers] carry_max_tokens): when a worker-group hand-over clears context."""
+        workers = self.data.get("workers", {})
+        if not isinstance(workers, dict):
+            raise ConfigError("[workers] must be a table")
+        pct = self.get("workers", "carry_max_pct")
+        if isinstance(pct, bool) or not isinstance(pct, int) or not (1 <= pct <= 100):
+            raise ConfigError("[workers] carry_max_pct must be a whole number from 1 to 100")
+        tokens = self.get("workers", "carry_max_tokens")
+        if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens <= 0:
+            raise ConfigError("[workers] carry_max_tokens must be a positive whole number")
+        return pct, tokens
 
     def run(self, key):
         """A [run] value, type-checked: numbers for max_run_dollars and idle_hours (>= 0), a whole number for

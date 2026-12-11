@@ -575,8 +575,8 @@ def started_event(term, token, branch, session, res, info, event_="started", **e
     return ev
 
 
-CARRY_MAX_PCT = 55
-HAIKU_CARRY_MAX_TOKENS = 65000
+CARRY_MAX_PCT = kitconfig.DEFAULTS["workers"]["carry_max_pct"]
+HAIKU_CARRY_MAX_TOKENS = kitconfig.DEFAULTS["workers"]["carry_max_tokens"]
 
 
 def latest_session_state(session):
@@ -588,10 +588,11 @@ def latest_session_state(session):
     return tasks.read_json(os.path.join(state, "sessions", latest + ".json"))
 
 
-def should_carry(o, tier, session):
+def should_carry(o, tier, session, cfg=None):
     """(carry, why_cleared) for the next task in a worker group. Context carries over by default while
-    below CARRY_MAX_PCT (and HAIKU_CARRY_MAX_TOKENS on Haiku); `clear` forces a fresh context and `carry`
-    forces carry-over."""
+    below [workers] carry_max_pct (and carry_max_tokens on Haiku); `clear` forces a fresh context and
+    `carry` forces carry-over."""
+    max_pct, max_tokens = cfg.carry_limits() if cfg is not None else (CARRY_MAX_PCT, HAIKU_CARRY_MAX_TOKENS)
     if o.get("clear"):
         return False, "clear flag"
     if o.get("carry"):
@@ -601,11 +602,13 @@ def should_carry(o, tier, session):
         return True, None
     is_haiku = tier == "haiku" or "haiku" in (rec.get("model") or "").lower()
     tok = rec.get("context_tokens")
-    if is_haiku and isinstance(tok, (int, float)) and not isinstance(tok, bool) and tok >= HAIKU_CARRY_MAX_TOKENS:
-        return False, "context %dk >= %dk" % (round(tok / 1000), HAIKU_CARRY_MAX_TOKENS // 1000)
+    if is_haiku and isinstance(tok, (int, float)) and not isinstance(tok, bool) and tok >= max_tokens:
+        if max_tokens >= 1000:
+            return False, "context %dk >= %dk" % (round(tok / 1000), max_tokens // 1000)
+        return False, "context %d >= %d" % (round(tok), max_tokens)
     pct = rec.get("context_pct")
-    if isinstance(pct, (int, float)) and not isinstance(pct, bool) and pct >= CARRY_MAX_PCT:
-        return False, "context %d%% >= %d%%" % (round(pct), CARRY_MAX_PCT)
+    if isinstance(pct, (int, float)) and not isinstance(pct, bool) and pct >= max_pct:
+        return False, "context %d%% >= %d%%" % (round(pct), max_pct)
     return True, None
 
 
@@ -613,6 +616,7 @@ def dispatch(path, tid, cfg, escalate=False, context=None):
     """Start a task's attempt: a hand-over to the group's live agent (or a warm --resume when effort
     changes while carrying context), else a fresh agent. No /effort is ever sent: it saves the level as
     the person's default (V1, probe 1)."""
+    cfg.carry_limits()
     ev = driver.budget_gate(path, cfg)
     if ev:
         return dict(ev, task=tid)
@@ -646,7 +650,7 @@ def dispatch(path, tid, cfg, escalate=False, context=None):
         last = tokens(prev_task)[-1] if prev_task and tokens(prev_task) else ("", "", "")
         live_cm = session_code_mode(run_key(tf), prev_session) if prev_session else None
         same_cm = bool(live_cm) == code_mode_for(cfg, o, cfg.tier_model(last[0] or tier))[0]
-        carry, clear_why = should_carry(o, last[0] or tier, prev_session)
+        carry, clear_why = should_carry(o, last[0] or tier, prev_session, cfg)
         if o["worker_owner"] == me and same_cm:
             if (effort or "") == (last[2] or ""):
                 ev = handover(path, tf, t, o, wt, effort, branch, prev_task, last, carry=carry,

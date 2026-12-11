@@ -1567,8 +1567,8 @@ PR_TOML = {
     },
     "approval": {
         "require": ("choice", ("forge", "none"), "forge"),
-        "feedback": ("choice", ("humans", "all", "none"), "humans"),
-        "bots": ("strings", None, []),
+        "feedback": ("choice", ("humans", "bots", "all", "none"), "humans"),
+        "bots": ("nonempty_strings", None, []),
         "cleared_by_push": ("bool", None, None),
     },
     "merge": {
@@ -1582,15 +1582,26 @@ PR_TOML = {
     "timing": {
         "no_checks": ("duration", None, "15m"),
         "checks": ("duration", None, "15m"),
+        "bot_review": ("duration", None, "20m"),
         "approval": ("duration", None, "4h"),
         "queue": ("duration", None, "30m"),
         "main_ci": ("duration", None, "30m"),
     },
     "hooks": {
+        "on_ready": ("string", None, None),
         "on_merged": ("string", None, None),
+    },
+    "fix": {
+        "instructions": ("string", None, None),
+        "instructions_file": ("string", None, None),
+        "feedback_instructions": ("string", None, None),
+        "feedback_instructions_file": ("string", None, None),
+        "checks_instructions": ("string", None, None),
+        "checks_instructions_file": ("string", None, None),
     },
 }
 PR_TOML_CI = {k: ("string", None, None) for k in ("mcp", "hint", "log", "rerun")}
+PR_TOML_REREQUEST = {"cmd": ("nonempty_string", None, None)}
 
 
 def read_toml(path):
@@ -1644,9 +1655,15 @@ def pr_toml_section(table, spec, where, path):
         elif kind == "strings":
             ok = isinstance(v, list) and all(isinstance(x, str) for x in v)
             want = "a list of strings"
+        elif kind == "nonempty_strings":
+            ok = isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)
+            want = "a list of non-empty strings"
         elif kind == "string":
             ok = isinstance(v, str)
             want = "a string"
+        elif kind == "nonempty_string":
+            ok = isinstance(v, str) and bool(v.strip())
+            want = "a non-empty string"
         else:  # duration
             ok = isinstance(v, str) and bool(DURATION_RE.match(v))
             want = 'a duration such as "15m", "4h" or "1d"'
@@ -1674,12 +1691,23 @@ def pr_toml(tf, t, gate_file=None):
             raise Usage("%s: [%s] is not a pr.toml table (known: %s, ci)" % (where_file, k, ", ".join(PR_TOML)))
     settings = {}
     for section, spec in PR_TOML.items():
-        settings[section] = pr_toml_section(data.get(section, {}), spec, "[%s]" % section, where_file)
+        raw_sec = data.get(section, {})
+        if section == "approval" and isinstance(raw_sec, dict) and "rerequest" in raw_sec:
+            raw_sec = {k: v for k, v in raw_sec.items() if k != "rerequest"}
+        settings[section] = pr_toml_section(raw_sec, spec, "[%s]" % section, where_file)
+    raw_app = data.get("approval", {})
+    rereq = raw_app.get("rerequest", {}) if isinstance(raw_app, dict) else {}
+    if not isinstance(rereq, dict):
+        raise Usage('%s: [approval.rerequest] must hold [approval.rerequest."<bot>"] tables' % where_file)
+    settings["approval"]["rerequest"] = {
+        bot: pr_toml_section(v, PR_TOML_REREQUEST, '[approval.rerequest."%s"]' % bot, where_file)
+        for bot, v in rereq.items()
+    }
     ci = data.get("ci", {})
     if not isinstance(ci, dict):
         raise Usage('%s: [ci] must hold [ci."<host>"] tables' % where_file)
     settings["ci"] = {host: pr_toml_section(v, PR_TOML_CI, '[ci."%s"]' % host, where_file) for host, v in ci.items()}
-    order = ("checks", "approval", "merge", "timing", "ci", "hooks")
+    order = ("checks", "approval", "merge", "timing", "ci", "hooks", "fix")
     return {k: settings[k] for k in order}, found["source"], path
 
 
