@@ -53,6 +53,37 @@ def run_dir(key):
     return os.path.join(state_dir(), "runs", check_key(key))
 
 
+def drive_path(key):
+    """runs/<key>/drive.json: last_change_ts, fingerprint, extra_budget_dollars, budget_blocked, idle."""
+    return os.path.join(run_dir(key), "drive.json")
+
+
+def read_drive(key):
+    d = tasks.read_json(drive_path(key))
+    return d if isinstance(d, dict) else {}
+
+
+def write_drive(key, **kv):
+    """Merge kv into drive.json (a value of None removes the key); returns the new dict."""
+    d = read_drive(key)
+    for k, v in kv.items():
+        if v is None:
+            d.pop(k, None)
+        else:
+            d[k] = v
+    os.makedirs(run_dir(key), exist_ok=True)
+    tmp = drive_path(key) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f)
+    os.replace(tmp, drive_path(key))
+    return d
+
+
+def note_change(key):
+    """Something in the run changed: restart the idle clock."""
+    return write_drive(key, last_change_ts=time.time(), idle=None)
+
+
 def append(key, record):
     folder = run_dir(key)
     os.makedirs(folder, exist_ok=True)

@@ -14,6 +14,7 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk pr-rule <tasks-file> T<n>                   run the pr.md rule once, in a fresh agent, on a green PR
     hsk fix <tasks-file> T<n> [--yes]               one fix round on a PR whose checks or pr.md turn failed
     hsk merge <tasks-file> T<n> [--yes]             re-check a ready PR on the forge, then merge or enqueue it
+    hsk tick <tasks-file>                           one step of the run (inside Herdr or from cron), then exit
 
 Exit codes: 0 ok, 1 usage or a refused step, 2 bad config, 3 the agent or gate failed (see output).
 """
@@ -391,13 +392,23 @@ def statusline_settings():
 
 # ---------------------------------------------------------------- run: dispatch
 
+def owner():
+    """Who drives the run's agents: this terminal, or `tick` outside Herdr (hsk tick from cron or a timer)."""
+    return hcio.me(optional=True) or "tick"
+
+
+def run_label(tf):
+    """The label an agent started outside Herdr carries in place of a parent."""
+    return "hsk.run=%s" % run_key(tf)
+
+
 def worker_message(tf, t, o, branch, handover=False, context=None):
     rules = tasks.ask_rules(o["repo_abs"]) if o["repo_abs"] else []
     parts = ["Follow %s/skills/build/SKILL.md." % KIT,
              ("Next task: read %s and do exactly what it says. Same branch." if handover
               else "Read %s and do exactly what it says. Branch: " + (branch or "none") + ".") % o["brief"],
              "Task: %s. Spec: %s. Plan: %s. Tasks: %s. Coordinator: %s." % (
-                 t.id, o["spec"] or "none", o["plan"] or "none", o["tasks"], hcio.me())]
+                 t.id, o["spec"] or "none", o["plan"] or "none", o["tasks"], owner())]
     if rules:
         parts.append("Avoid commands matching: %s." % ", ".join(rules))
     if context:
@@ -520,7 +531,7 @@ def launch(path, tf, t, o, cfg, tier, effort, advisor, message, resume=None, cod
         r = make_argv(cfg, "worker", key, message, model=cfg.tier_model(tier), effort=effort, task=t.id,
                       settings=worker_settings(advisor), resume=resume, code_mode=code_mode)
         s = hcio.start(r["argv"], "t%d-%s" % (t.n, t.id), o["repo_abs"] or tf.dir, mode="hc", notify=False,
-                       keep=True, outlive=True)
+                       keep=True, outlive=True, label=run_label(tf))
         term = s["term"]
         ledger.update(key, r["session"], term=term)
         res, info = hcio.confirm_start(term)
@@ -602,6 +613,9 @@ def dispatch(path, tid, cfg, escalate=False, context=None):
     """Start a task's attempt: a hand-over to the group's live agent (or a warm --resume when effort
     changes while carrying context), else a fresh agent. No /effort is ever sent: it saves the level as
     the person's default (V1, probe 1)."""
+    ev = driver.budget_gate(path, cfg)
+    if ev:
+        return dict(ev, task=tid)
     tf, t = load(path, tid)
     o = tf.obj(t)
     with open(o["brief"], encoding="utf-8") as f:
@@ -613,7 +627,7 @@ def dispatch(path, tid, cfg, escalate=False, context=None):
         return {"event": "blocked", "task": tid, "why": "git refused the branch: %s" % e}
     branch = br.get("branch")
     ledger.open_window(run_key(tf))
-    me = hcio.me()
+    me = owner()
     tk = tokens(t)
     if escalate:
         last_tier, _, last_effort = tk[-1] if tk else (o["worker_tier"], "", o["effort"] or "")
@@ -686,7 +700,7 @@ def handover(path, tf, t, o, term, effort, branch, prev, last, carry=True, clear
     if res not in ("started", "dialog"):
         return None
     token = tier + (":" + effort if effort else "")
-    tset(path, t.id, status="running", attempts="+" + token, owner=hcio.me(), term=term, tab="", started=start,
+    tset(path, t.id, status="running", attempts="+" + token, owner=owner(), term=term, tab="", started=start,
          session=(prev.get("session") if prev else "") or "", triage="")
     save_wait(tf, t, kind="report", turn=turn, since_ts=start_ts)
     extra = {"handover": True, "cleared": not carry}
@@ -702,7 +716,9 @@ def cmd_dispatch(a, cfg):
 
 # ---------------------------------------------------------------- run: wait
 
-def budget_check(tf, t):
+def budget_check(tf, t, cfg):
+    """The per-task check: over_budget at each 3x of the brief's budget; with [run] stop_task_over_budget the
+    worker is ended and the task blocked. None when the brief has no budget."""
     budget = tasks.brief_budget(tf, t)
     if not budget:
         return None
@@ -723,9 +739,29 @@ def budget_check(tf, t):
         step = int(ratio // 3) * 3
         if ratio >= 3 and step > fired:
             write_text(marker, str(step))
-            return {"event": "over_budget", "task": t.id, "cost": round(live, 2), "budget": budget,
-                    "ratio": round(ratio, 1), "say": "%s at %g× budget ($%.2f of $%.2f)" % (t.id, round(ratio, 1), live, budget)}
+            ev = {"event": "over_budget", "task": t.id, "cost": round(live, 2), "budget": budget,
+                  "ratio": round(ratio, 1), "say": "%s at %g× budget ($%.2f of $%.2f)" % (t.id, round(ratio, 1), live, budget)}
+            return driver.task_over_budget(tf.path, t.id, cfg, ev)
         return None
+    return check
+
+
+# How often (seconds) a wait re-prices the run for its dollar cap: it reads every transcript of the run.
+CAP_EVERY = float(os.environ.get("HSK_CAP_EVERY") or 30)
+
+
+def wait_check(path, tf, t, cfg):
+    """hsk wait's check hook: the run's dollar cap (at most every CAP_EVERY seconds), then the task's own."""
+    task_check = budget_check(tf, t, cfg)
+    last = [0.0]
+
+    def check():
+        if time.time() - last[0] >= CAP_EVERY:
+            last[0] = time.time()
+            ev = driver.budget_gate(path, cfg)
+            if ev:
+                return dict(ev, task=t.id)
+        return task_check() if task_check else None
     return check
 
 
@@ -764,7 +800,7 @@ def cmd_wait(a, cfg):
             return {"event": "done"}
         nudge = ("No report received. Write your handoff and run python3 \"$HSK\" finish %s %s --status done|blocked "
                  "< <handoff file>, then end your turn." % (o["tasks"], t.id))
-    r = hcio.wait_report(term, deadline, w.get("turn", 0), report, nudge, budget_check(tf, t),
+    r = hcio.wait_report(term, deadline, w.get("turn", 0), report, nudge, wait_check(a.file, tf, t, cfg),
                          busy_key=o.get("session"))
     ev = r["event"]
     if ev == "blocked":
@@ -846,7 +882,7 @@ def fail_task(path, tid, cfg, result, gate=None):
         _, term, new_session, start, start_ts, res, info = r
         token = "%s:%s" % (tier, nxt)
         # The session the agent now runs (and keys its busy marker on).
-        tset(path, tid, attempts="+" + token, term=term, owner=hcio.me(), started=start, session=new_session,
+        tset(path, tid, attempts="+" + token, term=term, owner=owner(), started=start, session=new_session,
              triage="")
         # A new terminal: its turn count starts at 0, so 0 is the baseline.
         save_wait(tf, t, kind="report", turn=0, since_ts=start_ts)
@@ -855,6 +891,9 @@ def fail_task(path, tid, cfg, result, gate=None):
 
 
 def triage(path, tid, cfg, result, gate=None):
+    ev = driver.budget_gate(path, cfg)
+    if ev:
+        return dict(ev, task=tid)
     tf, t = load(path, tid)
     o = tf.obj(t)
     tk = tokens(t)
@@ -877,7 +916,8 @@ def triage(path, tid, cfg, result, gate=None):
                   " Worker terminal: %s." % o["term"] if result in ("timeout", "exit") and o["term"] else "",
                   out_path))
     r = make_argv(cfg, "triage", run_key(tf), prompt, task=tid)
-    started = hcio.start(r["argv"], "triage-%s" % tid.lower(), o["repo_abs"] or tf.dir, notify=False, keep=True)
+    started = hcio.start(r["argv"], "triage-%s" % tid.lower(), o["repo_abs"] or tf.dir, notify=False, keep=True,
+                         label=run_label(tf))
     term = started["term"]
     ledger.update(run_key(tf), r["session"], term=term)
 
@@ -950,14 +990,18 @@ def escalate(path, tid, cfg, cls, triage_path):
 
 
 def cmd_settle(a, cfg):
-    tf, t = load(a.file, a.id)
+    out(settle(a.file, a.id, cfg, a.gate_result, a.timeout))
+    return 0
+
+
+def settle(path, tid, cfg, gate_result=None, timeout=1800):
+    """After a worker reported done: record the PR, run the gate, pass or step down the ladder. Returns the event."""
+    tf, t = load(path, tid)
     o = tf.obj(t)
     if driver.fixing(tf, t):
-        out(driver.settle_fix(a.file, a.id))
-        return 0
-    if a.gate_result:
-        out(pass_task(a.file, a.id) if a.gate_result == "pass" else fail_task(a.file, a.id, cfg, "fail"))
-        return 0
+        return driver.settle_fix(path, tid)
+    if gate_result:
+        return pass_task(path, tid) if gate_result == "pass" else fail_task(path, tid, cfg, "fail")
     if not o["handoff_exists"]:
         raise Fail("no handoff at %s" % o["handoff"])
     text = read_text(o["handoff"])
@@ -965,37 +1009,33 @@ def cmd_settle(a, cfg):
         raise Fail("the handoff does not say done")
     m = re.search(r"\*\*PR:\*\*\s*(https?://\S+)", text)
     if m:
-        tset(a.file, a.id, pr=m.group(1))
+        tset(path, tid, pr=m.group(1))
     kind = (o["gate"] or {}).get("kind")
     if kind == "cmd":
-        code, g = call_tasks(tasks.cmd_gate, tf, a.id, a.timeout)
-        out(pass_task(a.file, a.id) if g.get("passed") else fail_task(a.file, a.id, cfg, "fail", g))
-        return 0
+        code, g = call_tasks(tasks.cmd_gate, tf, tid, timeout)
+        return pass_task(path, tid) if g.get("passed") else fail_task(path, tid, cfg, "fail", g)
     if kind == "pr":
         pr = m.group(1) if m else o["pr"]
         if not pr:
-            tset(a.file, a.id, status="waiting")
-            out(dict({"event": "waiting", "task": a.id, "why": "the handoff names no PR"}, **branch_note(tf, t)))
-            return 0
+            tset(path, tid, status="waiting")
+            return dict({"event": "waiting", "task": tid, "why": "the handoff names no PR"}, **branch_note(tf, t))
         # The worker ends at the push: no LLM waits on CI. `hsk watch` follows the PR, and the cost
         # line is written when its checks settle, so first-try pass rates stay honest.
         # A linted `gate pr` task is the last of its group, so ending the terminal is safe.
         hcio.end(o["term"])
-        rr = restore(a.file, a.id)
-        tset(a.file, a.id, status="waiting")
-        path = watch_file(tf, t)
-        w = tasks.read_json(path) or {}
+        rr = restore(path, tid)
+        tset(path, tid, status="waiting")
+        wpath = watch_file(tf, t)
+        w = tasks.read_json(wpath) or {}
         w.update(stage="checks", head_seen_at=stamp())
         w.setdefault("fix_rounds", 0)
         w.setdefault("extra_fix_rounds", 0)
-        write_text(path, json.dumps(w))
-        out({"event": "waiting", "task": a.id, "pr": pr, "why": "PR pushed; hsk watch follows its checks",
-             "ended": o["term"], "restored": rr.get("restored")})
-        return 0
-    tset(a.file, a.id, status="waiting")
-    out(dict({"event": "waiting", "task": a.id, "why": "manual gate: the person confirms it passed"},
-             **branch_note(tf, t)))
-    return 0
+        write_text(wpath, json.dumps(w))
+        return {"event": "waiting", "task": tid, "pr": pr, "why": "PR pushed; hsk watch follows its checks",
+                "ended": o["term"], "restored": rr.get("restored")}
+    tset(path, tid, status="waiting")
+    return dict({"event": "waiting", "task": tid, "why": "manual gate: the person confirms it passed"},
+                **branch_note(tf, t))
 
 
 def cmd_watch(a, cfg):
@@ -1008,12 +1048,38 @@ def cmd_pr_rule(a, cfg):
 
 
 def cmd_fix(a, cfg):
-    out(driver.fix(a.file, a.id, cfg, yes=a.yes))
+    ev = driver.fix(a.file, a.id, cfg, yes=a.yes)
+    if a.yes:
+        driver.inbox_clear(run_key(tasks.TasksFile(a.file)), a.id)
+    out(ev)
     return 0
 
 
 def cmd_merge(a, cfg):
-    out(driver.merge(a.file, a.id, yes=a.yes))
+    ev = driver.merge(a.file, a.id, yes=a.yes)
+    if a.yes:
+        driver.inbox_clear(run_key(tasks.TasksFile(a.file)), a.id)
+    out(ev)
+    return 0
+
+
+def cmd_tick(a, cfg):
+    out(driver.tick(a.file, cfg))
+    return 0
+
+
+def cmd_pause(a, cfg):
+    out(driver.pause(a.file))
+    return 0
+
+
+def cmd_stop(a, cfg):
+    out(driver.stop(a.file))
+    return 0
+
+
+def cmd_resume(a, cfg):
+    out(driver.resume(a.file, a.id, cfg, a.add_budget))
     return 0
 
 
@@ -1040,6 +1106,7 @@ def cmd_answer(a, cfg):
     since_ts = time.time()
     turn = hcio.send(o["term"], words)
     tset(a.file, a.id, status="running")
+    driver.inbox_clear(run_key(tf), a.id)
     # The wait window and its cap run from the answer, not from the attempt's start.
     save_wait(tf, t, kind="report", turn=turn, since_ts=since_ts)
     out({"ok": True, "task": a.id, "sent": len(words), "next": "python3 %s wait %s %s" % (HSK, o["tasks"], a.id)})
@@ -1737,6 +1804,22 @@ def parser():
     s.add_argument("file")
     s.add_argument("--once", action="store_true", help="poll each PR once, then print an event or pending")
     s.set_defaults(fn=cmd_watch)
+    s = sub.add_parser("tick", help="look at the run once, take one step (settle, PR event, dispatch, verify), "
+                                    "record it and exit; works outside Herdr (cron, a timer)")
+    s.add_argument("file")
+    s.set_defaults(fn=cmd_tick)
+    for name, fn, h in (("pause", cmd_pause, "pause the run: tick and drive do nothing until resume"),
+                        ("stop", cmd_stop, "pause, end the run's live agents, block running tasks, restore branches")):
+        s = sub.add_parser(name, help=h)
+        s.add_argument("file")
+        s.set_defaults(fn=fn)
+    s = sub.add_parser("resume", help="lift the pause; with a task ID, unblock it: done after a merge, waiting on "
+                                      "an open PR, pending only with no PR")
+    s.add_argument("file")
+    s.add_argument("id", nargs="?")
+    s.add_argument("--add-budget", type=float, metavar="DOLLARS",
+                   help="raise the run's dollar cap by this much (only on the person's explicit yes)")
+    s.set_defaults(fn=cmd_resume)
     s = sub.add_parser("pr-rule", help="run the pr.md rule once in a fresh agent, on a PR whose checks are green")
     s.add_argument("file")
     s.add_argument("id")

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A fake `hc` and `herdr-app` for the hsk tests. State and rules live in $FAKE_HC_STATE (JSON).
 
-Terminals: {address: {name, argv, cwd, parent, notify, state, status, kind, msg, turn}}.
+Terminals: {address: {name, argv, cwd, parent, notify, state, status, kind, msg, turn, labels}}.
+`run` takes --no-parent (parent None) and repeated --label k=v (recorded in labels).
 Rules: [{"on": "run"|"send", "name": regex, "match": regex on the sent text, "once": bool,
          "status": ..., "turn_add": n, "state": ..., "kind": ..., "msg": ..., "write": [[path, text]],
          "screen": what `read` prints,
@@ -90,11 +91,12 @@ def apply(s, t, on, text=""):
         return
 
 
-def new_term(s, name, argv, cwd, parent, notify):
+def new_term(s, name, argv, cwd, parent, notify, labels=None):
     s["n"] = s.get("n", 0) + 1
     t = "f%d" % s["n"]
     s["terminals"][t] = {"name": name, "argv": argv, "cwd": cwd, "parent": parent, "notify": notify,
-                         "state": "live", "status": "idle", "kind": None, "msg": None, "turn": 0}
+                         "state": "live", "status": "idle", "kind": None, "msg": None, "turn": 0,
+                         "labels": labels or {}}
     apply(s, t, "run", " ".join(argv))  # "match" on a run rule: the argv
     return t
 
@@ -132,7 +134,12 @@ def main():
         print(json.dumps(out))
         return 0
     cmd, rest = args[0], args[1:]
-    if cmd == "run":
+    if cmd == "ls":
+        want = dict(rest[i + 1].partition("=")[::2] for i, o in enumerate(rest) if o == "--label")
+        out = {"terminals": [{"address": t, "name": v["name"], "state": v["state"]}
+                             for t, v in s["terminals"].items() if v["state"] == "live"
+                             and all((v.get("labels") or {}).get(k) == x for k, x in want.items())]}
+    elif cmd == "run":
         i = rest.index("--")
         opts, argv = rest[:i], rest[i + 1:]
         name = opts[opts.index("--name") + 1] if "--name" in opts else "x"
@@ -142,7 +149,10 @@ def main():
             return 1
         cwd = opts[opts.index("--cwd") + 1] if "--cwd" in opts else None
         parent = opts[opts.index("--parent") + 1] if "--parent" in opts else me
-        t = new_term(s, name, argv, cwd, parent, "--no-notify" not in opts)
+        if "--no-parent" in opts:
+            parent = None
+        labels = dict(opts[i + 1].partition("=")[::2] for i, o in enumerate(opts) if o == "--label")
+        t = new_term(s, name, argv, cwd, parent, "--no-notify" not in opts, labels)
         out = {"address": t, "name": name, "state": "live", "turn": 0}
     elif cmd == "get":
         ref = rest[0]

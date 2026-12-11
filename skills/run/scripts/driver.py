@@ -7,11 +7,21 @@ event. Standard library only. hsk.py exposes each one as a subcommand.
     merge     the only way the kit merges: refuses `never` and `ask` without --yes, re-checks the PR on the
               forge (open, head = the watched green SHA, [checks], [approval], [merge] when), then enqueues
               on a merge-queue branch or runs gh pr merge --<method> --match-head-commit <sha>
+    pause     write plans/.<prefix>.pause: tick and drive then do nothing
+    stop      pause, end every live terminal of the run, block its running tasks and restore their repos
+    resume    lift the pause; with a task ID, unblock it the right way for where it is: done after the
+              merge, waiting on an open PR, pending only with no PR at all
+    tick      look at the run once (live workers, open PRs), take one deterministic step, record it and exit;
+              inside Herdr or outside it (cron, a systemd --user timer), so no coordinator session has to stay up
 
 The helpers (launch, restore, task-line writes) live in hsk.py; hsk.py registers itself as the module
 `hsk` before it imports this one, so both share one copy.
 """
 
+import contextlib
+import fcntl
+import io
+import json
 import os
 import shlex
 import subprocess
@@ -19,6 +29,7 @@ import time
 
 import forges
 import hsk
+import ledger
 import tasks
 import watch
 
@@ -80,7 +91,32 @@ def gate_why(r):
 
 
 def pr_rule(path, tid, cfg):
-    """One fresh agent, one qualitative turn on an already-green PR, its result recorded. Returns the event."""
+    """One fresh agent, one qualitative turn on an already-green PR, its result recorded. Returns the event.
+    Synchronous: start, wait, collect. hsk tick runs the start and the collect on separate ticks."""
+    r = pr_rule_start(path, tid, cfg)
+    if r[0] == "event":
+        return r[1]
+    _, term, session, start_ts, res, info = r
+    tf, t = hsk.load(path, tid)
+    o = tf.obj(t)
+    if res == "dialog":
+        got = {"event": "dialog", "kind": info.get("kind"), "msg": info.get("msg")}
+    else:
+        got = wait_gate(cfg, term, gate_path(tf, t), start_ts, session, o["tasks"], tid)
+    return pr_rule_collect(path, tid, got)
+
+
+def gate_path(tf, t):
+    return os.path.join(os.path.dirname(tf.handoff_path(t)), "%s-gate.md" % t.id)
+
+
+def pr_rule_start(path, tid, cfg):
+    """Start the pr.md agent: ("event", ev) when it does not run, else ("started", term, session, start_ts, res,
+    info). The task is running with the agent's term; the sidecar holds stage pr_rule_running, the agent's term,
+    the head SHA before the turn and the time the turn started."""
+    ev = budget_gate(path, cfg)
+    if ev:
+        return ("event", dict(ev, task=tid))
     tf, t = hsk.load(path, tid)
     key = hsk.run_key(tf)
     pr = t.get("pr")
@@ -98,24 +134,23 @@ def pr_rule(path, tid, cfg):
         hsk.tset(path, tid, status="blocked")
         why = "the PR is on %s, not the task's branch %s" % (snap.get("head_ref"), branch)
         log(key, tid, status="blocked", was="waiting", why="foreign_branch")
-        return {"event": "blocked", "task": tid, "pr": pr, "why": why,
-                "say": "%s is on branch %s, not %s: the kit does not push to it. Handle its pr.md check yourself."
-                       % (pr, snap.get("head_ref"), branch)}
+        return ("event", {"event": "blocked", "task": tid, "pr": pr, "why": why,
+                          "say": "%s is on branch %s, not %s: the kit does not push to it. Handle its pr.md check "
+                                 "yourself." % (pr, snap.get("head_ref"), branch)})
     w = watch.read_sidecar(tf, t)
     if repo_busy(tf, t):
         w["stage"] = "pr_rule"
         watch.write_sidecar(tf, t, w)
-        return {"event": "repo_busy", "task": tid}
+        return ("event", {"event": "repo_busy", "task": tid})
 
     try:
         hsk.call_tasks(tasks.cmd_branch, tf, tid, "")
     except tasks.Refused as e:
         hsk.tset(path, tid, status="blocked")
-        return {"event": "blocked", "task": tid, "why": "git refused the branch: %s" % e}
+        return ("event", {"event": "blocked", "task": tid, "why": "git refused the branch: %s" % e})
     o = tf.obj(t)
     head_before = snap.get("head_sha")
-    handoffs = os.path.dirname(o["handoff"])
-    gate_file = os.path.join(handoffs, "%s-gate.md" % tid)
+    gate_file = gate_path(tf, t)
     for f in (gate_file, hsk.submit_marker(gate_file)):
         if os.path.exists(f):
             os.unlink(f)
@@ -125,21 +160,64 @@ def pr_rule(path, tid, cfg):
     r = hsk.launch(path, tf, t, o, cfg, tier, effort, None, message)
     if r[0] == "event":
         # It did not start: launch blocked the task and restored the repo.
-        return r[1]
+        return ("event", r[1])
     _, term, session, start, start_ts, res, info = r
     token = tier + (":" + effort if effort else "")
-    hsk.tset(path, tid, status="running", attempts="+" + token, owner=hsk.hcio.me(), term=term, tab="",
+    hsk.tset(path, tid, status="running", attempts="+" + token, owner=hsk.owner(), term=term, tab="",
              started=start, session=session)
     w = watch.read_sidecar(tf, t)
-    w["stage"] = "pr_rule_running"
+    w.update(stage="pr_rule_running", term=term, pr_rule_head=head_before, pr_rule_since=start_ts, pr_rule_turn=0)
+    w.pop("pr_rule_nudged", None)
     watch.write_sidecar(tf, t, w)
     log(key, tid, status="running", was="waiting", stage="pr_rule_running", term=term)
+    return ("started", term, session, start_ts, res, info)
 
-    if res == "dialog":
-        got = {"event": "dialog", "kind": info.get("kind"), "msg": info.get("msg")}
-    else:
-        got = wait_gate(cfg, term, gate_file, start_ts, session, o["tasks"], tid)
-    hsk.hcio.end(term)
+
+def pr_rule_poll(path, tid, cfg):
+    """One look at a running pr.md agent, without waiting: its result (as wait_gate gives it), or None while it
+    works. A silent turn end gets the one nudge, then counts as silent."""
+    tf, t = hsk.load(path, tid)
+    o = tf.obj(t)
+    w = watch.read_sidecar(tf, t)
+    term = t.get("term") or w.get("term")
+    since = w.get("pr_rule_since") or 0
+    gate_file = gate_path(tf, t)
+    if hsk.marker_since(hsk.submit_marker(gate_file), since):
+        text = hsk.read_text(gate_file).strip()
+        return {"event": "gate_pass" if text.startswith("gate: pass") else "gate_fail", "text": text}
+    live, s, kind, msg, turn = hsk.hcio.state(term)
+    if not live:
+        return {"event": "exited"}
+    if s == "blocked":
+        return {"event": "dialog", "kind": kind, "msg": msg}
+    if time.time() >= since + 60 * (cfg.get("gates", "pr", "timeout_minutes") or 120):
+        return {"event": "timeout"}
+    if s in ("done", "idle") and turn > int(w.get("pr_rule_turn") or 0):
+        if w.get("pr_rule_nudged"):
+            return {"event": "silent", "turn": turn}
+        w["pr_rule_turn"] = hsk.hcio.send(term, "No gate report received. Run python3 \"$HSK\" finish %s %s --gate "
+                                                "pass|fail with the reason on stdin, then end your turn."
+                                          % (o["tasks"], tid))
+        w["pr_rule_nudged"] = True
+        watch.write_sidecar(tf, t, w)
+    return None
+
+
+def pr_rule_running(tf, t):
+    return watch.read_sidecar(tf, t).get("stage") == "pr_rule_running"
+
+
+def pr_rule_collect(path, tid, got):
+    """End the pr.md agent, put the repo back and record its result."""
+    tf, t = hsk.load(path, tid)
+    w = watch.read_sidecar(tf, t)
+    term = t.get("term") or w.get("term")
+    head_before = w.get("pr_rule_head")
+    for k in ("term", "pr_rule_head", "pr_rule_since", "pr_rule_turn", "pr_rule_nudged"):
+        w.pop(k, None)
+    watch.write_sidecar(tf, t, w)
+    if term:
+        hsk.hcio.end(term)
     hsk.tset(path, tid, term="")
     hsk.restore(path, tid)
     return settle(path, tid, got, head_before)
@@ -250,6 +328,9 @@ def fresh_session(session):
 
 def fix(path, tid, cfg, yes=False):
     """One fix round on a pushed PR whose checks or pr.md turn failed. Returns the event."""
+    ev = budget_gate(path, cfg)
+    if ev:
+        return dict(ev, task=tid)
     tf, t = hsk.load(path, tid)
     key = hsk.run_key(tf)
     pr = t.get("pr")
@@ -328,7 +409,7 @@ def fix(path, tid, cfg, yes=False):
     message = FIX_MESSAGE.format(kit=hsk.KIT, round=rounds + 1, allowed=allowed, pr=pr, what=what, brief=o["brief"],
                                  handoff=o["handoff"] if o["handoff_exists"] else "none",
                                  tail=tail if os.path.exists(tail) else "none", branch=branch, tasks=o["tasks"],
-                                 tid=tid, me=hsk.hcio.me())
+                                 tid=tid, me=hsk.owner())
     tier, effort = t.get("tier") or o["worker_tier"], t.get("effort") or o["effort"]
     advisor = o.get("attempt_advisor") or o["advisor"]
     resume = fresh_session(t.get("session"))
@@ -349,7 +430,7 @@ def fix(path, tid, cfg, yes=False):
         return r[1]
     _, term, session, start, start_ts, res, info = r
     token = tier + (":" + effort if effort else "")
-    hsk.tset(path, tid, status="running", attempts="+" + token, owner=hsk.hcio.me(), term=term, tab="",
+    hsk.tset(path, tid, status="running", attempts="+" + token, owner=hsk.owner(), term=term, tab="",
              started=start, session=session, triage="")
     hsk.save_wait(tf, t, kind="report", turn=0, since_ts=start_ts)
     log(key, tid, by="fix", status="running", was="waiting", stage="fixing", term=term, round=rounds + 1)
@@ -531,3 +612,538 @@ def fix_failed(path, tid, reason, result):
     return {"event": "blocked", "task": tid, "pr": t.get("pr"), "why": "fix round %s ended: %s" % (n, reason),
             "say": "%s's fix round %s on %s ended (%s) without a report." % (tid, n, t.get("pr"), reason),
             "restored": rr.get("restored")}
+
+
+# The run's dollar cap and idle clock ([run] in config.toml; runs/<key>/drive.json).
+
+# The run phase's agents: only their spend counts against [run] max_run_dollars. The spec, idea, planner,
+# spec and plan reviews and the coordinator's own session, before or during the run, never do.
+RUN_AGENT_ROLES = ("worker", "triage", "code-review", "worker-agent")
+
+
+def run_spend(tf, cfg):
+    """Dollars the run phase's agents have spent: their priced sessions, plus each running task's live
+    status-line cost beyond what its priced worker sessions hold."""
+    key = hsk.run_key(tf)
+    res, lines = ledger.run_cost(key, cfg.billing())
+    spent = sum(r["dollars"] for r in res["roles"]
+                if r.get("role") in RUN_AGENT_ROLES and isinstance(r.get("dollars"), (int, float)))
+    dollars, seen = tasks.ledger_dollars(tf)
+    for t in tf.tasks():
+        if t.get("status") != "running":
+            continue
+        live, _ = tasks.live_cost(tf, t, dollars, seen)
+        held = sum(ln["dollars"] for ln in lines if ln.get("role") == "worker" and ln.get("task") == t.id
+                   and isinstance(ln.get("dollars"), (int, float)))
+        if isinstance(live, (int, float)) and live > held:
+            spent += live - held
+    return round(spent, 4)
+
+
+def run_cap(key, cfg):
+    """The effective cap: [run] max_run_dollars plus drive.json's extra_budget_dollars; None when off."""
+    base = cfg.run("max_run_dollars")
+    if not base:
+        return None
+    extra = ledger.read_drive(key).get("extra_budget_dollars") or 0
+    return round(base + (extra if isinstance(extra, (int, float)) else 0), 4)
+
+
+def over_cap(path, cfg):
+    """(spent, cap) when the run phase's spend is at or above the effective cap, else None."""
+    tf = load_run(path)
+    cap = run_cap(hsk.run_key(tf), cfg)
+    if cap is None:
+        return None
+    spent = run_spend(tf, cfg)
+    return (spent, cap) if spent >= cap else None
+
+
+def budget_gate(path, cfg):
+    """Checked before every launch and during waits: on a breach of the run's dollar cap, stop the run (end its
+    agents, block the running tasks, restore their branches, pause), write the inbox and return the
+    budget_cap event; else None."""
+    hit = over_cap(path, cfg)
+    if not hit:
+        return None
+    spent, cap = hit
+    tf = load_run(path)
+    key = hsk.run_key(tf)
+    res = stop(path, by="budget_cap")
+    drive = ledger.read_drive(key)
+    blocked = list(drive.get("budget_blocked") or [])
+    blocked += [tid for tid in res["blocked"] if tid not in blocked]
+    ledger.write_drive(key, budget_blocked=blocked)
+    say = ("The run's agents have spent $%.2f of its $%.2f cap ([run] max_run_dollars): the run is paused. On "
+           "the person's yes, hsk resume %s --add-budget <dollars>." % (spent, cap, path))
+    log(key, None, by="budget_cap", event="budget_cap", spent=spent, cap=cap, blocked=res["blocked"])
+    inbox_write(key, "budget_cap", None, "budget_cap", say)
+    ev = {"event": "budget_cap", "spent": spent, "cap": cap, "say": say}
+    for k in ("ended", "blocked", "restored", "not_restored"):
+        if res.get(k):
+            ev[k] = res[k]
+    return ev
+
+
+def task_over_budget(path, tid, cfg, ev):
+    """[run] stop_task_over_budget: at 3x its brief's budget, end the task's worker and block it."""
+    if not cfg.run("stop_task_over_budget"):
+        return ev
+    tf, t = hsk.load(path, tid)
+    term = t.get("term")
+    if term and hsk.hcio.alive(term):
+        hsk.hcio.end(term)
+    hsk.tset(path, tid, status="blocked", term="", owner="", started="")
+    log(hsk.run_key(tf), tid, by="budget", status="blocked", was=t.get("status"), why="over_budget")
+    ev = dict(ev, status="blocked", stopped=True)
+    ev.update(hsk.restore(path, tid))
+    ev["say"] += "; its worker was ended and the task blocked ([run] stop_task_over_budget)"
+    return ev
+
+
+def fingerprint(tf):
+    """What idle counts as a change: each task's segments, a live worker's turn, the watcher's PR snapshot and
+    merge-commit rollup keys."""
+    import hashlib
+    parts = []
+    for t in tf.tasks():
+        w = watch.read_sidecar(tf, t)
+        turn = None
+        if t.get("status") == "running" and t.get("term"):
+            turn = hsk.hcio.state(t.get("term"))[4]
+        parts.append([t.id, list(t.segments), w.get("snap_key"), w.get("main_ci_key"), turn])
+    return hashlib.sha1(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
+def track_change(tf):
+    """Compare the run with drive.json's fingerprint; a change (or none yet) restarts the idle clock. Returns
+    drive.json."""
+    key = hsk.run_key(tf)
+    fp = fingerprint(tf)
+    d = ledger.read_drive(key)
+    if d.get("fingerprint") != fp or not isinstance(d.get("last_change_ts"), (int, float)):
+        d = ledger.write_drive(key, fingerprint=fp, last_change_ts=time.time(), idle=None)
+    return d
+
+
+def idle_for(d, cfg):
+    """Seconds without a change when that reaches [run] idle_hours (0: never), else None."""
+    hours = cfg.run("idle_hours")
+    ts = d.get("last_change_ts")
+    if not hours or not isinstance(ts, (int, float)):
+        return None
+    gone = time.time() - ts
+    return gone if gone >= hours * 3600 else None
+
+
+# hsk tick.
+
+# Stops that need the person: tick writes them to the run's inbox.
+PERSON_EVENTS = ("blocked", "dialog", "trust", "ask", "closed", "head_moved", "conflict", "main_failed", "no_checks",
+                 "dequeued", "pr_stopped", "budget_cap", "over_budget", "merge_refused", "error", "idle")
+# Watcher events whose record is the whole step.
+RECORD_ONLY = ("main_passed", "merged", "checks_passed")
+
+
+def inbox_write(key, event, tid, kind, say):
+    entry = {"event": event, "task": tid, "kind": kind, "say": say, "time": hsk.stamp()}
+    hsk.write_text(tasks.inbox_path(key), json.dumps(entry, ensure_ascii=False, separators=(",", ":")))
+    return entry
+
+
+def inbox_clear(key, tid=None):
+    """Remove the inbox entry (only task tid's, when given): the person answered it."""
+    path = tasks.inbox_path(key)
+    d = tasks.read_json(path)
+    if d is not None and (tid is None or d.get("task") == tid):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def tick(path, cfg):
+    """One step of the run under plans/.<prefix>.tick.lock. Returns the line to print."""
+    tf = tasks.TasksFile(path)
+    if tf.errors:
+        raise hsk.Fail("%s has grammar errors; run tasks.py lint" % path)
+    with open(os.path.join(tf.dir, ".%s.tick.lock" % tf.prefix), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return {"state": "busy"}
+        if os.path.exists(pause_path(tf)):
+            return {"state": "paused"}
+        tk = Tick(path, cfg)
+        ev = budget_gate(path, cfg)
+        if ev:
+            return tk.record("budget_cap", None, ev, None)
+        d = track_change(tf)
+        if d.get("idle"):
+            return {"state": "idle", "stopped": True}
+        gone = idle_for(d, cfg)
+        if gone is not None:
+            ledger.write_drive(tk.key, idle=True)
+            say = ("Nothing in the run has changed for %.0f hours ([run] idle_hours): tick stopped watching it. "
+                   "hsk resume %s starts it again." % (gone / 3600, path))
+            return tk.record("idle", None, {"event": "idle", "say": say}, None)
+        line = tk.step()
+        track_change(load_run(path))
+        return line
+
+
+class Tick:
+    def __init__(self, path, cfg):
+        self.path, self.cfg = path, cfg
+        self.tf = tasks.TasksFile(path)
+        self.key = hsk.run_key(self.tf)
+
+    # Looking.
+
+    def worker_seen(self, t):
+        """What a running task's agent shows on one look: ("done"|"blocked"|"exited", None), ("dialog", (kind,
+        msg)), ("pr_rule", got) for a finished pr.md turn, or None while it works."""
+        tf = self.tf
+        if pr_rule_running(tf, t):
+            got = pr_rule_poll(self.path, t.id, self.cfg)
+            return ("pr_rule", got) if got else None
+        term = t.get("term")
+        if not term:
+            return None
+        w = hsk.read_wait(tf, t)
+        started = tasks.parse_time(t.get("started"))
+        since = w.get("since_ts") or (started.timestamp() if started else None)
+        m = hsk.marker_since(hsk.report_marker(tf, t), since)
+        if m:
+            return ("blocked" if m.get("status") == "blocked" else "done", None)
+        live, s, kind, msg, _ = hsk.hcio.state(term)
+        if not live:
+            return ("exited", None)
+        if s == "blocked":
+            inbox = tasks.read_inbox(tf) or {}
+            if (inbox.get("event"), inbox.get("task")) == ("dialog", t.id):
+                return None  # already in the inbox
+            return ("dialog", (kind, msg))
+        return None
+
+    def poll_prs(self):
+        """One `hsk watch --once`: the event to act on (marked as delivered), or None."""
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            watch.Watch(self.path, self.cfg).run(once=True)
+        lines = buf.getvalue().strip().splitlines()
+        ev = json.loads(lines[-1]) if lines else {}
+        return None if ev.get("event") in (None, "none", "pending") else ev
+
+    def requeue(self, ev):
+        """An event polled but not acted on this step: first in its task's pending_events (its mark is already
+        set), so the next tick acts on it first."""
+        tf = tasks.TasksFile(self.path)
+        t = tf.task(ev["task"])
+        w = watch.read_sidecar(tf, t)
+        w["pending_events"] = [{"event": ev, "mark": {}}] + list(w.get("pending_events") or [])
+        watch.write_sidecar(tf, t, w)
+
+    # Acting.
+
+    def on_worker(self, t, what, info):
+        path, tid = self.path, t.id
+        if what == "pr_rule":
+            return "pr_rule_collect", pr_rule_collect(path, tid, info)
+        if what == "done":
+            return "settle", hsk.settle(path, tid, self.cfg)
+        if what == "blocked":
+            ev = hsk.blocked(path, tid, hsk.read_text(self.tf.handoff_path(t)).strip())
+            ev.setdefault("say", "%s's worker is blocked: read its handoff, then hsk answer %s %s" % (tid, path, tid))
+            return "blocked", ev
+        if what == "dialog":
+            kind, msg = info
+            if kind != "permission":
+                hsk.tset(path, tid, status="blocked")
+            return "dialog", {"event": "dialog", "task": tid, "kind": kind, "msg": msg,
+                              "say": "%s's agent %s sits in a %s dialog: %s" % (tid, t.get("term"), kind or "?",
+                                                                               msg or "")}
+        if fixing(self.tf, t):
+            return "fix_failed", fix_failed(path, tid, "exited", "exit")
+        return "triage", hsk.triage(path, tid, self.cfg, "exit")
+
+    def on_pr_event(self, ev):
+        name, tid = ev.get("event"), ev.get("task")
+        path = self.path
+        if name == "pr_rule_ready":
+            r = pr_rule_start(path, tid, self.cfg)
+            if r[0] == "event":
+                return "pr_rule_start", r[1]
+            return "pr_rule_start", {"event": "started", "task": tid, "term": r[1], "session": r[2]}
+        if name in ("checks_failed", "pr_rule_failed"):
+            tf, t = hsk.load(path, tid)
+            if tasks.pr_toml(tf, t)[0]["checks"]["on_fail"] == "fix":
+                return "fix", fix(path, tid, self.cfg)
+            return "ask", dict(ev, event="ask", kind=name,
+                               say="%s: %s on %s; on the person's yes, hsk fix %s %s --yes" % (
+                                   tid, name, ev.get("pr"), path, tid))
+        if name == "ready":
+            policy = ev.get("effective_merge")
+            if policy == "auto":
+                try:
+                    return "merge", merge(path, tid)
+                except hsk.Fail as e:
+                    return "merge", {"event": "merge_refused", "task": tid, "why": str(e),
+                                     "say": "the kit did not merge %s: %s" % (ev.get("pr"), e)}
+            if policy == "ask":
+                return "ask", {"event": "ready", "task": tid, "kind": "merge", "pr": ev.get("pr"),
+                               "say": "%s is ready to merge; on the person's yes, hsk merge %s %s --yes"
+                                      % (ev.get("pr"), path, tid)}
+            return "notice", dict(ev)
+        if name in RECORD_ONLY:
+            return name, dict(ev)
+        if name == "ask":
+            return "ask", dict(ev, say=ev.get("say") or "%s: %s on %s needs your yes" % (tid, ev.get("kind"),
+                                                                                         ev.get("pr")))
+        return name, dict(ev, say=ev.get("say") or "%s: %s on %s needs you" % (tid, name, ev.get("pr")))
+
+    def on_next(self):
+        """Steps 3 and 4: dispatch a ready task, else verify a merged PR. ("complete"|"idle", None) when neither."""
+        tf = tasks.TasksFile(self.path)
+        code, nx = hsk.call_tasks(tasks.cmd_next, tf, set())
+        if code:
+            return "idle", nx
+        if nx.get("state") == "ready":
+            tid = nx["task"]["id"]
+            inbox_clear(self.key, tid)
+            ev = hsk.dispatch(self.path, tid, self.cfg)
+            ev.setdefault("task", tid)
+            return "dispatch", ev
+        merged = {t.get("pr") for t in tf.tasks() if t.get("pr") and t.get("merged")}
+        for v in nx.get("verify_pending") or []:
+            if v.get("pr") not in merged:
+                continue
+            try:
+                code, r = hsk.call_tasks(tasks.cmd_verify, tf, v["id"], 1800)
+            except tasks.Usage as e:
+                code, r = 5, {"log": str(e)}
+            if code == 5:
+                hsk.tset(self.path, v["id"], status="blocked")
+                return "verify", {"event": "blocked", "task": v["id"], "why": "verify failed",
+                                  "say": "%s's verify failed after the merge; log: %s" % (v["id"], r.get("log"))}
+            return "verify", {"event": "verified", "task": v["id"]}
+        if nx.get("state") == "complete":
+            return "complete", None
+        if nx.get("state") == "blocked" and not tasks.read_inbox(tf):
+            tid = (nx.get("blocked") or [None])[0]
+            return "idle", {"event": "idle", "task": tid,
+                            "say": "the run is idle: %s is blocked and needs you" % tid}
+        return "idle", None
+
+    def over_budget(self):
+        """The first running task past 3x its brief's budget (once per 3x step): (task, event) or None."""
+        for t in self.tf.tasks():
+            if t.get("status") != "running":
+                continue
+            check = hsk.budget_check(self.tf, t, self.cfg)
+            ev = check() if check else None
+            if ev:
+                return t, ev
+        return None
+
+    def step(self):
+        ob = self.over_budget()
+        if ob:
+            return self.record("over_budget", ob[0].id, ob[1], None)
+        seen = None
+        for t in self.tf.tasks():
+            if t.get("status") == "running":
+                r = self.worker_seen(t)
+                if r:
+                    seen = (t, r[0], r[1])
+                    break
+        pr_event = self.poll_prs()
+        try:
+            if seen:
+                if pr_event:
+                    self.requeue(pr_event)
+                tid = seen[0].id
+                step, res = self.on_worker(*seen)
+            elif pr_event:
+                tid = pr_event.get("task")
+                step, res = self.on_pr_event(pr_event)
+            else:
+                step, res = self.on_next()
+                if res is None:
+                    return {"state": step}
+                tid = res.get("task")
+        except (hsk.Fail, hsk.hcio.HcError, tasks.Refused, tasks.Usage) as e:
+            step, res = "error", {"event": "error", "why": str(e), "say": "hsk tick: %s" % e}
+            tid = seen[0].id if seen else (pr_event or {}).get("task")
+        return self.record(step, tid, res, pr_event if not seen else None)
+
+    def record(self, step, tid, res, pr_event):
+        event = res.get("event")
+        rec = {"step": step, "event": event}
+        if pr_event:
+            rec["watch_event"] = pr_event.get("event")
+        for k in ("why", "kind", "term", "pr"):
+            if res.get(k):
+                rec[k] = res[k] if k != "why" else str(res[k]).splitlines()[0][:200]
+        log(self.key, tid, by="tick", **rec)
+        line = {"state": "stepped", "step": step, "task": tid, "event": event}
+        if (event in PERSON_EVENTS or step == "ask") and step != "notice":
+            kind = res.get("kind") if event in ("ask", "ready", "dialog") and res.get("kind") else event
+            say = res.get("say") or "%s: %s" % (tid, res.get("why") or event)
+            inbox_write(self.key, event, tid, kind, say)
+            line["inbox"] = kind
+        if res.get("say"):
+            line["say"] = res["say"]
+        if step == "idle":
+            line["state"] = "idle"
+        return line
+
+
+# hsk pause, stop and resume.
+
+def pause_path(tf):
+    return os.path.join(tf.dir, ".%s.pause" % tf.prefix)
+
+
+def load_run(path):
+    tf = tasks.TasksFile(path)
+    if tf.errors:
+        raise hsk.Fail("%s has grammar errors; run tasks.py lint" % path)
+    return tf
+
+
+def pause(path, by="pause"):
+    """Write the pause file: tick and drive then do nothing until resume."""
+    tf = load_run(path)
+    hsk.write_text(pause_path(tf), hsk.stamp() + "\n")
+    log(hsk.run_key(tf), None, by=by, event="paused")
+    return {"ok": True, "paused": True}
+
+
+def stop(path, by="stop"):
+    """Pause, end every live terminal of the run (each task's term, a pr.md turn's term and the terminals
+    labelled hsk.run=<prefix>), block each running task and put each repo back on its branch."""
+    pause(path, by=by)
+    tf = load_run(path)
+    key = hsk.run_key(tf)
+    terms = []
+    for t in tf.tasks():
+        for term in (t.get("term"), watch.read_sidecar(tf, t).get("term")):
+            if term and term not in terms:
+                terms.append(term)
+    for term in hsk.hcio.labelled(hsk.run_label(tf)):
+        if term not in terms:
+            terms.append(term)
+    ended = []
+    for term in terms:
+        if hsk.hcio.alive(term):
+            hsk.hcio.end(term)
+            ended.append(term)
+            log(key, None, by=by, event="ended", term=term)
+    blocked_ids = []
+    for t in tf.tasks():
+        if t.get("status") == "running":
+            hsk.tset(path, t.id, status="blocked", term="", owner="", started="")
+            blocked_ids.append(t.id)
+            log(key, t.id, by=by, status="blocked", was="running", why="stopped")
+    restored, failed = {}, {}
+    for t in tasks.TasksFile(path).tasks():
+        if not os.path.exists(tasks.prev_path(tf, t)):
+            continue
+        rr = hsk.restore(path, t.id)
+        if rr.get("restored"):
+            restored[t.id] = rr["restored"]
+            log(key, t.id, by=by, event="restored", branch=rr["restored"])
+        elif rr.get("why"):
+            failed[t.id] = rr["why"]
+    res = {"ok": True, "paused": True, "ended": ended, "blocked": blocked_ids, "restored": restored}
+    if failed:
+        res["not_restored"] = failed
+    return res
+
+
+def resume(path, tid=None, cfg=None, add_budget=None):
+    """Lift the pause, clear the inbox and restart the idle clock; with tid, unblock that task: done after
+    the merge (post-merge checks run again), waiting on its PR's current head, or pending with no PR and no
+    live agent. A task with a pr or merge_sha never goes pending.
+
+    Refused while the run phase's spend is at or above its cap, unless add_budget (the person's yes) raises
+    drive.json's extra_budget_dollars past it or [run] max_run_dollars was raised. Then the tasks budget_cap
+    blocked are unblocked too."""
+    tf = load_run(path)
+    key = hsk.run_key(tf)
+    if add_budget is not None and not add_budget > 0:
+        raise hsk.Fail("--add-budget must be more than 0 dollars")
+    unblock = []
+    if cfg is not None and cfg.run("max_run_dollars"):
+        spent = run_spend(tf, cfg)
+        extra = ledger.read_drive(key).get("extra_budget_dollars") or 0
+        extra += add_budget or 0
+        cap = cfg.run("max_run_dollars") + extra
+        if spent >= cap:
+            raise hsk.Fail("the run's agents have spent $%.2f, at or above its $%.2f cap: on the person's yes, "
+                           "hsk resume %s --add-budget <dollars>, or raise [run] max_run_dollars"
+                           % (spent, cap, path))
+        if add_budget:
+            ledger.write_drive(key, extra_budget_dollars=round(extra, 4))
+            log(key, None, by="resume", event="budget_added", dollars=add_budget, cap=round(cap, 4), spent=spent)
+        unblock = ledger.read_drive(key).get("budget_blocked") or []
+    elif add_budget:
+        raise hsk.Fail("[run] max_run_dollars is 0: there is no cap to add to")
+    try:
+        os.unlink(pause_path(tf))
+    except OSError:
+        pass
+    inbox_clear(key)
+    ledger.write_drive(key, last_change_ts=time.time(), idle=None, budget_blocked=None)
+    log(key, tid, by="resume", event="resumed")
+    res = {"ok": True, "paused": False}
+    done = []
+    for b in unblock:
+        if b != tid and tasks.TasksFile(path).task(b).get("status") == "blocked":
+            resume_task(path, b)
+            done.append(b)
+    if done:
+        res["unblocked"] = done
+    if not tid:
+        return res
+    return dict(res, **resume_task(path, tid))
+
+
+def resume_task(path, tid):
+    """Unblock one task (see resume). Returns {"task", "status"[, "sha"]}."""
+    tf = load_run(path)
+    key = hsk.run_key(tf)
+    t = tf.task(tid)
+    if t.get("status") == "running":
+        raise hsk.Fail("%s is running; nothing to resume" % tid)
+    w = watch.read_sidecar(tf, t)
+    if t.get("merge_sha"):
+        w["merge_seen_at"] = hsk.stamp()
+        for k in ("no_checks_alerted_sha", "on_merged_sha", "stage_event"):
+            w.pop(k, None)
+        watch.write_sidecar(tf, t, w)
+        hsk.tset(path, tid, status="done")
+        log(key, tid, by="resume", status="done", was=t.get("status"), why="post_merge_again",
+            sha=t.get("merge_sha"))
+        return dict(task=tid, status="done")
+    if t.get("pr"):
+        head = snapshot(t.get("pr")).get("head_sha")
+        if not head:
+            raise hsk.Fail("cannot read %s's head" % t.get("pr"))
+        w.update(head_sha=head, head_seen_at=hsk.stamp(), stage="checks")
+        w["handled_shas"] = [x for x in w.get("handled_shas") or [] if x.rpartition(":")[2] != head]
+        if w.get("no_checks_alerted_sha") == head:
+            w.pop("no_checks_alerted_sha")
+        for k in ("stage_event", "expect_new_head", "term", "pr_rule_head", "pr_rule_since", "pr_rule_turn",
+                  "pr_rule_nudged"):
+            w.pop(k, None)
+        watch.write_sidecar(tf, t, w)
+        hsk.tset(path, tid, status="waiting")
+        log(key, tid, by="resume", status="waiting", was=t.get("status"), stage="checks", sha=head)
+        return dict(task=tid, status="waiting", sha=head)
+    if t.get("term") and hsk.hcio.alive(t.get("term")):
+        raise hsk.Fail("%s's agent %s is still live: send the person's words with hsk answer" % (tid, t.get("term")))
+    hsk.tset(path, tid, status="pending")
+    log(key, tid, by="resume", status="pending", was=t.get("status"))
+    return dict(task=tid, status="pending")

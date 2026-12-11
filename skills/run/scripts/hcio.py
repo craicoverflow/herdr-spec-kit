@@ -110,9 +110,12 @@ def hc(*args, unset_id=False, check=True, timeout=None):
     return data
 
 
-def me():
+def me(optional=False):
+    """This terminal's address. optional: None outside Herdr (a cron job or timer running hsk tick)."""
     t = os.environ.get("HC_TERMINAL_ID")
     if not t:
+        if optional:
+            return None
         raise HcError("not in Herdr: HC_TERMINAL_ID is not set")
     return t
 
@@ -141,6 +144,14 @@ def state(term):
 
 def alive(term):
     return bool(term) and state(term)[0]
+
+
+def labelled(label):
+    """The addresses of live terminals carrying label k=v (`hc ls --label`)."""
+    code, data, err = call(["hc", "ls", "--json", "--label", label])
+    if code != 0:
+        raise HcError("hc ls: %s" % (err or "exit %d" % code))
+    return [t["address"] for t in data.get("terminals") or [] if t.get("address")]
 
 
 def screen(term, lines=30):
@@ -190,10 +201,16 @@ def own_pane():
     raise HcError("no pane of %s in herdr-app ls" % t)
 
 
-def start(argv, name, cwd, mode="hc", notify=True, keep=True, outlive=False):
+def start(argv, name, cwd, mode="hc", notify=True, keep=True, outlive=False, label=None):
     """Start an agent: mode "hc" (a child of this terminal), "tab" (a tab in this space) or "pane"
-    (beside this terminal's pane). Returns {"term", "tab"?, "pane"?}."""
+    (beside this terminal's pane). Returns {"term", "tab"?, "pane"?}.
+
+    Outside Herdr (no HC_TERMINAL_ID) it is always an `hc run` with --no-parent, tagged with `label`
+    (k=v, say hsk.run=<prefix>) in place of a parent, so nothing raises for the missing ID."""
     name = norm_name(name)
+    parent = me(optional=True)
+    if parent is None:
+        mode = "hc"
     if mode == "tab":
         r = herdr_app("tab.new", "--space", space_id(), "--name", name, "--folder", cwd, "--focus", "false",
                       "--argv", json.dumps(argv))
@@ -201,10 +218,16 @@ def start(argv, name, cwd, mode="hc", notify=True, keep=True, outlive=False):
     if mode == "pane":
         r = herdr_app("pane.split", "--direction", "right", "--pane", own_pane(), "--argv", json.dumps(argv))
         return {"term": r.get("terminal"), "pane": r.get("pane")}
-    args = ["run", "--bg", "--json", "--cwd", cwd, "--name", name, "--parent", me()]
+    args = ["run", "--bg", "--json", "--cwd", cwd, "--name", name]
+    if parent is None:
+        args.append("--no-parent")
+        if label:
+            args += ["--label", label]
+    else:
+        args += ["--parent", parent]
     if keep:
         args.append("--keep")
-    if outlive:
+    if outlive and parent is not None:
         args.append("--outlive-parent")
     if not notify:
         args.append("--no-notify")
