@@ -249,6 +249,11 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
   only a `@verified` edge on it gates dependents. It runs after the merge, and a failure blocks the task
   without undoing anything. The run waits on it before it reports the plan complete. The command exits 75 when
   the check cannot be evaluated (credentials missing, environment unreachable), which records unknown.
+  A `verify cmd:` asserts an expected value and exits non-zero when it is absent: exit 0 must mean "the
+  expected value was observed", never "the command ran". Bad: `kubectl get pods -l app=x` (exits 0 with no
+  pods). Good: `kubectl get pods -l app=x -o name | grep -q .`, or a `jq -e` assertion. That pipe exits 1
+  (`fail`) when the cluster is unreachable; to record unknown instead, use
+  `out=$(kubectl get pods -l app=x -o name) || exit 75; [ -n "$out" ]`.
 - The runner adds `status`, `attempts`, `owner`, `pr`, `term`, `started`, `head`, `verified`, `merged` (when
   the PR merged) and `merge_sha` (its merge commit), and ticks the box.
   Each agent is a sub-agent of the coordinator (`hc run --parent`), so the trail runs
