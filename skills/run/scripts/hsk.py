@@ -612,6 +612,16 @@ def should_carry(o, tier, session, cfg=None):
     return True, None
 
 
+def log_dispatching(tf, t, escalate):
+    """Record the task's `needs` edges and whether each was met, before anything starts."""
+    needs = [{"id": nid, "edge": kind, "met": nid in tf.by_id and tasks.edge_met(tf, nid, kind)}
+             for nid, kind in t.needs()]
+    record = {"event": "dispatching", "task": t.id, "by": "dispatch", "needs": needs}
+    if escalate:
+        record["escalate"] = True
+    watch.log_event(run_key(tf), record)
+
+
 def dispatch(path, tid, cfg, escalate=False, context=None):
     """Start a task's attempt: a hand-over to the group's live agent (or a warm --resume when effort
     changes while carrying context), else a fresh agent. No /effort is ever sent: it saves the level as
@@ -621,6 +631,7 @@ def dispatch(path, tid, cfg, escalate=False, context=None):
     if ev:
         return dict(ev, task=tid)
     tf, t = load(path, tid)
+    log_dispatching(tf, t, escalate)
     o = tf.obj(t)
     with open(o["brief"], encoding="utf-8") as f:
         base = brief_base(f.read())

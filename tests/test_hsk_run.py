@@ -339,6 +339,9 @@ class Run(unittest.TestCase):
         self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
         out = self.hsk("settle", self.tasks, "T1")
         self.assertEqual((out["event"], out["class"], out["attempt"]), ("escalated", "capability", "sonnet:medium"))
+        with open(os.path.join(self.e.state, "herdr-spec-kit", "runs", "p", "events.jsonl")) as f:
+            logged = [json.loads(ln) for ln in f]
+        self.assertIs([e for e in logged if e.get("event") == "dispatching"][-1].get("escalate"), True)
         t = self.task(1)
         self.assertEqual((t["attempts"], t["triage"]), (["haiku:low", "haiku:medium", "sonnet:medium"], None))
         self.assertNotEqual(t["session"], session)
