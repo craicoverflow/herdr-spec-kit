@@ -718,6 +718,29 @@ class DispatchEvent(TickCase):
         self.assertLess(kinds.index("dispatching"), kinds.index("dispatch"))
 
 
+class VerifyBlocks(TickCase):
+    """A verify that fails or cannot be evaluated blocks the task, and the event says which."""
+
+    def verify(self, command):
+        self.tasksfile(["repo . · tier haiku · effort low · gate pr · verify cmd:%s · status done · pr %s"
+                        " · merged 2026-12-11T10:00:00Z" % (command, URL % 1)])
+        out = self.tick()
+        self.assertEqual((out["step"], out["event"], out["task"]), ("verify", "blocked", "T1"))
+        self.assertEqual(self.task(1).get("status"), "blocked")
+        self.assertIsNone(self.task(1).get("verified"))
+        return out["say"], [e["why"] for e in self.events() if e.get("event") == "blocked"]
+
+    def test_exit_75_is_unknown(self):
+        say, whys = self.verify("exit 75")
+        self.assertEqual(whys, ["verify unknown"])
+        self.assertRegex(say, r"^T1's verify could not evaluate \(unknown\) after the merge; log: .*T1-verify\.log$")
+
+    def test_exit_1_is_a_failure(self):
+        say, whys = self.verify("exit 1")
+        self.assertEqual(whys, ["verify failed"])
+        self.assertRegex(say, r"^T1's verify failed after the merge; log: .*T1-verify\.log$")
+
+
 class Tick(TickCase):
     def test_a_ready_task_starts_with_no_parent_and_owner_tick(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])

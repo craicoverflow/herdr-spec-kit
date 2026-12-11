@@ -1084,8 +1084,11 @@ class Tick:
                 code, r = 5, {"log": str(e)}
             if code == 5:
                 hsk.tset(self.path, v["id"], status="blocked")
-                return "verify", {"event": "blocked", "task": v["id"], "why": "verify failed",
-                                  "say": "%s's verify failed after the merge; log: %s" % (v["id"], r.get("log"))}
+                unknown = r.get("result") == "unknown"
+                why, what = (("verify unknown", "could not evaluate (unknown)") if unknown
+                             else ("verify failed", "failed"))
+                return "verify", {"event": "blocked", "task": v["id"], "why": why,
+                                  "say": "%s's verify %s after the merge; log: %s" % (v["id"], what, r.get("log"))}
             return "verify", {"event": "verified", "task": v["id"]}
         if nx.get("state") == "complete":
             return "complete", None
