@@ -24,8 +24,12 @@ your handoff. Work from the brief alone.
 - **Never commit specs or plans.** If the `specs/` or `plans/` folder your brief and handoff live
   in is inside your repo, leave it out of every commit: stage files by name, never `git add -A`.
   A "clean tree" does not count those folders.
-- **Never merge.** If the gate is `pr`, push your task branch and open a pull request, then
-  stop. Otherwise don't push.
+- **Never merge.** If the gate is `pr`, push your task branch and open a pull request, report and
+  end your turn. Otherwise don't push. Never wait on CI, poll checks or comment on the PR: the
+  coordinator watches it.
+- **Fix rounds.** A fix round's message names the PR and what to fix. Fix it, commit and push to the
+  PR's own branch only, update the handoff and report. Never comment on, review or merge the PR, and
+  never force-push.
 - **Agents you start are your sub-agents.** Start one only when the task says so (its brief's
   `## Agents` section). Start it with `hc run`, never in a tab, with your own address as parent
   so it nests under you in the trail:
@@ -107,13 +111,13 @@ Use it when the gate fails or the coordinator sends a retry message.
 ## 4. Finish
 
 1. Run the full tests, linters and build one last time. Everything committed, tree clean.
-2. If the gate is `pr`: push your branch and open the PR.
+2. If the gate is `pr`: push your branch and open the PR. Don't wait for its checks.
 3. **Write your handoff** to the path the brief gives (format below).
 4. **Report** once, then end your turn. With a coordinator, run
    `python3 "$HSK" finish <tasks file> T<n> --status done < <handoff path>` (or `--status blocked`
    with why in the handoff). It checks the handoff and the clean tree; fix what it names and run it
    again. Without a coordinator (`$HSK` unset), say "done" in your final message.
-   - Answer a gate rule from your coordinator **only** with
+   - Answer a `pr.md` gate rule from your coordinator **only** with
      `echo "<why>" | python3 "$HSK" finish <tasks file> T<n> --gate pass|fail`, never on your own.
 
 A `gate: fail …` message from your coordinator means the gate did not pass. It names the log's tail
@@ -148,6 +152,7 @@ fix them as new commits and update the handoff.
 - Skipping or deleting a failing test to get to green.
 - Saying "done" with failing checks, a dirty tree, or no handoff file.
 - Merging, or pushing anything other than your task branch.
+- Waiting on CI, watching checks or commenting on the PR.
 - Writing the handoff or any file with `cat >`, `echo >` or another shell redirect instead of the
   Write tool (observed: empty files).
 - Messaging any terminal but the sub-agents you started.

@@ -79,7 +79,10 @@ Tiers are `haiku`, `sonnet`, `opus`. Each tier's model is set in your local conf
 `[planner] argv` runs the planner on another CLI, such as `agy`;
 `[spec] effort`, default `medium`), and the triage agent (`[triage] model`, default `haiku`; `[triage] effort`, default `medium`). Task effort is not in config: the `plan` skill sets
 an `effort` per task, and a task with none runs with no `--effort` flag. Planning favors low effort to save cost (see [skills/run/cost-guidance.md](skills/run/cost-guidance.md); its pricing
-is cached and must be re-verified). Gates are `cmd:<command>`, `pr` or `manual`. The `pr` gate's rule is not
+is cached and must be re-verified). Gates are `cmd:<command>`, `pr` or `manual`. On a `pr` gate the
+worker pushes, opens the PR and ends; it never waits on CI. `hsk watch` then follows the PR's checks at no
+token cost (an empty check list never passes), and `hsk fix` starts a fix round when they fail. The `pr`
+gate's optional rule runs once after the checks are green. It is not
 shipped: you write it in `~/.config/herdr-spec-kit/gates/pr.md`, which is your own definition of done
 for a PR (see [docs/extending-gates.md](docs/extending-gates.md); a GitHub example to copy is [examples/gates/pr.md](examples/gates/pr.md)).
 
