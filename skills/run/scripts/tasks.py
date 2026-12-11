@@ -57,6 +57,7 @@ import argparse
 import datetime
 import fcntl
 import glob
+import hashlib
 import json
 import math
 import os
@@ -308,6 +309,7 @@ class TasksFile:
             "needs": needs,
             "repo": t.get("repo"),
             "repo_abs": self.repo_abs(t.get("repo")),
+            "worktree": task_worktree(self, t),
             "tier": t.get("tier"),
             "effort": t.get("effort"),
             "advisor": t.get("advisor"),
@@ -478,6 +480,7 @@ def cmd_next(tf, merged):
     for mid in sorted(merged):
         if mid in tf.by_id and not tf.by_id[mid].get("merged"):
             tf.update(mid, lambda ln: ln.get("merged") or ln.put("merged", stamp))
+            cleanup_merged_worktree(tf, tf.by_id[mid])
     tasks = tf.tasks()
     status = {t.id: t.get("status") for t in tasks}
 
@@ -617,6 +620,8 @@ def cmd_set(tf, tid, pairs):
     t = tf.update(tid, apply)
     if t.get("status") == "running":
         os.makedirs(os.path.dirname(tf.handoff_path(t)), exist_ok=True)
+    if "merged" in given and t.get("merged"):
+        cleanup_merged_worktree(tf, t)
     # Only what changed: the whole task object is `get`.
     keys = [k for k in RUNNER_KEYS if k in given] + (["head"] if ("status", "done") in changes and t.get("head") else [])
     keys += [k for k in ("owner", "tab", "term", "started") if ("status", "pending") in changes and k not in keys]
@@ -1146,8 +1151,41 @@ def git(repo, *args, check=True):
 
 
 def prev_path(tf, t):
-    """Where the branch the person was on is kept, so a restart can still restore it."""
+    """Where a legacy in-place previous branch was kept before worktrees."""
     return os.path.join(os.path.dirname(tf.handoff_path(t)), ".%s.prev" % tf.group(t)[0].id)
+
+
+def worktree_marker(tf, t):
+    """Where the group's Herdr git worktree root path is recorded."""
+    return os.path.join(os.path.dirname(tf.handoff_path(t)), ".%s.worktree" % tf.group(t)[0].id)
+
+
+def herdr_worktrees_config():
+    """[worktrees] directory from Herdr's config.toml, if present and readable."""
+    path = os.environ.get("HERDR_CONFIG_PATH")
+    if not path:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+        path = os.path.join(base, "herdr", "config.toml")
+    path = os.path.expanduser(path)
+    if not os.path.isfile(path):
+        return None
+    try:
+        data = read_toml(path)
+    except Usage:
+        return None
+    wt = data.get("worktrees") if isinstance(data, dict) else None
+    d = wt.get("directory") if isinstance(wt, dict) else None
+    return os.path.expanduser(d.strip()) if isinstance(d, str) and d.strip() else None
+
+
+def worktrees_root():
+    """Where Herdr git worktrees live: $HSK_WORKTREES, else Herdr's [worktrees] directory, else ~/.herdr/worktrees."""
+    if os.environ.get("HSK_WORKTREES"):
+        return os.path.abspath(os.path.expanduser(os.environ["HSK_WORKTREES"]))
+    cfg_dir = herdr_worktrees_config()
+    if cfg_dir:
+        return os.path.abspath(cfg_dir)
+    return os.path.abspath(os.path.expanduser("~/.herdr/worktrees"))
 
 
 def git_repo(tf, t):
@@ -1157,14 +1195,89 @@ def git_repo(tf, t):
     return repo if git(repo, "rev-parse", "--git-dir", check=False) is not None else None
 
 
-def kit_paths(tf, repo):
-    """This kit's own folders that lie inside the repo, relative to its root."""
+def repo_top_and_sub(repo):
+    """(toplevel_realpath, relative_subfolder_or_dot) for a path inside a git worktree."""
     top = os.path.realpath(git(repo, "rev-parse", "--show-toplevel"))
+    rel = os.path.relpath(os.path.realpath(repo), top)
+    return top, ("." if rel == "." else rel)
+
+
+def common_git_dir(repo):
+    raw = git(repo, "rev-parse", "--git-common-dir", check=False)
+    return os.path.realpath(os.path.join(repo, raw)) if raw else None
+
+
+def worktree_top_for(tf, t, repo_top):
+    """Deterministic Herdr worktree root for task t's group: <worktrees_root>/<repo>/<branch-slug>."""
+    branch = tf.branch_name(t)
+    repo_name = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(repo_top) or "repo").strip("-") or "repo"
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", branch).strip("-") or t.id
+    root = worktrees_root()
+    candidate = os.path.join(root, repo_name, slug)
+    if os.path.isdir(candidate):
+        cand_common = common_git_dir(candidate)
+        main_common = common_git_dir(repo_top)
+        if cand_common and main_common and cand_common != main_common:
+            short = hashlib.sha1(repo_top.encode("utf-8")).hexdigest()[:8]
+            candidate = os.path.join(root, "%s-%s" % (repo_name, short), slug)
+    return candidate
+
+
+def read_worktree_top(tf, t):
+    """The existing worktree root of t's group if it is still a live git checkout on disk, else None."""
+    marker = worktree_marker(tf, t)
+    try:
+        with open(marker, encoding="utf-8") as f:
+            wt_top = f.read().strip()
+    except OSError:
+        wt_top = None
+    if wt_top and os.path.isdir(wt_top) and git(wt_top, "rev-parse", "--git-dir", check=False) is not None:
+        return wt_top
+    repo = git_repo(tf, t)
+    if repo is None:
+        return None
+    repo_top, _ = repo_top_and_sub(repo)
+    cand = worktree_top_for(tf, t, repo_top)
+    if os.path.isdir(cand) and common_git_dir(cand) == common_git_dir(repo_top):
+        return cand
+    return None
+
+
+def task_worktree(tf, t):
+    """The worktree working directory for task t (including any repo subfolder), or None when absent."""
+    wt_top = read_worktree_top(tf, t)
+    if wt_top is None:
+        return None
+    repo = git_repo(tf, t)
+    if repo is None:
+        return wt_top
+    _, sub = repo_top_and_sub(repo)
+    return wt_top if sub == "." else os.path.join(wt_top, sub)
+
+
+def work_git_repo(tf, t):
+    """The git checkout where task t's worker operates: its worktree if created, else the main repo."""
+    return task_worktree(tf, t) or git_repo(tf, t)
+
+
+def kit_paths(tf, repo):
+    """This kit's own folders that lie inside the repo (or its main worktree), relative to its root."""
+    top = os.path.realpath(git(repo, "rev-parse", "--show-toplevel"))
+    roots = [top]
+    common = common_git_dir(repo)
+    if common and os.path.basename(common) == ".git":
+        main_top = os.path.dirname(common)
+        if main_top not in roots:
+            roots.append(main_top)
     out = []
     for folder in (tf.dir, os.path.join(tf.spec_dir, "specs")):
-        rel = os.path.relpath(os.path.realpath(folder), top)
-        if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
-            out.append(rel)
+        real = os.path.realpath(folder)
+        for root in roots:
+            rel = os.path.relpath(real, root)
+            if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
+                if rel not in out:
+                    out.append(rel)
+                break
     return out
 
 
@@ -1186,14 +1299,19 @@ def switch(tf, repo, *args, to):
     git(repo, "switch", *args)
 
 
+def require_clean_dir(tf, repo):
+    """Refuse when `repo` has uncommitted changes to tracked files. Untracked files stay."""
+    if git(repo, "status", "--porcelain", "--untracked-files=no", *own_files_excluded(tf, repo)):
+        raise Refused("%s has uncommitted changes" % repo)
+    return repo
+
+
 def require_repo(tf, t):
     """The task's git repo, with no uncommitted change to a tracked file. Untracked files stay."""
     repo = git_repo(tf, t)
     if repo is None:
         return None
-    if git(repo, "status", "--porcelain", "--untracked-files=no", *own_files_excluded(tf, repo)):
-        raise Refused("%s has uncommitted changes" % repo)
-    return repo
+    return require_clean_dir(tf, repo)
 
 
 def current_branch(repo):
@@ -1212,51 +1330,117 @@ def base_path(tf, t):
 
 
 def cmd_branch(tf, tid, base):
+    """Create or reuse a Herdr git worktree for task tid's group, leaving the main repo untouched."""
     if tf.errors:
         return fail_grammar(tf)
     t = tf.task(tid)
     branch = tf.branch_name(t)
     repo = git_repo(tf, t)
     if repo is None:
-        emit({"branch": None, "created": False})
+        emit({"branch": None, "worktree": None, "created": False})
         return 0
-    current = current_branch(repo)
+    repo_top, sub = repo_top_and_sub(repo)
     # A group's first attempt starts it afresh, so an older run's base is stale.
     fresh = t is tf.group(t)[0] and not t.get("attempts")
 
-    def record_base():
+    def record_marker(wt_top):
+        os.makedirs(os.path.dirname(worktree_marker(tf, t)), exist_ok=True)
+        with open(worktree_marker(tf, t), "w", encoding="utf-8") as f:
+            f.write(wt_top + "\n")
+
+    def record_base(wt_top):
         os.makedirs(os.path.dirname(base_path(tf, t)), exist_ok=True)
         with open(base_path(tf, t), "w", encoding="utf-8") as f:
-            f.write(git(repo, "rev-parse", "HEAD") + "\n")
+            f.write(git(wt_top, "rev-parse", "HEAD") + "\n")
 
-    if current == branch:
+    def cwd_of(wt_top):
+        return wt_top if sub == "." else os.path.join(wt_top, sub)
+
+    wt_top = read_worktree_top(tf, t)
+    if wt_top is not None:
+        cur = current_branch(wt_top)
+        if cur != branch:
+            require_clean_dir(tf, wt_top)
+            exists = git(repo_top, "rev-parse", "--verify", "-q", "refs/heads/" + branch, check=False)
+            if exists:
+                switch(tf, wt_top, branch, to=branch)
+            else:
+                switch(tf, wt_top, "-c", branch, *([base] if base else []), to=base)
+        record_marker(wt_top)
         if fresh:
-            record_base()
-        # Already there: a retry or the next task of a group. Its tree is the worker's business.
-        emit({"branch": branch, "created": False})
+            record_base(wt_top)
+        emit({"branch": branch, "worktree": cwd_of(wt_top), "created": False})
         return 0
-    require_repo(tf, t)
-    exists = git(repo, "rev-parse", "--verify", "-q", "refs/heads/" + branch, check=False)
-    previous = current or git(repo, "rev-parse", "HEAD")
+
+    git(repo_top, "worktree", "prune", check=False)
+    wt_top = worktree_top_for(tf, t, repo_top)
+    os.makedirs(os.path.dirname(wt_top), exist_ok=True)
+    exists = git(repo_top, "rev-parse", "--verify", "-q", "refs/heads/" + branch, check=False)
     if exists:
-        switch(tf, repo, branch, to=branch)
+        git(repo_top, "worktree", "add", wt_top, branch)
     else:
-        switch(tf, repo, "-c", branch, *([base] if base else []), to=base)
-    os.makedirs(os.path.dirname(prev_path(tf, t)), exist_ok=True)
-    # Within a run keep the first one: a retry may start from a branch an agent made.
-    if fresh or not os.path.exists(prev_path(tf, t)):
-        with open(prev_path(tf, t), "w", encoding="utf-8") as f:
-            f.write(previous + "\n")
+        git(repo_top, "worktree", "add", "-b", branch, wt_top, base or "HEAD")
+    record_marker(wt_top)
     if fresh or not exists:
-        record_base()
-    emit({"branch": branch, "created": not exists, "previous": previous})
+        record_base(wt_top)
+    emit({"branch": branch, "worktree": cwd_of(wt_top), "created": not exists})
     return 0
+
+
+def remove_worktree(tf, t, force=False):
+    """Remove t's group worktree if present. Unless `force`, refuses uncommitted tracked changes."""
+    wt_top = read_worktree_top(tf, t)
+    marker = worktree_marker(tf, t)
+    if wt_top is None:
+        if os.path.exists(marker):
+            try:
+                os.unlink(marker)
+            except OSError:
+                pass
+        return None
+    repo = git_repo(tf, t)
+    _, sub = repo_top_and_sub(repo) if repo else (wt_top, ".")
+    wt_cwd = wt_top if sub == "." else os.path.join(wt_top, sub)
+    if not force:
+        require_clean_dir(tf, wt_top)
+    if repo is not None:
+        repo_top, _ = repo_top_and_sub(repo)
+        git(repo_top, "worktree", "remove", "--force", wt_top)
+        git(repo_top, "worktree", "prune", check=False)
+    else:
+        shutil.rmtree(wt_top)
+    try:
+        os.rmdir(os.path.dirname(wt_top))
+    except OSError:
+        pass
+    if os.path.exists(marker):
+        try:
+            os.unlink(marker)
+        except OSError:
+            pass
+    return wt_cwd
+
+
+def cleanup_merged_worktree(tf, t):
+    """Once a task's PR is recorded `merged` (and no unmerged sibling shares its group), remove its worktree."""
+    group = tf.group(t)
+    if any(x.get("pr") and not x.get("merged") for x in group):
+        return
+    try:
+        remove_worktree(tf, t, force=True)
+    except (Refused, OSError):
+        pass
 
 
 def cmd_restore(tf, tid):
     if tf.errors:
         return fail_grammar(tf)
     t = tf.task(tid)
+    removed = remove_worktree(tf, t, force=False)
+    if removed is not None:
+        emit({"restored": removed, "worktree": removed})
+        return 0
+    # Legacy fallback for runs started before worktrees that wrote .T<n>.prev.
     try:
         with open(prev_path(tf, t), encoding="utf-8") as f:
             previous = f.read().strip()
@@ -1352,7 +1536,8 @@ def snapshot_commit(tf, repo, message):
     index = os.path.join(repo, git(repo, "rev-parse", "--git-path", "index"))
     with tempfile.TemporaryDirectory() as tmp:
         copy = os.path.join(tmp, "index")
-        shutil.copy(index, copy)
+        if os.path.exists(index):
+            shutil.copy(index, copy)
         env = dict(os.environ, GIT_INDEX_FILE=copy)
 
         def run(*args):
@@ -1376,7 +1561,7 @@ def cmd_reset(tf, tid):
     if tf.errors:
         return fail_grammar(tf)
     t = tf.task(tid)
-    repo = git_repo(tf, t)
+    repo = work_git_repo(tf, t)
     branch = tf.branch_name(t)
 
     def skipped(reason):
@@ -1434,10 +1619,11 @@ def cmd_reset(tf, tid):
 
 
 def run_check(tf, t, command, suffix, timeout):
-    """Run a shell command in the task's repo, output to <handoffs>/T<n>-<suffix>.log."""
+    """Run a shell command in the task's worktree (or repo when none), output to <handoffs>/T<n>-<suffix>.log."""
     log = os.path.join(os.path.dirname(tf.handoff_path(t)), "%s-%s.log" % (t.id, suffix))
     os.makedirs(os.path.dirname(log), exist_ok=True)
-    cwd = tf.repo_abs(t.get("repo"))
+    cwd = task_worktree(tf, t) if suffix == "gate" else None
+    cwd = cwd or tf.repo_abs(t.get("repo"))
     if cwd is None or not os.path.isdir(cwd):
         raise Usage("%s: repo %s is not a folder" % (t.id, cwd))
     with open(log, "wb") as f:
@@ -2240,11 +2426,11 @@ def main(argv=None):
     s.add_argument("file")
     s = sub.add_parser("repos", help="each repo: tasks, Claude Code trust and ask rules")
     s.add_argument("file")
-    s = sub.add_parser("branch", help="check out the task's branch, creating it if needed")
+    s = sub.add_parser("branch", help="create or reuse a Herdr git worktree on the task's branch")
     s.add_argument("file")
     s.add_argument("id")
     s.add_argument("--base", default="")
-    s = sub.add_parser("restore", help="go back to the branch the repo was on")
+    s = sub.add_parser("restore", help="remove the task's git worktree (or restore a legacy branch)")
     s.add_argument("file")
     s.add_argument("id")
     s = sub.add_parser("reset", help="undo a killed attempt, keeping it on a backup branch")

@@ -81,8 +81,11 @@ No `/effort` is ever sent to an agent: it saves the level as the person's defaul
 
 ## hsk dispatch
 
-1. `tasks branch` with the base from the brief's Branch line. Git refusing (usually uncommitted
-   changes) blocks the task. Nothing is stashed or reset.
+1. `tasks branch` with the base from the brief's Branch line creates (or reuses) a Herdr git worktree
+   for the group under `$HSK_WORKTREES` (else `[worktrees] directory` from Herdr's `config.toml`, else
+   `~/.herdr/worktrees`), at `<worktrees>/<repo>/<branch-slug>`, leaving the main repo checkout untouched.
+   Workers, triage, `tasks gate` and `tasks reset` run in that worktree. Git refusing blocks the task;
+   nothing is stashed or reset.
 2. **Hand-over** when the group's agent is alive, owned by this coordinator and using the same Code
    Mode choice as the next task: warm repo context carries over by default while the latest session's
    status-line record stays below 55% context (and below 65k tokens on Haiku), or there is no record. Above that threshold—or
@@ -97,9 +100,10 @@ No `/effort` is ever sent to an agent: it saves the level as the person's defaul
 3. **Fresh start** otherwise: a new session id, the start time taken before the start (so the cost
    window holds every request), `hsk argv --role worker` (lean start, `--session-id`, one
    `--settings` with the status line and `advisorModel` when the task or a tier-up from Haiku has an
-   advisor), `hc run`, then a start check. A "trust this folder" dialog ends the agent, undoes the
-   attempt (`attempts=-`) and restores the branch. A start that does not take is retried once; a
-   second failure blocks.
+   advisor), `hc run --cwd <worktree>`, then a start check. A "trust this folder" dialog ends the agent,
+   undoes the attempt (`attempts=-`) and leaves the worktree in place so you can run
+   `cd <worktree> && claude` once to trust it. A start that does not take is retried once; a second
+   failure blocks.
 4. One `tasks set`: `status=running attempts=+<tier>:<effort> owner term started session triage=`.
 
 The first message names the build skill, the brief, the branch, the task id, the spec, plan and
@@ -128,19 +132,20 @@ returns are looped over inside `hsk`, not in the coordinator's context.
 - A dialog: `dialog` with the screen's last lines. A question dialog blocks the task.
 - The cap (`agent_timeout_minutes`, or `[gates.pr] timeout_minutes` for a gate rule): `failed`. It
   counts from the attempt's start, or from the last `hsk answer`.
-- `blocked` and `dialog` events with the agent kept say which branch the repo is on and give the
-  `tasks restore` command for the person. When no agent is left (two failed starts, a refused
-  reset), `hsk` restores the branch itself.
+- `blocked` and `dialog` events with the agent kept name the `worktree`, `branch` and `tasks restore`
+  command for the person. When no agent is left on a task without a PR (two failed starts, a refused
+  reset), `hsk` removes the worktree via `tasks restore`.
 - The live budget check: `over_budget` at 3x the brief's budget, again at 6x, and so on.
 
 ## hsk settle and the ladder
 
 `settle` records the PR URL from the handoff and runs the gate. A pass runs `tasks cost --result
-pass`, `status=done` (with the commit), and ends the agent and restores the branch if the task is the
-last of its group. A `manual` gate: `waiting`.
+pass`, `status=done` (with the commit), ends the agent if the task is the last of its group, and
+removes the worktree (`tasks restore`) for non-PR groups. A `manual` gate: `waiting`.
 
 A `pr` gate ends at the push. The worker pushes, opens the PR and reports; it never waits on CI.
-`settle` records `pr=`, ends the agent, restores the branch, sets `status=waiting` and writes the
+`settle` records `pr=`, ends the agent, keeps the Herdr worktree on disk (so `hsk pr-rule` and
+`hsk fix` reuse it until `merged` removes it automatically), sets `status=waiting` and writes the
 task's watch sidecar (`stage=checks`, `head_seen_at`). It writes no cost line: `hsk watch` does once
 the checks settle. A handoff that names no PR: `waiting` with the agent kept.
 
@@ -182,7 +187,7 @@ incomplete list never passes, however long it stays so. After `pr.toml`'s `[timi
 `[timing]`.
 
 **Outcomes**, checked first on every poll: a merge records `merged` and `merge_sha` (a `waiting` task
-becomes `done`) and stops watching; a closed PR blocks; a head commit the kit did not push blocks
+becomes `done`), removes the group's Herdr worktree and stops watching; a closed PR blocks; a head commit the kit did not push blocks
 (`head_moved`); a merge conflict says `conflict` once per head.
 
 **Events.** `checks_passed` (no pr.md rule: `status=done` and the cost line), `checks_failed` (the
@@ -211,7 +216,7 @@ the run's ledger folder: `time`, `task`, `by`, the new `status` or `stage`, what
 ## hsk pr-rule
 
 `hsk pr-rule <tasks> T<n>` runs the optional pr.md rule once, on a `waiting` PR whose checks are
-already green. A fresh agent gets one turn, on the task's branch, and answers with `hsk finish --gate
+already green. A fresh agent gets one turn in the group's Herdr worktree, on the task's branch, and answers with `hsk finish --gate
 pass|fail`. It never waits on CI. The turn is capped by `[gates.pr] timeout_minutes`. A pass marks the
 task `done`; a fail with no push leaves it `waiting` at `fix_needed` and writes the reason to
 `T<n>-gate.tail.log`; a push hands the new head back to the watcher (`fix_pushed`). A dialog, exit,
@@ -220,7 +225,7 @@ on the task's branch blocks: the kit never pushes to it.
 
 ## hsk fix
 
-`hsk fix <tasks> T<n> [--yes]` starts one worker for one fix round after `checks_failed` or
+`hsk fix <tasks> T<n> [--yes]` starts one worker in the group's Herdr worktree for one fix round after `checks_failed` or
 `pr_rule_failed`. It writes the failed checks' log to `T<n>-gate.log` and its tail to
 `T<n>-gate.tail.log`, and resumes the task's session if its transcript changed in the last 5 minutes. The worker fixes,
 commits and pushes to the PR's own branch only; it never comments, reviews, merges or force-pushes.

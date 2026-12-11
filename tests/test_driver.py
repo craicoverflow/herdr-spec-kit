@@ -274,6 +274,55 @@ class Fix(WatchCase):
         self.assertEqual(self.hc_runs(), [])
         self.assertEqual(self.task(1).get("status"), "blocked")
 
+    def test_pr_rule_fix_and_watch_merged_reuse_and_remove_herdr_worktree(self):
+        import subprocess
+        app = os.path.join(os.path.dirname(self.plans), "app")
+        os.makedirs(app)
+        git = ["git", "-C", app, "-c", "user.name=t", "-c", "user.email=t@e"]
+        subprocess.run(git + ["init", "-q", "-b", "main"], check=True)
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "base"], check=True)
+        line = "repo app · tier haiku · effort low · gate pr · status waiting · pr %s" % (URL % 1)
+        self.failed(line)
+        self.agent()
+        expected_wt = os.path.join(self.e.worktrees, "app", "p-T1")
+        out = self.fix()
+        self.assertEqual(out["event"], "started")
+        with open(self.hc_state) as f:
+            terms = json.load(f)["terminals"]
+        self.assertEqual(terms[out["term"]]["cwd"], expected_wt)
+        self.assertTrue(os.path.isdir(expected_wt))
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        self.assertEqual(self.hsk("settle", self.tasks, "T1")["event"], "waiting")
+        self.assertTrue(os.path.isdir(expected_wt))
+        # Now pr.md check runs on the green new head in the exact same worktree and keeps it on disk.
+        rule = os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.md")
+        write(rule, "Check {pr}.\n")
+        gate_file = os.path.join(self.handoffs, "T1-gate.md")
+        green_pr = {"prs": {URL % 1: fake_gh.pr(URL % 1, contexts=self.green(), headRefName="p/T1",
+                                                headRefOid=NEW_SHA)}}
+        write(self.gh_state, json.dumps(green_pr))
+        self.assertEqual(self.watch("--once")["event"], "pr_rule_ready")
+        with open(self.hc_state) as f:
+            s = json.load(f)
+        s["rules"] = [{"on": "run", "match": "Evaluate this rule once", "status": "done", "turn_add": 1,
+                       "write": [[gate_file, "gate: pass ok\n"],
+                                 [os.path.join(self.handoffs, ".T1-gate.md.ok"), {"gate": "pass"}]]}]
+        write(self.hc_state, json.dumps(s))
+        self.assertEqual(self.hsk("pr-rule", self.tasks, "T1")["event"], "checks_passed")
+        with open(self.hc_state) as f:
+            s2 = json.load(f)
+        pr_rule_runs = [r for r in self.hc_runs() if "Evaluate this rule once" in " ".join(r["argv"])]
+        self.assertEqual(len(pr_rule_runs), 1)
+        self.assertIn(expected_wt, pr_rule_runs[0]["argv"])
+        self.assertTrue(os.path.isdir(expected_wt))
+        # Once the PR merges, `hsk watch` records `merged` and removes the Herdr worktree automatically.
+        merged_pr = {"prs": {URL % 1: fake_gh.pr(URL % 1, state="MERGED", contexts=self.green(),
+                                                 headRefName="p/T1", headRefOid=NEW_SHA)}}
+        write(self.gh_state, json.dumps(merged_pr))
+        self.assertEqual(self.watch("--once")["event"], "merged")
+        self.assertTrue(self.task(1).get("merged"))
+        self.assertFalse(os.path.exists(expected_wt))
+
 
 class Merge(WatchCase):
     """hsk merge: refuses never and ask without --yes, re-checks the PR on the forge, then enqueues on a merge

@@ -123,13 +123,16 @@ it, never `hc send --force`, never send `esc`. One exception: `kind: "permission
 own rules allow it (`hc-wait.md`, "Permission prompts"); then approve once, say so, and start
 `hsk wait`. Otherwise `tasks set <file> T<n> status=blocked` (if `hsk` has not) and stop.
 
-## Leaving the branch
+## Worktrees and restore
 
-While a task's agent is kept (blocked, waiting, a dialog), its repo stays on the task's branch. Events
-then carry `branch` and a `say` line: tell the person that line with the reason. When you stop for
-good with no agent running (the person ends the run, or after `hsk end`), run `tasks restore <file>
-T<n>` for each task left `blocked` or `waiting`, so each repo is back on the branch it was on. When
-no agent is left, `hsk` restores the branch itself and says `restored`.
+`tasks branch` creates (or reuses) a Herdr git worktree for each worker group under `$HSK_WORKTREES`
+(else `[worktrees] directory` from Herdr's `config.toml`, else `~/.herdr/worktrees`), leaving the main
+repo checkout untouched. Non-PR groups remove their worktree automatically when the group completes;
+`pr` gate tasks keep their worktree on disk across `hsk pr-rule` and `hsk fix` rounds and remove it
+automatically once `merged` is recorded. While an agent is kept (`blocked`, `waiting`, a dialog),
+events carry `worktree`, `branch` and a `say` line: tell the person that line with the reason. When
+you stop a run for good and want any abandoned worktree cleaned up immediately, run
+`tasks restore <file> T<n>`.
 
 ## Board and cost
 

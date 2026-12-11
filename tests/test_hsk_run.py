@@ -837,6 +837,54 @@ class Run(unittest.TestCase):
         self.assertEqual(self.state()["terminals"]["f1"]["name"], "spec-hs-1-home")
         self.assertIn("--no-notify", self.runs("spec-hs-1-home")[0])  # #9
 
+    def test_dispatch_runs_worker_in_herdr_worktree_and_cleans_cmd_or_keeps_pr(self):
+        app = os.path.join(self.spec_dir, "app")
+        os.makedirs(app)
+        git = ["git", "-C", app, "-c", "user.name=t", "-c", "user.email=t@e"]
+        subprocess.run(git + ["init", "-q", "-b", "main"], check=True)
+        write(os.path.join(app, "a.txt"), "base\n")
+        subprocess.run(git + ["add", "a.txt"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "base"], check=True)
+        # Main repo has uncommitted tracked edits; worktree dispatch still succeeds untouched.
+        write(os.path.join(app, "a.txt"), "local-edit-on-main\n")
+        self.tasksfile(["repo app · tier haiku · effort low · gate cmd:test \"$(git branch --show-current)\" = p/T1 · status pending",
+                        "repo app · tier haiku · effort low · gate pr · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "working"},
+                    {"on": "run", "name": "^t2-", "status": "done", "turn_add": 1,
+                     "write": self.report(2, DONE.format(n=2).replace("none", "https://x/pull/2"))}])
+        self.hsk("dispatch", self.tasks, "T1")
+        wt1 = os.path.join(self.e.worktrees, "app", "p-T1")
+        self.assertTrue(os.path.isdir(wt1))
+        self.assertEqual(self.state()["terminals"]["f1"]["cwd"], wt1)
+        main_branch = subprocess.run(["git", "-C", app, "branch", "--show-current"],
+                                     capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(main_branch, "main")
+        # Dirty file in worktree blocks `hsk finish --status done`; dirty main repo does not.
+        write(os.path.join(wt1, "untracked.txt"), "dirty\n")
+        code, _, err = self.e.hsk("finish", self.tasks, "T1", "--status", "done", stdin=DONE.format(n=1))
+        self.assertNotEqual(code, 0)
+        self.assertIn("untracked.txt", err)
+        os.unlink(os.path.join(wt1, "untracked.txt"))
+        self.hsk("finish", self.tasks, "T1", "--status", "done", stdin=DONE.format(n=1))
+        s = self.state()
+        s["terminals"]["f1"]["status"] = "done"
+        s["terminals"]["f1"]["turn"] = 1
+        with open(self.fake, "w") as f:
+            json.dump(s, f)
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        settle1 = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual((settle1["event"], settle1["restored"]), ("pass", wt1))
+        self.assertFalse(os.path.exists(wt1))
+        # Now T2 (`gate pr`): runs in its Herdr worktree and keeps it on disk after settle.
+        self.hsk("dispatch", self.tasks, "T2")
+        wt2 = os.path.join(self.e.worktrees, "app", "p-T2")
+        self.assertTrue(os.path.isdir(wt2))
+        self.assertEqual(self.state()["terminals"]["f2"]["cwd"], wt2)
+        self.assertEqual(self.hsk("wait", self.tasks, "T2")["event"], "done")
+        settle2 = self.hsk("settle", self.tasks, "T2")
+        self.assertEqual((settle2["event"], settle2["restored"], settle2["worktree"]), ("waiting", None, wt2))
+        self.assertTrue(os.path.isdir(wt2))
+
 
 class PhaseAgents(unittest.TestCase):
     setUp = Run.setUp
