@@ -2,3 +2,5 @@ config.toml
 *local*
 .DS_Store
 __pycache__/
+plans/
+specs/
