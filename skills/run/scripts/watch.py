@@ -32,7 +32,6 @@ import hashlib
 import io
 import json
 import os
-import re
 import sys
 import time
 
@@ -46,12 +45,9 @@ import tasks  # noqa: E402
 PASS_CONCLUSIONS = ("SUCCESS", "NEUTRAL", "SKIPPED")
 FAIL_CONCLUSIONS = ("FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED", "STALE")
 FAIL_STATES = ("FAILURE", "ERROR")
-DEFAULT_NO_CHECKS = "15m"
 FLOOR, CEILING = 30.0, 300.0
 LIST_MARKS = ("handled_shas", "handled_comments", "rerun_shas")
 REPEATED = ("pr_rule", "fix_needed")
-DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhd]?)\s*$")
-UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 REVIEW_WORDS = {"REVIEW_REQUIRED": "review required", "APPROVED": "approved",
                 "CHANGES_REQUESTED": "changes requested"}
 
@@ -65,14 +61,12 @@ def stamp():
     return tasks.now_utc().strftime(tasks.TIME_FMT)
 
 
-def duration(value, default):
-    """Seconds in a duration such as "15m", "1h", "90s" or a bare number of seconds."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    m = DURATION_RE.match(str(value if value is not None else default))
-    if not m:
-        raise ValueError("bad duration %r (for example \"15m\")" % value)
-    return float(m.group(1)) * UNITS[m.group(2)]
+def duration_text(s):
+    """Seconds as the shortest whole duration: 300 -> "5m"."""
+    for unit, n in (("d", 86400), ("h", 3600), ("m", 60)):
+        if s >= n and s % n == 0:
+            return "%d%s" % (s // n, unit)
+    return "%ds" % s
 
 
 def call_tasks(fn, *args):
@@ -230,7 +224,6 @@ class Watch:
         self.cfg = cfg
         self.floor = float(env.get("HSK_WATCH_POLL") or FLOOR)
         self.ceiling = CEILING * self.floor / FLOOR
-        self.no_checks = duration(cfg.get("timing", "no_checks") if cfg else None, DEFAULT_NO_CHECKS)
         self.pace = {}  # task id: {interval, due, snap}
         self.load()
 
@@ -449,13 +442,14 @@ class Watch:
             if not ev["empty"] or w.get("no_checks_alerted_sha") == sha:
                 return None
             seen = tasks.parse_time(w.get("head_seen_at"))
-            if seen is None or (tasks.now_utc() - seen).total_seconds() < self.no_checks:
+            limit = tasks.pr_toml(self.tf, t)[0]["timing"]["no_checks"]
+            if seen is None or (tasks.now_utc() - seen).total_seconds() < limit:
                 return None
             self.tset(t.id, status="blocked")
             self.log(t, status="blocked", was="waiting", why="no_checks", sha=sha)
             say = ("PR #%s has reported no checks on %s for %s. hsk watch never passes an empty check list: "
                    "check its CI runs on this PR, then resume the task."
-                   % (snap.get("number"), (sha or "?")[:7], self.cfg_no_checks_text()))
+                   % (snap.get("number"), (sha or "?")[:7], duration_text(limit)))
             return ({"event": "no_checks", "task": t.id, "pr": pr, "sha": sha, "stage": "checks", "say": say},
                     {"no_checks_alerted_sha": sha})
         if ev["result"] == "failed":
@@ -496,13 +490,6 @@ class Watch:
         marks = dict(mark or {})
         marks["handled_shas"] = [x for x in [marks.get("handled_shas"), tag] if x]
         return ask_event(t, pr, snap), marks
-
-    def cfg_no_checks_text(self):
-        s = self.no_checks
-        for unit, n in (("h", 3600), ("m", 60)):
-            if s >= n and s % n == 0:
-                return "%d%s" % (s // n, unit)
-        return "%ds" % s
 
     def pending_line(self, active):
         rows = []

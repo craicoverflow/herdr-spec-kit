@@ -136,13 +136,6 @@ class Checks(WatchCase):
         self.assertEqual([f["name"] for f in watch.evaluate(both)["failed"]], ["a", "b"])
         self.assertEqual(watch.evaluate(both, require=["c"])["result"], "pending")
 
-    def test_duration(self):
-        self.assertEqual(watch.duration(None, "15m"), 900)
-        self.assertEqual(watch.duration("1h", "15m"), 3600)
-        self.assertEqual(watch.duration("90s", "15m"), 90)
-        with self.assertRaises(ValueError):
-            watch.duration("soon", "15m")
-
     # hsk watch.
 
     def test_no_active_pr_prints_none(self):
@@ -246,8 +239,8 @@ class Checks(WatchCase):
                       [(e.get("task"), e.get("status"), e.get("why")) for e in self.events()])
         self.assertEqual(self.watch("--once"), {"event": "none"})
 
-    def test_no_checks_timing_from_config(self):
-        self.e.config('[timing]\nno_checks = "5m"\n')
+    def test_no_checks_timing_from_machine_pr_toml(self):
+        write(os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.toml"), '[timing]\nno_checks = "5m"\n')
         self.tasksfile([waiting(1)])
         self.prs({1: []})
         old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=6))
@@ -475,6 +468,158 @@ class ApprovalGuard(WatchCase):
         self.assertIs(watch.cleared_by_push(None, Forge(watch.forges.ForgeError("x")), URL % 1), True)
         self.assertIs(watch.cleared_by_push({"cleared_by_push": False}, None, URL % 1), False)
         self.assertIs(watch.cleared_by_push({"cleared_by_push": True}, Forge(False), URL % 1), True)
+
+
+class PrToml(WatchCase):
+    """tasks.pr_toml: the per-repo PR policy, validated, with a default for every key."""
+
+    def setUp(self):
+        super().setUp()
+        self.tasksfile([waiting(1)])
+
+    def gates(self, *parts):
+        return os.path.join(self.xdg, "herdr-spec-kit", "gates", *parts)
+
+    def folder_toml(self, text):
+        import tasks
+        tf = tasks.TasksFile(self.tasks)
+        key = tasks.folder_key(tf.repo_abs(tf.task("T1").get("repo")))
+        p = self.gates("folders", key, "pr.toml")
+        write(p, text)
+        return p
+
+    def load(self, text=None, gate_file=None):
+        import tasks
+        if text is not None:
+            write(self.gates("pr.toml"), text)
+        old = os.environ.get("XDG_CONFIG_HOME")
+        os.environ["XDG_CONFIG_HOME"] = self.xdg
+        try:
+            tf = tasks.TasksFile(self.tasks)
+            return tasks.pr_toml(tf, tf.task("T1"), gate_file)
+        finally:
+            if old is None:
+                del os.environ["XDG_CONFIG_HOME"]
+            else:
+                os.environ["XDG_CONFIG_HOME"] = old
+
+    def test_defaults_with_no_file(self):
+        settings, source, path = self.load()
+        self.assertEqual((source, path), ("none", None))
+        self.assertEqual(settings, {
+            "checks": {"require": "all", "on_fail": "fix", "max_fix_rounds": 2, "rerun_failed_actions": False},
+            "approval": {"require": "forge", "feedback": "humans", "bots": [], "cleared_by_push": None},
+            "merge": {"policy": None, "method": "squash", "delete_branch": False, "when": None,
+                      "after_merge": "none", "on_verify_fail": "block"},
+            "timing": {"no_checks": 900, "checks": 900, "approval": 14400, "queue": 1800, "main_ci": 1800},
+            "ci": {},
+            "hooks": {"on_merged": None},
+        })
+
+    def test_values_are_read_and_others_default(self):
+        settings, source, path = self.load(
+            '[checks]\nrequire = ["build", "lint"]\nmax_fix_rounds = 0\n'
+            '[approval]\nbots = ["renovate"]\ncleared_by_push = false\n'
+            '[merge]\npolicy = "auto"\nmethod = "queue"\nwhen = "make ready"\n'
+            '[timing]\napproval = "1d"\n'
+            '[ci."ci.example.com"]\nmcp = "jenkins"\nhint = "logs at /job"\n'
+            '[hooks]\non_merged = "notify"\n')
+        self.assertEqual((source, path), ("machine", self.gates("pr.toml")))
+        self.assertEqual(settings["checks"]["require"], ["build", "lint"])
+        self.assertEqual(settings["checks"]["max_fix_rounds"], 0)
+        self.assertEqual(settings["checks"]["on_fail"], "fix")
+        self.assertEqual(settings["approval"]["bots"], ["renovate"])
+        self.assertIs(settings["approval"]["cleared_by_push"], False)
+        self.assertEqual((settings["merge"]["policy"], settings["merge"]["method"], settings["merge"]["when"]),
+                         ("auto", "queue", "make ready"))
+        self.assertEqual(settings["timing"]["approval"], 86400)
+        self.assertEqual(settings["timing"]["no_checks"], 900)
+        self.assertEqual(settings["ci"], {"ci.example.com": {"mcp": "jenkins", "hint": "logs at /job",
+                                                             "log": None, "rerun": None}})
+        self.assertEqual(settings["hooks"]["on_merged"], "notify")
+
+    def test_bad_values_raise_naming_the_key(self):
+        import tasks
+        cases = {
+            '[checks]\nrequire = "some"\n': "[checks] require",
+            '[checks]\nrequire = [1]\n': "[checks] require",
+            '[checks]\non_fail = "retry"\n': "[checks] on_fail",
+            '[checks]\nmax_fix_rounds = -1\n': "[checks] max_fix_rounds",
+            '[checks]\nmax_fix_rounds = true\n': "[checks] max_fix_rounds",
+            '[checks]\nrerun_failed_actions = "yes"\n': "[checks] rerun_failed_actions",
+            '[approval]\nrequire = "two"\n': "[approval] require",
+            '[approval]\nfeedback = "bots"\n': "[approval] feedback",
+            '[approval]\nbots = "renovate"\n': "[approval] bots",
+            '[approval]\ncleared_by_push = 1\n': "[approval] cleared_by_push",
+            '[merge]\npolicy = "always"\n': "[merge] policy",
+            '[merge]\nmethod = "fast-forward"\n': "[merge] method",
+            '[merge]\ndelete_branch = "no"\n': "[merge] delete_branch",
+            '[merge]\nwhen = 3\n': "[merge] when",
+            '[merge]\nafter_merge = "deploy"\n': "[merge] after_merge",
+            '[merge]\non_verify_fail = "ignore"\n': "[merge] on_verify_fail",
+            '[timing]\nno_checks = "soon"\n': "[timing] no_checks",
+            '[timing]\nqueue = 30\n': "[timing] queue",
+            '[timing]\nslow = "1h"\n': "[timing] slow",
+            '[ci."x"]\nmcp = 1\n': '[ci."x"] mcp',
+            '[ci."x"]\nurl = "y"\n': '[ci."x"] url',
+            'ci = "x"\n': "[ci]",
+            '[hooks]\non_merged = ["a"]\n': "[hooks] on_merged",
+            '[hooks]\non_open = "a"\n': "[hooks] on_open",
+            '[extra]\nx = 1\n': "[extra]",
+            'checks = 1\n': "[checks]",
+        }
+        for text, key in cases.items():
+            with self.subTest(text=text):
+                with self.assertRaises(tasks.Usage) as cm:
+                    self.load(text)
+                self.assertIn(key, str(cm.exception))
+
+    def test_unreadable_toml_raises(self):
+        import tasks
+        with self.assertRaises(tasks.Usage):
+            self.load("[checks\n")
+
+    def test_missing_session_file_raises_and_never_falls_back(self):
+        import tasks
+        write(self.gates("pr.toml"), "")
+        with self.assertRaises(tasks.Usage) as cm:
+            self.load(gate_file=os.path.join(self.e.root, "nope.toml"))
+        self.assertIn("nope.toml", str(cm.exception))
+
+    def test_folder_beats_machine(self):
+        write(self.gates("pr.toml"), '[checks]\nmax_fix_rounds = 5\n')
+        p = self.folder_toml('[checks]\nmax_fix_rounds = 1\n')
+        settings, source, path = self.load()
+        self.assertEqual((settings["checks"]["max_fix_rounds"], source, path), (1, "folder", p))
+
+    def test_parse_duration(self):
+        import tasks
+        self.assertEqual([tasks.parse_duration(d) for d in ("5m", "15m", "1h", "1d", "90s")],
+                         [300, 900, 3600, 86400, 90])
+        for bad in ("", "5", "m", "1w", "-5m", "1.5h", 5, None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(tasks.Usage):
+                    tasks.parse_duration(bad)
+
+    def test_folder_no_checks_blocks_empty_rollup_after_five_minutes(self):
+        self.folder_toml('[timing]\nno_checks = "5m"\n')
+        self.prs({1: []})
+        four = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=4)
+        self.set_sidecar(1, head_seen_at=four.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        six = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=6)
+        self.set_sidecar(1, head_seen_at=six.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        out = self.watch("--once")
+        self.assertEqual(out["event"], "no_checks")
+        self.assertIn("5m", out["say"])
+        self.assertEqual(self.task(1).get("status"), "blocked")
+
+    def test_bad_pr_toml_stops_the_watch_naming_the_key(self):
+        self.folder_toml('[timing]\nno_checks = "soon"\n')
+        self.prs({1: []})
+        code, out, err = self.e.hsk("watch", self.tasks, "--once")
+        self.assertNotEqual(code, 0)
+        self.assertIn("[timing] no_checks", err)
 
 
 if __name__ == "__main__":

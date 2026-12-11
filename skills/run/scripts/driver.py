@@ -22,7 +22,6 @@ PR_RULE_MESSAGE = ("CI checks on {pr} are already green; do not wait, poll, comm
                    "stdin), then end your turn.")
 
 
-MAX_FIX_ROUNDS = 2  # pr.toml sets it later
 RESUME_FRESH_SECONDS = 300
 FIX_MESSAGE = ("Follow {kit}/skills/build/SKILL.md. Fix round {round} of {allowed} on PR {pr}: {what}. Brief: {brief}. "
                "Handoff: {handoff}. Failure: {tail}. Fix the cause, then commit and push to {branch} only, the PR's "
@@ -270,7 +269,7 @@ def fix(path, tid, cfg, yes=False):
                        % (pr, tid))
     w = watch.read_sidecar(tf, t)
     rounds = int(w.get("fix_rounds") or 0)
-    allowed = MAX_FIX_ROUNDS + int(w.get("extra_fix_rounds") or 0)
+    allowed = tasks.pr_toml(tf, t)[0]["checks"]["max_fix_rounds"] + int(w.get("extra_fix_rounds") or 0)
     if rounds >= allowed and not yes:
         hsk.tset(path, tid, status="blocked")
         log(key, tid, by="fix", status="blocked", was=status, why="fix_round_cap", rounds=rounds)
