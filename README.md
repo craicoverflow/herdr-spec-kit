@@ -86,6 +86,15 @@ gate's optional rule runs once after the checks are green. It is not
 shipped: you write it in `~/.config/herdr-spec-kit/gates/pr.md`, which is your own definition of done
 for a PR (see [docs/extending-gates.md](docs/extending-gates.md); a GitHub example to copy is [examples/gates/pr.md](examples/gates/pr.md)).
 
+A second local file, `~/.config/herdr-spec-kit/gates/pr.toml`, is the PR policy the scripts read with no
+agent: which checks count, fix rounds, approval, how to merge, whether to wait for the merge commit's CI,
+and how long each wait may take. Every key and its default is in [examples/gates/pr.toml](examples/gates/pr.toml).
+Merge authority comes from the approved task line: `merge never|ask|auto`, omitted meaning `never`.
+`pr.toml` can only tighten it. When a PR is green and approved, the run merges it with `hsk merge` (on
+`auto`, or on `ask` after your yes), or tells you it is ready (on `never`). `hsk merge` checks everything
+again first and never bypasses branch rules. With `after_merge main_ci`, the task finishes only once the
+merge commit's CI passes.
+
 A task line may carry `verify cmd:<command>`: a check that runs after the task's PR is merged, not before.
 It is not a gate. When the run waits on merges it also checks each such PR, runs `tasks.py verify` once
 merged, and records `verified`. A failing check blocks the task and names its log; nothing is rolled back.
@@ -100,6 +109,7 @@ and exits non-zero with a one-line reason. `tasks.py` stays the only reader and 
 | Commands | Used by |
 |---|---|
 | `dispatch`, `wait`, `settle`, `triage`, `answer`, `end` | the `run` coordinator: start a task (fresh or hand-over), wait for its report, run the gate and the failure ladder |
+| `watch`, `pr-rule`, `fix`, `merge` | the `run` coordinator: follow a PR, run its `pr.md` rule, start a fix round, merge it |
 | `agent start\|wait\|reply\|end`, `approve` | the `spec`, `plan` and idea-refine coordinators |
 | `ask`, `done`, `review round\|finish`, `bundle`, `size`, `baseline` | the spec agent and the planner |
 | `finish`, `submit` | workers, triage and reviewers, to report by file |

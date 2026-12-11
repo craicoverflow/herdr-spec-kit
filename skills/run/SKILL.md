@@ -81,7 +81,11 @@ end your turn.
 
 | `event` | Do |
 |---|---|
-| `checks_passed`, `merged`, `fix_pushed` | loop |
+| `checks_passed`, `merged`, `fix_pushed`, `enqueued`, `merge_requested`, `main_passed` | loop |
+| `ready` | see Merging |
+| `dequeued` | the merge queue dropped the PR: tell the person the task and PR. Stop. Do not `hsk fix` it |
+| `main_failed` | the merge commit's CI failed: tell the person the task and the `failed` checks. Stop |
+| `ask` (`checks_failed`) | `[checks] on_fail = "ask"`: tell the person its `say` line. Only on their explicit yes, `hsk fix <file> T<n> --yes` |
 | `pr_rule_ready` | `hsk pr-rule <file> T<n>`. It runs one agent turn and returns its own event. Never `hsk wait` or `hsk settle` it |
 | `checks_failed`, `pr_rule_failed` | `hsk fix <file> T<n>` |
 | `repo_busy` | loop: `hsk watch` brings the task back when its repo is free |
@@ -93,9 +97,24 @@ end your turn.
 `blocked` with `why: fix_round_cap` is like `ask`: tell the person, and run `--yes` only on their yes.
 A failed fix round blocks; it never retries, triages or escalates.
 
+## Merging
+
+`ready` means the PR is green and approved as `pr.toml` asks. Act on its `effective_merge`; never work it
+out yourself:
+
+- `auto`: `hsk merge <file> T<n>`.
+- `ask`: tell the person the PR is ready and ask whether to merge it. Only on their explicit yes,
+  `hsk merge <file> T<n> --yes`.
+- `never`: tell the person the PR is ready for them to merge. Loop: `tasks next` stays `wait` while the
+  task is in `merge_watch`, so keep watching.
+
+`hsk merge` checks everything again on the forge, then merges or joins the merge queue. It returns
+`merge_requested` or `enqueued`: loop. A refusal exits non-zero: tell the person its line and stop.
+
 Unblocking a PR task: when the person says go on after `no_checks`, `closed` or a `head_moved` they
 accept, run `tasks set <file> T<n> status=waiting` for an open PR or `status=done` for a merged one.
-Never `pending` for a task with a PR. A blocked PR that is not on the task's branch is the person's to fix.
+After `main_failed`, when the person says it is fixed and to go on, run
+`tasks set <file> T<n> status=done`; `hsk watch` checks the merge commit again. Never `pending` for a task with a PR. A blocked PR that is not on the task's branch is the person's to fix.
 
 ## Dialogs
 
@@ -126,8 +145,9 @@ you are (`running`: start `hsk wait`). Suggest a `/clear` only when you stop at 
 
 ## Red flags
 
-- Merging, approving, or marking anything accepted on the person's behalf. Running `gh pr merge`.
-- `hsk fix --yes` without the person's explicit yes.
+- Merging without `hsk merge`, or running `gh pr merge`. Approving, or marking anything accepted, on the
+  person's behalf.
+- `hsk merge --yes` or `hsk fix --yes` without the person's explicit yes.
 - Reading CI logs, or waiting on a PR with a forge CLI instead of `hsk watch`.
 - Answering a dialog, `esc`, or `hc send --force`, except a permission prompt the person's rules allow.
 - Starting, messaging or ending a task's agent with `hc` yourself instead of `hsk`.

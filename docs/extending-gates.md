@@ -106,6 +106,35 @@ A fuller example for GitHub's `gh`, to copy as is, is [examples/gates/pr.md](../
 - Keep the rule on your machine. It can hold employer-specific commands and endpoints, so it does not belong in
   this repo.
 
+## pr.toml: the PR policy
+
+`pr.md` is a check an agent runs once. `pr.toml` is settings that `hsk watch`, `hsk fix` and `hsk merge`
+read themselves, with no agent and no tokens: which checks must pass, whether a fix round needs your
+yes, whether an approval is needed, how the kit merges, whether it waits for the merge commit's CI,
+and how long each wait may take. With no `pr.toml`, every key has its default.
+
+It is found the same way as `pr.md`, with the name `pr.toml`:
+
+1. **Session**: `gate_override` or `--gate-file`, used only when the path ends in `.toml`. A `.md`
+   override does not hide a folder `pr.toml`, and a `.toml` one does not hide a folder `pr.md`.
+2. **Folder**: `~/.config/herdr-spec-kit/gates/folders/<repo path>/pr.toml`, the nearest folder up.
+3. **Machine**: `~/.config/herdr-spec-kit/gates/pr.toml`.
+
+`tasks.py gate-rule <tasks-file> T<n> --toml` prints which file applies, as `{source, path}`. A session
+file that is missing is reported as missing, never replaced by a weaker file.
+
+How it differs from `pr.md`:
+
+- It is TOML, read by the kit's scripts. `pr.md` is text, read by an agent.
+- It is read on every poll, so an edit applies at once. An unknown key or a bad value stops `hsk watch`,
+  `tasks next` and `hsk merge` with the key named. Nothing falls back to a looser default.
+- It can only tighten merge authority. The task line's `merge` says who may merge (omitted means
+  `never`); `[merge] policy` can lower that, never raise it.
+- The two work together: `pr.toml` decides which checks count, then `pr.md` runs once on the green PR.
+
+Every key, with its default, is in [examples/gates/pr.toml](../examples/gates/pr.toml). Some keys are read
+but not acted on yet; the example marks them.
+
 ## Related
 
 - The tier and timeout settings are in `~/.config/herdr-spec-kit/config.toml`. Use the `config` skill to set them.

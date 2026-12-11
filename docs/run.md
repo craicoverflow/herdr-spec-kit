@@ -173,10 +173,13 @@ JSON for the first event that needs the coordinator and exits. `--once` polls on
 `pending` with each task's stage and summary when nothing happened. With nothing left to watch it
 prints `{"event":"none"}`.
 
-**The check rule.** Each check on the PR's head commit is a pass, a fail or pending. The checks pass
-only when every one passed; they fail once none is pending and one failed, so one event lists every
-failing check. An empty check list never passes, however long it stays empty. After `[timing]
-no_checks` (default `15m`) with no check on a head, the task blocks with `no_checks`.
+**The check rule.** Each check on the PR's head commit is a pass, a fail or pending. `pr.toml`'s
+`[checks] require` says which checks count: `all` (the default), `required` (the branch's required
+checks), a list of names, or `none` (no wait). The checks pass only when every counted one passed;
+they fail once none is pending and one failed, so one event lists every failing check. An empty or
+incomplete list never passes, however long it stays so. After `pr.toml`'s `[timing] no_checks`
+(default `15m`) with no check on a head, the task blocks with `no_checks`. `config.toml` has no
+`[timing]`.
 
 **Outcomes**, checked first on every poll: a merge records `merged` and `merge_sha` (a `waiting` task
 becomes `done`) and stops watching; a closed PR blocks; a head commit the kit did not push blocks
@@ -185,18 +188,22 @@ becomes `done`) and stops watching; a closed PR blocks; a head commit the kit di
 **Events.** `checks_passed` (no pr.md rule: `status=done` and the cost line), `checks_failed` (the
 failing checks), `pr_rule_ready` (a pr.md rule applies to green checks), `merged`, `closed`,
 `head_moved`, `conflict`, `no_checks`, and `ask` with `kind: push_clears_approval` in place of a
-failure on an approved PR that a push would clear. A `pr_rule` or `fix_needed` stage repeats its
-event while no other task runs in the same repo.
+failure on an approved PR that a push would clear, or `kind: checks_failed` when `[checks] on_fail`
+is `ask`. A `pr_rule` or `fix_needed` stage repeats its event while no other task runs in the same
+repo. The merge events (`ready`, `dequeued`, `main_passed`, `main_failed`) are below.
 
 **Sidecars.** Each watched task has `plans/<prefix>-handoffs/.T<n>.watch.json`, written atomically:
 the head SHA and when it was seen, the stage (`checks`, `pr_rule`, `fix_needed`, `fixing`, `done`,
-`merged`), fix rounds, once-only marks (`handled_shas`, `no_checks_alerted_sha`, ...), the board's
+`queued`, `main_ci`, `merged`), fix rounds, once-only marks (`handled_shas`, `no_checks_alerted_sha`,
+`ready_notified_sha`, ...), the board's
 summary, and events found but not yet printed (`pending_events`). A mark is set only for the event
 actually printed; the next call prints a queued event before it polls again.
 
-**Backoff.** Each PR is polled every 30 seconds while it changes, doubling up to 5 minutes while it
-does not. `HSK_WATCH_POLL` sets the floor (the ceiling is ten times it). A rate limit waits at least
-its retry time. A forge error skips that task for one round.
+**Backoff.** Each PR is polled every 30 seconds while it changes, doubling while it does not, up to a
+ceiling: a tenth of the stage's `[timing]` value, between 30 seconds and 15 minutes (`checks` for the
+checks, `approval` for a green PR, `queue` in the merge queue, `main_ci` for the merge commit). With the
+defaults that is 90 seconds for checks. `HSK_WATCH_POLL` sets the floor and scales the ceiling with it. A
+rate limit waits at least its retry time. A forge error skips that task for one round.
 
 **`events.jsonl`.** Every autonomous transition (by `watch`, `pr-rule` or `fix`) is one JSON line in
 the run's ledger folder: `time`, `task`, `by`, the new `status` or `stage`, what it `was`, and `why`.
@@ -221,12 +228,79 @@ The coordinator waits on it and settles it like any worker. A round that pushed 
 `waiting` for the watcher. A round that pushed nothing, exited, went silent or timed out blocks the
 task: no retry, triage or escalation on a pushed branch.
 
-- **Round cap.** Two rounds per task. At the cap the task blocks with `fix_round_cap`; `--yes` on the
-  person's yes grants one more.
+- **Round cap.** `[checks] max_fix_rounds` rounds per task (default 2). At the cap the task blocks
+  with `fix_round_cap`; `--yes` on the person's yes grants one more.
+- **Ask first.** With `[checks] on_fail = "ask"`, the watcher says `ask` (`kind: checks_failed`) instead
+  of `checks_failed`, and `hsk fix` refuses a failed-checks round without `--yes`.
 - **Approval guard.** On an approved PR whose branch rules clear approvals on a push, `hsk fix` refuses
   without `--yes`, and the watcher says `ask` instead of `checks_failed`. One `--yes` covers both the
   guard and the cap.
 - A PR not on the task's branch blocks.
+
+## pr.toml
+
+`pr.toml` is the PR policy: which checks count, fix rounds, approval, how to merge, post-merge CI and
+the `[timing]` waits. The kit's scripts read it on every call, with no agent. It is found like `pr.md`
+(session, then folder, then machine; `tasks gate-rule <file> T<n> --toml`), and with none every key has
+its default. An unknown key or a bad value makes `hsk watch`, `tasks next`, `tasks get` and `hsk merge`
+fail with the key named: nothing falls back to a looser rule. Every key is in
+[examples/gates/pr.toml](../examples/gates/pr.toml); the lookup is in
+[extending-gates.md](extending-gates.md).
+
+## Merge authority
+
+The approved task line is the merge authority: `merge never|ask|auto`, omitted meaning `never`.
+`pr.toml`'s `[merge] policy` only tightens it: the stricter of the two wins, so a `pr.toml` can turn
+`auto` into `ask` but never `never` into `ask`. `tasks get` shows the result as `effective_merge`, and
+`effective_after_merge` is `main_ci` when either the line's `after_merge` or `[merge] after_merge` says so.
+
+`tasks next` lists PRs with a merge step still ahead in `merge_watch` (`why`: `merge`, `needs` for a
+`@merged` dependent, `after_merge`, `verify`, or `main_ci`) and returns `wait` while any remain, so the
+coordinator keeps `hsk watch` running.
+
+## ready
+
+For a `done` task whose PR is not merged, `hsk watch` emits `{"event":"ready","task","pr","sha",
+"effective_merge"}` once per head SHA when the counted checks passed on that head, the PR has no merge
+conflict and `[approval] require` is met (`forge`: the forge says approved; `none`: no wait). It fires
+for every policy, `never` included; the coordinator acts on `effective_merge` from the event. A new
+head after a fix push is a new `ready` once it is green.
+
+## hsk merge
+
+`hsk merge <tasks> T<n> [--yes]` is the only way the kit merges a PR. In order, it refuses (exit 1,
+logged as `merge_refused` with a `why`) when:
+
+- the effective policy is `never`, or `ask` without `--yes`;
+- the task is merged already, not `done`, has no green head from `hsk watch`, or its stage is
+  `queued`, `fix_needed`, `fixing`, `pr_rule` or `merged`;
+- on the forge, right before the merge: the PR is not open, its head is not the green head the watcher
+  saw, its counted checks are not green, the approval is missing, it is already queued, or `[merge] when`
+  does not exit 0 within 60 seconds.
+
+Then a repo with a merge queue (or `method = "queue"`) gets the PR enqueued: stage `queued`, event
+`enqueued`. Otherwise it merges with `[merge] method` on that exact head SHA, deleting the branch if
+`delete_branch` is set: event `merge_requested`. It never uses `--admin` or `--auto`. A forge error
+exits 1 (`merge_failed` or `enqueue_failed` in `events.jsonl`) and leaves the stage as it was, so
+`hsk merge` can run again once the watcher sees green.
+
+In the queue, `hsk watch` shows the position and estimate in the board's summary. A merge records
+`merged` as usual. A PR the queue drops gets `dequeued` once per head; the task stays `done` at stage
+`fix_needed` for the person.
+
+## main CI
+
+With `effective_after_merge` `main_ci`, a merge does not finish the task. The watcher records
+`merge_sha` (and `status=done`), sets stage `main_ci` and polls the merge commit's checks under the
+same `[checks] require`:
+
+- green: `merged` is recorded and the event is `main_passed`;
+- red: the task blocks with `main_failed` and the `failed` checks;
+- no checks after `[timing] no_checks` from the merge: the task blocks with `no_checks`
+  (`stage: main_ci`).
+
+There is no event for the merge itself. Until `main_passed`, a `needs T<n>@merged` dependent waits.
+After a fix on `main`, `tasks set <file> T<n> status=done` puts the task back under the watcher.
 
 ## Gate-log tails
 
