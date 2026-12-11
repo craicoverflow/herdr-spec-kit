@@ -604,6 +604,68 @@ class Run(unittest.TestCase):
         nxt = json.loads(run([sys.executable, os.path.join(SCRIPTS, "tasks.py"), "next", self.tasks], self.e.env))
         self.assertEqual((nxt["state"], nxt["task"]["id"]), ("ready", "T2"))
 
+    GH_PR = "https://github.com/owner/repo/pull/1"
+
+    def gh(self, **over):
+        """A fake gh with one open PR on the task's branch, all checks green."""
+        import fake_gh
+        fake = os.path.join(os.path.dirname(FAKE), "fake_gh.py")
+        os.chmod(fake, 0o755)
+        if not os.path.exists(os.path.join(self.e.bin, "gh")):
+            os.symlink(fake, os.path.join(self.e.bin, "gh"))
+        state = os.path.join(self.e.root, "gh.json")
+        rec = dict(headRefName="p/T1", contexts=[fake_gh.check_run("build"), fake_gh.status_context("ci/lint")])
+        rec.update(over)
+        write(state, json.dumps({"prs": {self.GH_PR: fake_gh.pr(self.GH_PR, **rec)}}))
+        self.e.env.update(FAKE_GH_STATE=state, HSK_WATCH_POLL="0.01")
+        rule = os.path.join(self.e.env["XDG_CONFIG_HOME"], "herdr-spec-kit", "gates", "pr.md")
+        write(rule, "The description of {pr} says what changed and why.\n")
+        return rule
+
+    def gate_report(self, result, why):
+        gate = os.path.join(self.handoffs, "T1-gate.md")
+        return [[gate, "gate: %s %s\n" % (result, why)], [os.path.join(self.handoffs, ".T1-gate.md.ok"), {"gate": result}]]
+
+    def test_pr_gate(self):
+        # The full flow: the worker ends at the push, hsk watch sees green checks and a pr.md, and
+        # hsk pr-rule runs one fresh agent for one turn on the green PR.
+        rule = self.gh()
+        self.tasksfile(["repo . · tier haiku · effort low · gate pr · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "once": True, "status": "done", "turn_add": 1,
+                     "write": self.report(1, DONE.format(n=1).replace("none", self.GH_PR))},
+                    {"on": "run", "match": "Evaluate this rule once", "status": "done", "turn_add": 1,
+                     "write": self.gate_report("pass", "says what and why")}])
+        self.hsk("dispatch", self.tasks, "T1")
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        self.assertEqual(self.hsk("settle", self.tasks, "T1")["event"], "waiting")
+        self.assertEqual(self.task(1)["status"], "waiting")
+        out = self.hsk("watch", self.tasks, "--once")
+        self.assertEqual((out["event"], out["task"], out["rule"]), ("pr_rule_ready", "T1", rule))
+        out = self.hsk("pr-rule", self.tasks, "T1")
+        self.assertEqual(out, {"event": "checks_passed", "task": "T1"})
+        t = self.task(1)
+        self.assertEqual((t["status"], t["term"], t["attempts"]), ("done", None, ["haiku:low", "haiku:low"]))
+        msg = [r["argv"] for r in self.state()["log"] if r["argv"][:1] == ["run"]][-1][-1]
+        self.assertIn("do not wait, poll, comment or merge", msg)
+        self.assertIn("The description of %s says" % self.GH_PR, msg)
+        self.assertEqual(self.state()["removed"], ["f1", "f2"])
+        with open(os.path.join(self.handoffs, ".T1.watch.json")) as f:
+            self.assertEqual(json.load(f)["stage"], "done")
+
+    def test_pr_rule_is_capped_by_gates_pr_timeout(self):
+        self.gh()
+        self.e.config("[gates.pr]\ntimeout_minutes = 0.01\n")
+        self.tasksfile(["repo . · tier haiku · effort low · gate pr · status waiting · pr %s" % self.GH_PR])
+        # The agent starts a turn and never reports.
+        self.rules([{"on": "run", "match": "Evaluate this rule once", "status": "working", "turn_add": 1}])
+        started = time.time()
+        out = self.hsk("pr-rule", self.tasks, "T1")
+        self.assertLess(time.time() - started, 20)
+        self.assertEqual(out, {"event": "pr_rule_failed", "task": "T1", "why": "timeout"})
+        t = self.task(1)
+        self.assertEqual((t["status"], t["term"]), ("waiting", None))
+        self.assertEqual(self.state()["removed"], ["f1"])
+
     def test_pr_gate_settle_keeps_watch_sidecar_keys(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate pr · status running · pr https://x/pull/1"])
         write(self.handoff(1), DONE.format(n=1))

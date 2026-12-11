@@ -11,6 +11,7 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk link <short-name> <prefix>                  tie a draft's short name to its spec prefix
     hsk coordinator [--effort <level>]              the shell line that starts the person's lean coordinator
     hsk watch <tasks-file> [--once]                 poll waiting PRs (no tokens) until an event needs the coordinator
+    hsk pr-rule <tasks-file> T<n>                   run the pr.md rule once, in a fresh agent, on a green PR
 
 Exit codes: 0 ok, 1 usage or a refused step, 2 bad config, 3 the agent or gate failed (see output).
 """
@@ -38,6 +39,10 @@ import kitconfig  # noqa: E402
 import ledger  # noqa: E402
 import tasks  # noqa: E402
 import watch  # noqa: E402
+
+# One copy of this module, whether run as a script or imported: driver.py imports it as `hsk`.
+sys.modules.setdefault("hsk", sys.modules[__name__])
+import driver  # noqa: E402
 
 KIT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 HSK = os.path.abspath(__file__)
@@ -989,6 +994,11 @@ def cmd_watch(a, cfg):
     return watch.Watch(a.file, cfg).run(once=a.once)
 
 
+def cmd_pr_rule(a, cfg):
+    out(driver.pr_rule(a.file, a.id, cfg))
+    return 0
+
+
 def cmd_triage(a, cfg):
     out(triage(a.file, a.id, cfg, a.result))
     return 0
@@ -1705,6 +1715,10 @@ def parser():
     s.add_argument("file")
     s.add_argument("--once", action="store_true", help="poll each PR once, then print an event or pending")
     s.set_defaults(fn=cmd_watch)
+    s = sub.add_parser("pr-rule", help="run the pr.md rule once in a fresh agent, on a PR whose checks are green")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_pr_rule)
     s = sub.add_parser("answer", help="send the person's answer (stdin) to a blocked task's agent; it runs again")
     s.add_argument("file")
     s.add_argument("id")
