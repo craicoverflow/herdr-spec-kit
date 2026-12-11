@@ -577,23 +577,44 @@ class Run(unittest.TestCase):
         self.assertEqual((t["status"], t["attempts"], t["term"]), ("blocked", [], None))
         self.assertEqual(self.state()["removed"], ["f1"])
 
-    def test_pr_gate(self):
-        self.tasksfile(["repo . · tier haiku · effort low · gate pr · status pending"])
-        write(os.path.join(self.e.root, "xdg", "herdr-spec-kit", "gates", "pr.md"), "Drive {pr} to green.\n")
-        gate = os.path.join(self.handoffs, "T1-gate.md")
+    def test_pr_gate_ends_at_push(self):
+        other = os.path.join(self.e.root, "other")
+        os.makedirs(other)
+        self.tasksfile(["repo . · tier haiku · effort low · gate pr · status pending",
+                        "repo %s · tier haiku · effort low · gate cmd:true · status pending" % other])
         self.rules([{"on": "run", "name": "^t1-", "status": "done", "turn_add": 1,
-                     "write": self.report(1, DONE.format(n=1).replace("none", "https://x/pull/1"))},
-                    {"on": "send", "match": "Drive https://x/pull/1 to green", "status": "done", "turn_add": 1,
-                     "write": self.submitted(gate, "gate: pass all green\n")}])
+                     "write": self.report(1, DONE.format(n=1).replace("none", "https://x/pull/1"))}])
         self.hsk("dispatch", self.tasks, "T1")
         self.hsk("wait", self.tasks, "T1")
         out = self.hsk("settle", self.tasks, "T1")
-        self.assertEqual((out["event"], out["pr"]), ("gate_sent", "https://x/pull/1"))
-        self.assertEqual(self.task(1)["pr"], "https://x/pull/1")
-        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "gate_pass")
-        self.assertEqual(self.hsk("settle", self.tasks, "T1", "--gate-result", "pass")["event"], "pass")
+        self.assertEqual((out["event"], out["pr"], out["ended"]), ("waiting", "https://x/pull/1", "f1"))
+        self.assertIn("restored", out)
+        t = self.task(1)
+        self.assertEqual((t["status"], t["pr"]), ("waiting", "https://x/pull/1"))
+        self.assertEqual(self.state()["removed"], ["f1"])
+        self.assertEqual(self.sent(), [])  # no rule text sent to the worker
+        ledger = os.path.join(self.e.state, "herdr-spec-kit", "ledger.jsonl")
+        if os.path.exists(ledger):
+            with open(ledger) as f:
+                self.assertFalse([l for l in f if json.loads(l).get("task") == "T1"])
+        with open(os.path.join(self.handoffs, ".T1.watch.json")) as f:
+            w = json.load(f)
+        self.assertEqual((w["stage"], w["fix_rounds"], w["extra_fix_rounds"]), ("checks", 0, 0))
+        self.assertTrue(w["head_seen_at"])
+        nxt = json.loads(run([sys.executable, os.path.join(SCRIPTS, "tasks.py"), "next", self.tasks], self.e.env))
+        self.assertEqual((nxt["state"], nxt["task"]["id"]), ("ready", "T2"))
 
-    def test_pr_gate_without_rule_waits(self):
+    def test_pr_gate_settle_keeps_watch_sidecar_keys(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate pr · status running · pr https://x/pull/1"])
+        write(self.handoff(1), DONE.format(n=1))
+        write(os.path.join(self.handoffs, ".T1.watch.json"), json.dumps({"fix_rounds": 2, "summary": "s"}))
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual((out["event"], out["pr"]), ("waiting", "https://x/pull/1"))
+        with open(os.path.join(self.handoffs, ".T1.watch.json")) as f:
+            w = json.load(f)
+        self.assertEqual((w["fix_rounds"], w["summary"], w["stage"], w["extra_fix_rounds"]), (2, "s", "checks", 0))
+
+    def test_pr_gate_needs_no_rule(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate pr · status pending"])
         self.rules([{"on": "run", "name": "^t1-", "status": "done", "turn_add": 1,
                      "write": self.report(1, DONE.format(n=1).replace("none", "https://x/pull/1"))}])
@@ -601,6 +622,16 @@ class Run(unittest.TestCase):
         out = self.hsk("settle", self.tasks, "T1")
         self.assertEqual(out["event"], "waiting")
         self.assertEqual(self.task(1)["status"], "waiting")
+
+    def test_pr_gate_without_a_pr_keeps_the_agent(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate pr · status pending"])
+        self.rules([{"on": "run", "name": "^t1-", "status": "done", "turn_add": 1, "write": self.report(1)}])
+        self.hsk("dispatch", self.tasks, "T1")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual((out["event"], out["why"]), ("waiting", "the handoff names no PR"))
+        self.assertNotIn("ended", out)
+        self.assertEqual(self.task(1)["status"], "waiting")
+        self.assertFalse(self.state().get("removed"))
 
     def test_finish(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status running"])

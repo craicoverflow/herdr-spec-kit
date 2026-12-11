@@ -1843,10 +1843,12 @@ def ledger_dollars(tf):
 
 def live_cost(tf, t, dollars, seen):
     """(dollars, context percent) of a task: its ledger dollars, plus for a running task its status-line
-    session cost (following /clear) beyond what the ledger already holds."""
+    session cost (following /clear) beyond what the ledger already holds. A waiting task (its PR's checks
+    still running) has no ledger line until they settle, so its session cost shows meanwhile."""
     cost = dollars.get(t.id) if t.id in seen else None
     pct = None
-    if t.get("status") == "running" and t.get("session"):
+    live = t.get("status") == "running" or (t.get("status") == "waiting" and t.id not in seen)
+    if live and t.get("session"):
         state = os.path.dirname(ledger_path())
         recs = [read_json(os.path.join(state, "sessions", s + ".json")) for s in session_chain(t.get("session"))]
         recs = [r for r in recs if r]
@@ -1887,6 +1889,12 @@ def board_lines(tf):
             waits[t.id] = "PR " + (verify_pr(tf, t) or "-")
         elif status[t.id] == "blocked":
             waits[t.id] = "person"
+        elif status[t.id] == "waiting":
+            w = read_json(os.path.join(os.path.dirname(tf.handoff_path(t)), ".%s.watch.json" % t.id)) or {}
+            if isinstance(w.get("summary"), str) and w["summary"].strip():
+                waits[t.id] = w["summary"].strip()
+            elif t.get("pr"):
+                waits[t.id] = "PR " + t.get("pr")
     out = [run_header(tf)]
     for t in tasks:
         cost, pct = live_cost(tf, t, dollars, seen)

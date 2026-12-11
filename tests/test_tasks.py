@@ -1764,6 +1764,32 @@ class Board(unittest.TestCase):
         self.assertEqual(len(lines), 7)
         self.assertEqual(lines[2], "T2  running  sonnet:high  $-  ctx -%")
 
+    def test_waiting_task_shows_session_cost_and_watch_summary(self):
+        s2, s3 = "88888888-2222-3333-4444-555555555555", "77777777-2222-3333-4444-555555555555"
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · status waiting · pr https://x/pull/42 · session " + s2)
+                     + line(2, "repo . · tier haiku · gate pr · status waiting · pr https://x/pull/43 · session " + s3)
+                     + line(3, "repo . · tier haiku · gate pr · status waiting · pr https://x/pull/44"), prefix="demo")
+        base = os.path.join(self.state, "herdr-spec-kit")
+        os.makedirs(os.path.join(base, "sessions"))
+        for s, c in ((s2, 0.4), (s3, 0.7)):
+            with open(os.path.join(base, "sessions", s + ".json"), "w") as f:
+                json.dump({"cost": c, "context_pct": 20}, f)
+        with open(os.path.join(base, "ledger.jsonl"), "w") as f:
+            f.write(json.dumps({"spec": "demo", "task": "T2", "dollars": 0.25}) + "\n")
+        hand = os.path.join(fx.plans, "demo-handoffs")
+        os.makedirs(hand)
+        with open(os.path.join(hand, ".T1.watch.json"), "w") as f:
+            json.dump({"stage": "checks", "summary": "PR #42: checks 4/6, review required, polled 1m ago"}, f)
+        with open(os.path.join(hand, ".T3.watch.json"), "w") as f:
+            f.write("{not json")
+        p = subprocess.run([sys.executable, SCRIPT, "board", fx.path], capture_output=True, text=True, env=self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.splitlines()[1:], [
+            "T1  waiting  haiku  $0.40  ctx 20%  PR #42: checks 4/6, review required, polled 1m ago",
+            "T2  waiting  haiku  $0.25  ctx -%  PR https://x/pull/43",
+            "T3  waiting  haiku  $-  ctx -%  PR https://x/pull/44",
+        ])
+
     def test_budget_ratio_and_run_header(self):
         base = os.path.join(self.state, "herdr-spec-kit")
         os.makedirs(os.path.join(base, "sessions"))

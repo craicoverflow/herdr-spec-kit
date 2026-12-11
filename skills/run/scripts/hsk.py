@@ -312,6 +312,11 @@ def state_file(tf, t):
     return os.path.join(os.path.dirname(tf.handoff_path(t)), ".%s.wait.json" % t.id)
 
 
+def watch_file(tf, t):
+    """The PR watcher's sidecar: its stage, fix rounds and the board's summary."""
+    return os.path.join(os.path.dirname(tf.handoff_path(t)), ".%s.watch.json" % t.id)
+
+
 def save_wait(tf, t, **kv):
     path = state_file(tf, t)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -952,20 +957,25 @@ def cmd_settle(a, cfg):
         out(pass_task(a.file, a.id) if g.get("passed") else fail_task(a.file, a.id, cfg, "fail", g))
         return 0
     if kind == "pr":
-        code, rule = call_tasks(tasks.cmd_gate_rule, tf, a.id, a.gate_file)
         pr = m.group(1) if m else o["pr"]
-        if not rule.get("path") or not pr:
+        if not pr:
             tset(a.file, a.id, status="waiting")
-            why = ("no pr gate rule (%s)" % (rule.get("missing") or "none found")) if not rule.get("path") \
-                else "the handoff names no PR"
-            out(dict({"event": "waiting", "task": a.id, "why": why}, **branch_note(tf, t)))
+            out(dict({"event": "waiting", "task": a.id, "why": "the handoff names no PR"}, **branch_note(tf, t)))
             return 0
-        text = read_text(rule["path"]).replace("{pr}", pr)
-        sent_ts = time.time()
-        turn = hcio.send(o["term"], "Follow %s/skills/build/SKILL.md. %s\nReport with python3 \"$HSK\" finish %s %s "
-                         "--gate pass|fail (the reason on stdin), then end your turn." % (KIT, text.strip(), o["tasks"], a.id))
-        save_wait(tf, t, kind="gate", since_ts=sent_ts, turn=turn)
-        out({"event": "gate_sent", "task": a.id, "rule": rule["path"], "source": rule.get("source"), "pr": pr})
+        # The worker ends at the push: no LLM waits on CI. `hsk watch` follows the PR, and the cost
+        # line is written when its checks settle, so first-try pass rates stay honest.
+        # A linted `gate pr` task is the last of its group, so ending the terminal is safe.
+        hcio.end(o["term"])
+        rr = restore(a.file, a.id)
+        tset(a.file, a.id, status="waiting")
+        path = watch_file(tf, t)
+        w = tasks.read_json(path) or {}
+        w.update(stage="checks", head_seen_at=stamp())
+        w.setdefault("fix_rounds", 0)
+        w.setdefault("extra_fix_rounds", 0)
+        write_text(path, json.dumps(w))
+        out({"event": "waiting", "task": a.id, "pr": pr, "why": "PR pushed; hsk watch follows its checks",
+             "ended": o["term"], "restored": rr.get("restored")})
         return 0
     tset(a.file, a.id, status="waiting")
     out(dict({"event": "waiting", "task": a.id, "why": "manual gate: the person confirms it passed"},
