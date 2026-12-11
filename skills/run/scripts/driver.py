@@ -7,6 +7,10 @@ event. Standard library only. hsk.py exposes each one as a subcommand.
     merge     the only way the kit merges: refuses `never` and `ask` without --yes, re-checks the PR on the
               forge (open, head = the watched green SHA, [checks], [approval], [merge] when), then enqueues
               on a merge-queue branch or runs gh pr merge --<method> --match-head-commit <sha>
+    pause     write plans/.<prefix>.pause: tick and drive then do nothing
+    stop      pause, end every live terminal of the run, block its running tasks and restore their repos
+    resume    lift the pause; with a task ID, unblock it the right way for where it is: done after the
+              merge, waiting on an open PR, pending only with no PR at all
     tick      look at the run once (live workers, open PRs), take one deterministic step, record it and exit;
               inside Herdr or outside it (cron, a systemd --user timer), so no coordinator session has to stay up
 
@@ -25,6 +29,7 @@ import time
 
 import forges
 import hsk
+import ledger
 import tasks
 import watch
 
@@ -639,7 +644,7 @@ def tick(path, cfg):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return {"state": "busy"}
-        if os.path.exists(os.path.join(tf.dir, ".%s.pause" % tf.prefix)):
+        if os.path.exists(pause_path(tf)):
             return {"state": "paused"}
         return Tick(path, cfg).step()
 
@@ -836,3 +841,121 @@ class Tick:
             line["state"] = "idle"
         return line
 
+
+# hsk pause, stop and resume.
+
+def pause_path(tf):
+    return os.path.join(tf.dir, ".%s.pause" % tf.prefix)
+
+
+def load_run(path):
+    tf = tasks.TasksFile(path)
+    if tf.errors:
+        raise hsk.Fail("%s has grammar errors; run tasks.py lint" % path)
+    return tf
+
+
+def pause(path, by="pause"):
+    """Write the pause file: tick and drive then do nothing until resume."""
+    tf = load_run(path)
+    hsk.write_text(pause_path(tf), hsk.stamp() + "\n")
+    log(hsk.run_key(tf), None, by=by, event="paused")
+    return {"ok": True, "paused": True}
+
+
+def stop(path):
+    """Pause, end every live terminal of the run (each task's term, a pr.md turn's term and the terminals
+    labelled hsk.run=<prefix>), block each running task and put each repo back on its branch."""
+    pause(path, by="stop")
+    tf = load_run(path)
+    key = hsk.run_key(tf)
+    terms = []
+    for t in tf.tasks():
+        for term in (t.get("term"), watch.read_sidecar(tf, t).get("term")):
+            if term and term not in terms:
+                terms.append(term)
+    for term in hsk.hcio.labelled(hsk.run_label(tf)):
+        if term not in terms:
+            terms.append(term)
+    ended = []
+    for term in terms:
+        if hsk.hcio.alive(term):
+            hsk.hcio.end(term)
+            ended.append(term)
+            log(key, None, by="stop", event="ended", term=term)
+    blocked_ids = []
+    for t in tf.tasks():
+        if t.get("status") == "running":
+            hsk.tset(path, t.id, status="blocked", term="", owner="", started="")
+            blocked_ids.append(t.id)
+            log(key, t.id, by="stop", status="blocked", was="running", why="stopped")
+    restored, failed = {}, {}
+    for t in tasks.TasksFile(path).tasks():
+        if not os.path.exists(tasks.prev_path(tf, t)):
+            continue
+        rr = hsk.restore(path, t.id)
+        if rr.get("restored"):
+            restored[t.id] = rr["restored"]
+            log(key, t.id, by="stop", event="restored", branch=rr["restored"])
+        elif rr.get("why"):
+            failed[t.id] = rr["why"]
+    res = {"ok": True, "paused": True, "ended": ended, "blocked": blocked_ids, "restored": restored}
+    if failed:
+        res["not_restored"] = failed
+    return res
+
+
+def resume(path, tid=None):
+    """Lift the pause, clear the inbox and restart the idle clock; with tid, unblock that task: done after
+    the merge (post-merge checks run again), waiting on its PR's current head, or pending with no PR and no
+    live agent. A task with a pr or merge_sha never goes pending."""
+    tf = load_run(path)
+    key = hsk.run_key(tf)
+    try:
+        os.unlink(pause_path(tf))
+    except OSError:
+        pass
+    inbox_clear(key)
+    dpath = os.path.join(ledger.run_dir(key), "drive.json")
+    d = tasks.read_json(dpath)
+    d = d if isinstance(d, dict) else {}
+    d["last_change_ts"] = time.time()
+    os.makedirs(os.path.dirname(dpath), exist_ok=True)
+    hsk.write_text(dpath, json.dumps(d))
+    log(key, tid, by="resume", event="resumed")
+    res = {"ok": True, "paused": False}
+    if not tid:
+        return res
+    t = tf.task(tid)
+    if t.get("status") == "running":
+        raise hsk.Fail("%s is running; nothing to resume" % tid)
+    w = watch.read_sidecar(tf, t)
+    if t.get("merge_sha"):
+        w["merge_seen_at"] = hsk.stamp()
+        for k in ("no_checks_alerted_sha", "on_merged_sha", "stage_event"):
+            w.pop(k, None)
+        watch.write_sidecar(tf, t, w)
+        hsk.tset(path, tid, status="done")
+        log(key, tid, by="resume", status="done", was=t.get("status"), why="post_merge_again",
+            sha=t.get("merge_sha"))
+        return dict(res, task=tid, status="done")
+    if t.get("pr"):
+        head = snapshot(t.get("pr")).get("head_sha")
+        if not head:
+            raise hsk.Fail("cannot read %s's head" % t.get("pr"))
+        w.update(head_sha=head, head_seen_at=hsk.stamp(), stage="checks")
+        w["handled_shas"] = [x for x in w.get("handled_shas") or [] if x.rpartition(":")[2] != head]
+        if w.get("no_checks_alerted_sha") == head:
+            w.pop("no_checks_alerted_sha")
+        for k in ("stage_event", "expect_new_head", "term", "pr_rule_head", "pr_rule_since", "pr_rule_turn",
+                  "pr_rule_nudged"):
+            w.pop(k, None)
+        watch.write_sidecar(tf, t, w)
+        hsk.tset(path, tid, status="waiting")
+        log(key, tid, by="resume", status="waiting", was=t.get("status"), stage="checks", sha=head)
+        return dict(res, task=tid, status="waiting", sha=head)
+    if t.get("term") and hsk.hcio.alive(t.get("term")):
+        raise hsk.Fail("%s's agent %s is still live: send the person's words with hsk answer" % (tid, t.get("term")))
+    hsk.tset(path, tid, status="pending")
+    log(key, tid, by="resume", status="pending", was=t.get("status"))
+    return dict(res, task=tid, status="pending")

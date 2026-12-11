@@ -146,6 +146,14 @@ def alive(term):
     return bool(term) and state(term)[0]
 
 
+def labelled(label):
+    """The addresses of live terminals carrying label k=v (`hc ls --label`)."""
+    code, data, err = call(["hc", "ls", "--json", "--label", label])
+    if code != 0:
+        raise HcError("hc ls: %s" % (err or "exit %d" % code))
+    return [t["address"] for t in data.get("terminals") or [] if t.get("address")]
+
+
 def screen(term, lines=30):
     code, data, _ = call(["hc", "read", term, "--lines", str(lines)])
     text = data.get("text") if isinstance(data, dict) else None

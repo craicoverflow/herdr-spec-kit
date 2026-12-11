@@ -1040,6 +1040,21 @@ def cmd_tick(a, cfg):
     return 0
 
 
+def cmd_pause(a, cfg):
+    out(driver.pause(a.file))
+    return 0
+
+
+def cmd_stop(a, cfg):
+    out(driver.stop(a.file))
+    return 0
+
+
+def cmd_resume(a, cfg):
+    out(driver.resume(a.file, a.id))
+    return 0
+
+
 def cmd_triage(a, cfg):
     tf, t = load(a.file, a.id)
     if driver.fixing(tf, t):
@@ -1765,6 +1780,16 @@ def parser():
                                     "record it and exit; works outside Herdr (cron, a timer)")
     s.add_argument("file")
     s.set_defaults(fn=cmd_tick)
+    for name, fn, h in (("pause", cmd_pause, "pause the run: tick and drive do nothing until resume"),
+                        ("stop", cmd_stop, "pause, end the run's live agents, block running tasks, restore branches")):
+        s = sub.add_parser(name, help=h)
+        s.add_argument("file")
+        s.set_defaults(fn=fn)
+    s = sub.add_parser("resume", help="lift the pause; with a task ID, unblock it: done after a merge, waiting on "
+                                      "an open PR, pending only with no PR")
+    s.add_argument("file")
+    s.add_argument("id", nargs="?")
+    s.set_defaults(fn=cmd_resume)
     s = sub.add_parser("pr-rule", help="run the pr.md rule once in a fresh agent, on a PR whose checks are green")
     s.add_argument("file")
     s.add_argument("id")

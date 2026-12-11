@@ -134,7 +134,12 @@ def main():
         print(json.dumps(out))
         return 0
     cmd, rest = args[0], args[1:]
-    if cmd == "run":
+    if cmd == "ls":
+        want = dict(rest[i + 1].partition("=")[::2] for i, o in enumerate(rest) if o == "--label")
+        out = {"terminals": [{"address": t, "name": v["name"], "state": v["state"]}
+                             for t, v in s["terminals"].items() if v["state"] == "live"
+                             and all((v.get("labels") or {}).get(k) == x for k, x in want.items())]}
+    elif cmd == "run":
         i = rest.index("--")
         opts, argv = rest[:i], rest[i + 1:]
         name = opts[opts.index("--name") + 1] if "--name" in opts else "x"

@@ -472,7 +472,7 @@ class Merge(WatchCase):
 RUNNING = "repo . · tier haiku · effort low · gate cmd:true · status running · term f1 · owner tick · attempts haiku:low"
 
 
-class Tick(WatchCase):
+class TickCase(WatchCase):
     """hsk tick outside Herdr: HC_TERMINAL_ID unset, so workers start with --no-parent and owner tick."""
 
     def setUp(self):
@@ -511,6 +511,9 @@ class Tick(WatchCase):
                            text=True, env=env)
         return p.returncode, p.stdout
 
+
+
+class Tick(TickCase):
     def test_a_ready_task_starts_with_no_parent_and_owner_tick(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
         self.hc(rules=[{"on": "run", "status": "working"}])
@@ -622,6 +625,152 @@ class Tick(WatchCase):
     def test_a_complete_run(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status done"])
         self.assertEqual(self.tick(), {"state": "complete"})
+
+
+class PauseStopResume(TickCase):
+    """hsk pause, stop and resume: the person's switch on a run."""
+
+    def hsk(self, *args):
+        code, out, err = self.e.hsk(*args)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def resume(self, *tid):
+        return self.hsk("resume", self.tasks, *tid)
+
+    def drive(self):
+        return os.path.join(self.e.state, "herdr-spec-kit", "runs", "p", "drive.json")
+
+    def test_tick_does_nothing_while_paused_and_steps_after_resume(self):
+        import time
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        self.hc(rules=[{"on": "run", "status": "working"}])
+        self.assertEqual(self.hsk("pause", self.tasks), {"ok": True, "paused": True})
+        self.assertTrue(os.path.exists(os.path.join(self.plans, ".p.pause")))
+        self.assertEqual(self.tick(), {"state": "paused"})
+        self.assertEqual(self.hc_runs(), [])
+        write(self.inbox, json.dumps({"event": "idle", "task": "T1", "kind": "idle", "say": "x", "time": "t"}))
+        before = time.time()
+        out = self.resume()
+        self.assertEqual((out["ok"], out["paused"]), (True, False))
+        self.assertFalse(os.path.exists(os.path.join(self.plans, ".p.pause")))
+        self.assertFalse(os.path.exists(self.inbox))
+        with open(self.drive()) as f:
+            self.assertGreaterEqual(json.load(f)["last_change_ts"], before - 1)
+        self.assertEqual(self.tick()["step"], "dispatch")
+        self.assertEqual([e.get("event") for e in self.events() if e.get("by") in ("pause", "resume")],
+                         ["paused", "resumed"])
+
+    def test_stop_ends_the_worker_blocks_the_task_and_restores_the_branch(self):
+        import subprocess
+        import tasks
+        self.tasksfile([RUNNING + " · started 2026-12-10T10:00:00Z"])
+        repo = tasks.TasksFile(self.tasks).repo_abs(".")
+        git = ["git", "-C", repo, "-c", "user.email=a@b", "-c", "user.name=a"]
+        subprocess.run(git + ["init", "-q", "-b", "main"], check=True)
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        subprocess.run(git + ["checkout", "-q", "-b", "p/T1"], check=True)
+        write(os.path.join(self.handoffs, ".T1.prev"), "main\n")
+        self.hc(terminals={
+            "f1": {"name": "t1-t1", "argv": [], "cwd": None, "parent": None, "notify": False, "state": "live",
+                   "status": "working", "kind": None, "msg": None, "turn": 0},
+            "f2": {"name": "triage", "argv": [], "cwd": None, "parent": None, "notify": False, "state": "live",
+                   "status": "working", "kind": None, "msg": None, "turn": 0, "labels": {"hsk.run": "p"}},
+            "f3": {"name": "other", "argv": [], "cwd": None, "parent": None, "notify": False, "state": "live",
+                   "status": "working", "kind": None, "msg": None, "turn": 0, "labels": {"hsk.run": "q"}}})
+        out = self.hsk("stop", self.tasks)
+        self.assertEqual((out["ok"], out["paused"], sorted(out["ended"])), (True, True, ["f1", "f2"]))
+        self.assertEqual(out["restored"], {"T1": "main"})
+        self.assertTrue(os.path.exists(os.path.join(self.plans, ".p.pause")))
+        with open(self.hc_state) as f:
+            s = json.load(f)
+        self.assertEqual(sorted(s["removed"]), ["f1", "f2"])
+        self.assertIn("f3", s["terminals"])
+        t = self.task(1)
+        self.assertEqual((t.get("status"), t.get("term"), t.get("owner"), t.get("started")),
+                         ("blocked", None, None, None))
+        branch = subprocess.run(["git", "-C", repo, "symbolic-ref", "--short", "HEAD"], capture_output=True,
+                                text=True).stdout.strip()
+        self.assertEqual(branch, "main")
+        self.assertIn(("stop", "T1", "blocked"), [(e["by"], e["task"], e.get("status")) for e in self.events()])
+        self.assertEqual(self.tick(), {"state": "paused"})
+
+    def test_resume_after_a_blocked_fix_round_waits_and_reports_the_red_checks_again(self):
+        failed = [fake_gh.check_run("build", "COMPLETED", "FAILURE", url=FAIL_URL)]
+        self.tasksfile([waiting(1, "blocked")])
+        self.pr_records({1: dict(contexts=failed, headRefOid=NEW_SHA)})
+        self.set_sidecar(1, stage="fix_needed", head_sha=SHA, fix_rounds=1, stage_event={"event": "checks_failed"},
+                         handled_shas=[SHA, NEW_SHA, "conflict:" + NEW_SHA, "ask:" + SHA])
+        out = self.resume("T1")
+        self.assertEqual((out["task"], out["status"]), ("T1", "waiting"))
+        self.assertEqual(self.task(1).get("status"), "waiting")
+        w = self.sidecar(1)
+        self.assertEqual((w["stage"], w["head_sha"], w["handled_shas"]), ("checks", NEW_SHA, [SHA, "ask:" + SHA]))
+        self.assertNotIn("stage_event", w)
+        self.assertTrue(w["head_seen_at"])
+        ev = self.watch("--once")
+        self.assertEqual((ev["event"], ev["task"]), ("checks_failed", "T1"))
+        self.assertIn(("resume", "T1", "waiting"), [(e["by"], e["task"], e.get("status")) for e in self.events()])
+
+    def test_resume_after_main_failed_is_done_with_a_fresh_merge_seen_at(self):
+        self.tasksfile([waiting(1, "blocked") + " · merge_sha %s" % NEW_SHA])
+        self.set_sidecar(1, stage="main_ci", head_sha=SHA, merge_seen_at="2026-01-01T00:00:00Z",
+                         no_checks_alerted_sha=NEW_SHA)
+        out = self.resume("T1")
+        self.assertEqual(out["status"], "done")
+        t = self.task(1)
+        self.assertEqual((t.get("status"), t.get("merged")), ("done", None))
+        w = self.sidecar(1)
+        self.assertNotEqual(w["merge_seen_at"], "2026-01-01T00:00:00Z")
+        self.assertEqual(w["stage"], "main_ci")
+        self.assertNotIn("no_checks_alerted_sha", w)
+        self.assertEqual(self.hc_runs(), [])
+
+    def test_resume_after_no_checks_on_an_open_pr_waits(self):
+        self.tasksfile([waiting(1, "blocked")])
+        self.pr_records({1: dict(contexts=[])})
+        self.set_sidecar(1, stage="checks", head_sha=SHA, no_checks_alerted_sha=SHA,
+                         head_seen_at="2026-01-01T00:00:00Z")
+        self.assertEqual(self.resume("T1")["status"], "waiting")
+        w = self.sidecar(1)
+        self.assertEqual(w["stage"], "checks")
+        self.assertNotEqual(w["head_seen_at"], "2026-01-01T00:00:00Z")
+        self.assertNotIn("no_checks_alerted_sha", w)
+
+    def test_resume_after_closed_waits(self):
+        self.tasksfile([waiting(1, "blocked")])
+        self.pr_records({1: dict(contexts=self.green())})
+        self.set_sidecar(1, stage="checks", head_sha=SHA)
+        self.assertEqual(self.resume("T1")["status"], "waiting")
+        self.assertEqual(self.task(1).get("status"), "waiting")
+
+    def test_a_trust_blocked_task_with_no_pr_goes_pending(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status blocked · term f1 · owner tick"])
+        self.assertEqual(self.resume("T1")["status"], "pending")
+        t = self.task(1)
+        self.assertEqual((t.get("status"), t.get("term")), ("pending", None))
+
+    def test_a_live_agent_is_not_reset(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status blocked · term f1 · owner tick"])
+        self.hc(terminals={"f1": {"name": "t1-t1", "argv": [], "cwd": None, "parent": None, "notify": False,
+                                  "state": "live", "status": "blocked", "kind": None, "msg": None, "turn": 1}})
+        code, out, err = self.e.hsk("resume", self.tasks, "T1")
+        self.assertEqual(code, 1)
+        self.assertIn("hsk answer", err)
+        self.assertEqual(self.task(1).get("status"), "blocked")
+
+    def test_no_pr_task_ever_becomes_pending(self):
+        self.tasksfile([waiting(1, "blocked"), waiting(2, "blocked") + " · merge_sha %s" % NEW_SHA])
+        self.pr_records({1: dict(contexts=self.green()), 2: dict(contexts=self.green())})
+        self.assertEqual(self.resume("T1")["status"], "waiting")
+        self.assertEqual(self.resume("T2")["status"], "done")
+        self.assertEqual([self.task(n).get("status") for n in (1, 2)], ["waiting", "done"])
+        # A PR the forge cannot read is refused, never reset.
+        self.tasksfile([waiting(3, "blocked")])
+        self.prs({})
+        code, out, err = self.e.hsk("resume", self.tasks, "T1")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.task(1).get("status"), "blocked")
 
 
 if __name__ == "__main__":
