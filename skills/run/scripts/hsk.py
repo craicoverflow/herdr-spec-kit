@@ -10,6 +10,7 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk cost --session [<id>] [--text]              what one coordinator session drove, across runs
     hsk link <short-name> <prefix>                  tie a draft's short name to its spec prefix
     hsk coordinator [--effort <level>]              the shell line that starts the person's lean coordinator
+    hsk watch <tasks-file> [--once]                 poll waiting PRs (no tokens) until an event needs the coordinator
 
 Exit codes: 0 ok, 1 usage or a refused step, 2 bad config, 3 the agent or gate failed (see output).
 """
@@ -36,6 +37,7 @@ import hcio  # noqa: E402
 import kitconfig  # noqa: E402
 import ledger  # noqa: E402
 import tasks  # noqa: E402
+import watch  # noqa: E402
 
 KIT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 HSK = os.path.abspath(__file__)
@@ -983,6 +985,10 @@ def cmd_settle(a, cfg):
     return 0
 
 
+def cmd_watch(a, cfg):
+    return watch.Watch(a.file, cfg).run(once=a.once)
+
+
 def cmd_triage(a, cfg):
     out(triage(a.file, a.id, cfg, a.result))
     return 0
@@ -1695,6 +1701,10 @@ def parser():
     s.add_argument("--status", choices=("done", "blocked"))
     s.add_argument("--gate", choices=("pass", "fail"))
     s.set_defaults(fn=cmd_finish)
+    s = sub.add_parser("watch", help="poll waiting PRs without tokens; print the first event that needs you")
+    s.add_argument("file")
+    s.add_argument("--once", action="store_true", help="poll each PR once, then print an event or pending")
+    s.set_defaults(fn=cmd_watch)
     s = sub.add_parser("answer", help="send the person's answer (stdin) to a blocked task's agent; it runs again")
     s.add_argument("file")
     s.add_argument("id")

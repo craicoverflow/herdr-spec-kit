@@ -1,0 +1,267 @@
+"""Tests for `hsk watch`, against a fake gh (tests/fake_gh.py) and a fake hc (tests/fake_hc.py).
+
+Run from the repo root: python3 -m unittest tests.test_watch -v
+"""
+
+import datetime
+import json
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(1, os.path.join(os.path.dirname(HERE), "skills", "run", "scripts"))
+import fake_gh  # noqa: E402
+import watch  # noqa: E402
+from test_hsk import Env, write  # noqa: E402
+
+FAKE_GH = os.path.join(HERE, "fake_gh.py")
+FAKE_HC = os.path.join(HERE, "fake_hc.py")
+HEADER = ('---\ntype: tasks\ntitle: T\nstatus: approved\ncreated: 2026-12-08\nspec: "[[p-spec]]"\n'
+          'plan: "[[p-plan]]"\n---\n\n# Tasks\n\n')
+BRIEF = ("# T{n}: Task {n}\n\nSize: S.\n\n## Scope\n- Branch: `p/T{n}`, from `main`\n\n## Sizing\n"
+         "D0 S0 V0 R0 N0 C0 → haiku:low · advisor none · budget $0.10\noverride: test\n\n## Handoff\nx\n")
+URL = "https://github.com/owner/repo/pull/%d"
+SHA = "a" * 40
+
+
+def waiting(n, status="waiting"):
+    return "repo . · tier haiku · effort low · gate pr · status %s · pr %s" % (status, URL % n)
+
+
+class Checks(unittest.TestCase):
+    def setUp(self):
+        self.e = Env(self)
+        os.chmod(FAKE_GH, 0o755)
+        os.chmod(FAKE_HC, 0o755)
+        os.symlink(FAKE_GH, os.path.join(self.e.bin, "gh"))
+        for prog in ("hc", "herdr-app"):
+            os.symlink(FAKE_HC, os.path.join(self.e.bin, prog))
+        self.gh_state = os.path.join(self.e.root, "gh.json")
+        self.hc_state = os.path.join(self.e.root, "hc.json")
+        self.xdg = os.path.join(self.e.root, "xdg")
+        self.e.env.update(FAKE_GH_STATE=self.gh_state, FAKE_HC_STATE=self.hc_state, XDG_CONFIG_HOME=self.xdg,
+                          HC_TERMINAL_ID="t0", HSK_WATCH_POLL="0.01")
+        write(self.hc_state, json.dumps({"terminals": {}, "rules": [], "me": "t0"}))
+        self.plans = os.path.join(self.e.root, "work", "plans")
+        self.handoffs = os.path.join(self.plans, "p-handoffs")
+        self.tasks = os.path.join(self.plans, "p-tasks.md")
+        self.prs({})
+
+    def tasksfile(self, lines):
+        write(self.tasks, HEADER + "".join("- [ ] [[p-briefs/T%d]] · T%d · %s\n" % (i + 1, i + 1, l)
+                                           for i, l in enumerate(lines)))
+        for i in range(len(lines)):
+            write(os.path.join(self.plans, "p-briefs", "T%d.md" % (i + 1)), BRIEF.format(n=i + 1))
+
+    def prs(self, contexts_by_n):
+        write(self.gh_state, json.dumps({"prs": {URL % n: fake_gh.pr(URL % n, contexts=c)
+                                                 for n, c in contexts_by_n.items()}}))
+
+    def watch(self, *extra):
+        code, out, err = self.e.hsk("watch", self.tasks, *extra)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def task(self, n):
+        import tasks
+        return tasks.TasksFile(self.tasks).task("T%d" % n)
+
+    def sidecar(self, n):
+        path = os.path.join(self.handoffs, ".T%d.watch.json" % n)
+        if not os.path.exists(path):
+            return {}
+        with open(path) as f:
+            return json.load(f)
+
+    def set_sidecar(self, n, **kv):
+        w = self.sidecar(n)
+        w.update(kv)
+        write(os.path.join(self.handoffs, ".T%d.watch.json" % n), json.dumps(w))
+
+    def ledger(self):
+        path = os.path.join(self.e.state, "herdr-spec-kit", "ledger.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return [json.loads(x) for x in f if x.strip()]
+
+    def events(self):
+        path = os.path.join(self.e.state, "herdr-spec-kit", "runs", "p", "events.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return [json.loads(x) for x in f if x.strip()]
+
+    def hc_runs(self):
+        with open(self.hc_state) as f:
+            s = json.load(f)
+        return [r for r in s.get("log", []) if r.get("argv", [])[:1] == ["run"]]
+
+    def green(self):
+        return [fake_gh.check_run("build"), fake_gh.status_context("ci/lint")]
+
+    # The rule.
+
+    def test_evaluate_rule(self):
+        def ctx(nodes):
+            return [{"type": n["__typename"], "name": n.get("name") or n.get("context"),
+                     "status": n.get("status"), "conclusion": n.get("conclusion"), "state": n.get("state"),
+                     "url": n.get("detailsUrl") or n.get("targetUrl")} for n in nodes]
+        self.assertEqual(watch.evaluate([])["result"], "pending")
+        self.assertTrue(watch.evaluate([])["empty"])
+        self.assertEqual(watch.evaluate(ctx(self.green()))["result"], "passed")
+        self.assertEqual(watch.evaluate(ctx([fake_gh.status_context("x", "EXPECTED")]))["result"], "pending")
+        self.assertEqual(watch.evaluate(ctx([fake_gh.check_run("x", "IN_PROGRESS", None)]))["result"], "pending")
+        self.assertEqual(watch.evaluate([{"type": None, "name": None}])["result"], "pending")
+        for c in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+            self.assertEqual(watch.evaluate(ctx([fake_gh.check_run("x", conclusion=c)]))["result"], "passed")
+        for c in ("FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED", "STALE"):
+            self.assertEqual(watch.evaluate(ctx([fake_gh.check_run("x", conclusion=c)]))["result"], "failed")
+        for s in ("FAILURE", "ERROR"):
+            self.assertEqual(watch.evaluate(ctx([fake_gh.status_context("x", s)]))["result"], "failed")
+        # A failure waits for the pending checks, then lists every failing one.
+        mixed = ctx([fake_gh.check_run("a", conclusion="FAILURE"), fake_gh.check_run("b", "QUEUED", None)])
+        self.assertEqual(watch.evaluate(mixed)["result"], "pending")
+        both = ctx([fake_gh.check_run("a", conclusion="FAILURE"), fake_gh.status_context("b", "ERROR")])
+        self.assertEqual([f["name"] for f in watch.evaluate(both)["failed"]], ["a", "b"])
+        self.assertEqual(watch.evaluate(both, require=["c"])["result"], "pending")
+
+    def test_duration(self):
+        self.assertEqual(watch.duration(None, "15m"), 900)
+        self.assertEqual(watch.duration("1h", "15m"), 3600)
+        self.assertEqual(watch.duration("90s", "15m"), 90)
+        with self.assertRaises(ValueError):
+            watch.duration("soon", "15m")
+
+    # hsk watch.
+
+    def test_no_active_pr_prints_none(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate pr · status pending",
+                        "repo . · tier haiku · effort low · gate pr · status waiting · pr https://x/pull/1",
+                        "repo . · tier haiku · effort low · gate pr · status waiting · "
+                        "pr https://gitlab.example/g/p/-/merge_requests/3",
+                        "repo . · tier haiku · effort low · gate pr · status done · merged 2026-12-10T00:00:00Z · pr %s" % (URL % 4)])
+        self.assertEqual(self.watch("--once"), {"event": "none"})
+        self.assertEqual(self.watch(), {"event": "none"})
+
+    def test_two_failures_in_one_poll_are_both_reported(self):
+        self.tasksfile([waiting(1), waiting(2)])
+        bad = [fake_gh.check_run("build", conclusion="FAILURE", url="https://ci/1")]
+        self.prs({1: bad, 2: bad})
+        first = self.watch("--once")
+        self.assertEqual((first["event"], first["task"], first["sha"]), ("checks_failed", "T1", SHA))
+        self.assertEqual(first["failed"], [{"name": "build", "url": "https://ci/1"}])
+        self.assertEqual(self.sidecar(1)["handled_shas"], [SHA])
+        self.assertNotIn(SHA, self.sidecar(2).get("handled_shas", []))  # not printed yet, so not marked
+        second = self.watch("--once")
+        self.assertEqual((second["event"], second["task"]), ("checks_failed", "T2"))
+        self.assertEqual(self.sidecar(2)["handled_shas"], [SHA])
+        self.assertEqual(self.sidecar(2)["pending_events"], [])
+        self.assertEqual((self.sidecar(1)["stage"], self.sidecar(2)["stage"]), ("fix_needed", "fix_needed"))
+        self.assertEqual(self.ledger(), [])
+        self.assertIn({"task": "T1", "stage": "fix_needed", "was": "checks"},
+                      [{k: e.get(k) for k in ("task", "stage", "was")} for e in self.events()])
+
+    def test_failure_repeats_only_while_its_repo_is_idle(self):
+        self.tasksfile([waiting(1), "repo . · tier haiku · effort low · gate cmd:true · status running"])
+        self.prs({1: [fake_gh.check_run("build", conclusion="FAILURE")]})
+        self.assertEqual(self.watch("--once")["event"], "checks_failed")
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.tasksfile([waiting(1), "repo . · tier haiku · effort low · gate cmd:true · status done"])
+        again = self.watch("--once")
+        self.assertEqual((again["event"], again["sha"]), ("checks_failed", SHA))
+        self.assertEqual(self.sidecar(1)["handled_shas"], [SHA])
+
+    def test_all_green_without_rule_passes_once(self):
+        self.tasksfile([waiting(1)])
+        self.prs({1: self.green()})
+        self.assertEqual(self.watch("--once"), {"event": "checks_passed", "task": "T1", "pr": URL % 1})
+        self.assertEqual(self.task(1).get("status"), "done")
+        lines = self.ledger()
+        self.assertEqual([(l["task"], l["result"]) for l in lines], [("T1", "pass")])
+        w = self.sidecar(1)
+        self.assertEqual((w["stage"], w["head_sha"]), ("done", SHA))
+        self.assertTrue(w["summary"].startswith("PR #1: checks 2/2"), w["summary"])
+        self.assertTrue(w["polled_at"])
+        again = self.watch("--once")
+        self.assertEqual(again["event"], "pending")
+        self.assertEqual(again["tasks"][0]["task"], "T1")
+        self.assertEqual(len(self.ledger()), 1)
+        self.assertEqual(self.task(1).get("status"), "done")
+        self.assertIn(("T1", "done", "checks_passed"),
+                      [(e.get("task"), e.get("status"), e.get("why")) for e in self.events()])
+        self.assertEqual(self.hc_runs(), [])
+
+    def test_all_green_without_once_exits_on_the_event(self):
+        self.tasksfile([waiting(1)])
+        self.prs({1: self.green()})
+        self.assertEqual(self.watch()["event"], "checks_passed")
+
+    def test_all_green_with_rule_is_pr_rule_ready_and_starts_no_agent(self):
+        rule = os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.md")
+        write(rule, "Check the PR description.\n")
+        self.tasksfile([waiting(1)])
+        self.prs({1: self.green()})
+        self.assertEqual(self.watch("--once"),
+                         {"event": "pr_rule_ready", "task": "T1", "pr": URL % 1, "rule": rule})
+        self.assertEqual(self.hc_runs(), [])
+        self.assertEqual(self.ledger(), [])
+        self.assertEqual(self.task(1).get("status"), "waiting")
+        self.assertEqual(self.sidecar(1)["stage"], "pr_rule")
+        # Its repo is busy: no second pr_rule_ready.
+        self.tasksfile([waiting(1), "repo . · tier haiku · effort low · gate cmd:true · status running"])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assertEqual(self.ledger(), [])
+        self.assertEqual(self.hc_runs(), [])
+        self.assertEqual(self.sidecar(1)["stage"], "pr_rule")
+
+    def test_empty_rollup_stays_pending_then_blocks_with_no_checks(self):
+        self.tasksfile([waiting(1)])
+        self.prs({1: []})
+        out = self.watch("--once")
+        self.assertEqual(out["event"], "pending")
+        self.assertEqual(out["tasks"][0]["stage"], "checks")
+        self.assertIn("no checks yet", out["tasks"][0]["summary"])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=16))
+        self.set_sidecar(1, head_seen_at=old.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["task"], out["pr"], out["sha"], out["stage"]),
+                         ("no_checks", "T1", URL % 1, SHA, "checks"))
+        self.assertIn("15m", out["say"])
+        self.assertEqual(self.task(1).get("status"), "blocked")
+        self.assertEqual(self.sidecar(1)["no_checks_alerted_sha"], SHA)
+        self.assertEqual(self.ledger(), [])
+        self.assertIn(("T1", "blocked", "no_checks"),
+                      [(e.get("task"), e.get("status"), e.get("why")) for e in self.events()])
+        self.assertEqual(self.watch("--once"), {"event": "none"})
+
+    def test_no_checks_timing_from_config(self):
+        self.e.config('[timing]\nno_checks = "5m"\n')
+        self.tasksfile([waiting(1)])
+        self.prs({1: []})
+        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=6))
+        self.set_sidecar(1, head_seen_at=old.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(self.watch("--once")["event"], "no_checks")
+
+    def test_expected_status_stays_pending(self):
+        self.tasksfile([waiting(1)])
+        self.prs({1: [fake_gh.check_run("build"), fake_gh.status_context("ci/required", "EXPECTED")]})
+        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2))
+        self.set_sidecar(1, head_seen_at=old.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assertEqual(self.task(1).get("status"), "waiting")
+
+    def test_stale_check_run_fails(self):
+        self.tasksfile([waiting(1)])
+        self.prs({1: [fake_gh.check_run("build"), fake_gh.check_run("old", conclusion="STALE", url="https://ci/9")]})
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["failed"]), ("checks_failed", [{"name": "old", "url": "https://ci/9"}]))
+        self.assertEqual(self.watch("--once")["event"], "checks_failed")  # repeated while idle, same sha
+        self.assertEqual(self.sidecar(1)["handled_shas"], [SHA])
+
+
+if __name__ == "__main__":
+    unittest.main()
