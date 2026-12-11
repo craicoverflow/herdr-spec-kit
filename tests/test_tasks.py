@@ -1651,6 +1651,69 @@ class Sizing(unittest.TestCase):
         self.assertEqual((out["kind"], out["advisor"], out["budget"]), ("refactor", "opus", 0.07))
 
 
+class VerifiedEdge(unittest.TestCase):
+    """`needs T<n>@verified`: met only once the predecessor has merged and passed its verify."""
+
+    BASE = "repo . · tier haiku · gate pr · "
+    PR = "https://x/1"
+
+    def fixture(self, first="status done · merged 2026-12-11T10:00:00Z", kind="verified"):
+        body = (
+            line(1, self.BASE + "verify cmd:test -f flag · pr %s · %s" % (self.PR, first), checked=True)
+            + line(2, "needs T1@%s · " % kind + self.BASE + "status pending")
+        )
+        return Fixture(self, body)
+
+    def next(self, fx, *args):
+        code, out, err = run("next", fx.path, *args)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def board(self, fx):
+        p = subprocess.run([sys.executable, SCRIPT, "board", fx.path], capture_output=True,
+                           text=True, encoding="utf-8")
+        return [x for x in p.stdout.splitlines() if x.startswith("T2 ")][0]
+
+    def test_waits_for_verify_to_pass(self):
+        fx = self.fixture()
+        code, _, _ = run("verify", fx.path, "T1")
+        self.assertEqual(code, 5)
+        out = self.next(fx)
+        self.assertEqual((out["state"], out["task"], out["merge_pending"]), ("wait", None, []))
+        open(os.path.join(fx.root, "flag"), "w").close()
+        code, _, err = run("verify", fx.path, "T1")
+        self.assertEqual(code, 0, err)
+        setget(fx.path, "T1", "verified=now")
+        out = self.next(fx)
+        self.assertEqual((out["state"], out["task"]["id"]), ("ready", "T2"))
+
+    def test_merged_flag_does_not_count_as_verified(self):
+        fx = self.fixture(first="status done")
+        out = self.next(fx, "--merged", "T1")
+        self.assertEqual(out["state"], "wait")
+        self.assertEqual([x["id"] for x in out["verify_pending"]], ["T1"])
+        self.assertEqual(out["merge_pending"], [])
+
+    def test_verified_without_merge_does_not_meet_the_edge(self):
+        fx = self.fixture(first="status done · verified 2026-12-11T10:00:00Z")
+        self.assertEqual(self.next(fx)["state"], "wait")
+
+    def test_unmerged_predecessor_is_watched_pending_and_on_the_board(self):
+        fx = self.fixture(first="status done")
+        out = self.next(fx)
+        self.assertEqual(out["merge_watch"], [{"id": "T1", "pr": self.PR, "why": "needs"}])
+        self.assertEqual(out["merge_pending"], [{"id": "T2", "needs": "T1", "pr": self.PR}])
+        self.assertTrue(self.board(fx).endswith("PR " + self.PR))
+        setget(fx.path, "T1", "merged=now")
+        self.assertTrue(self.board(fx).endswith("PR " + self.PR))
+        setget(fx.path, "T1", "verified=now")
+        self.assertNotIn(self.PR, self.board(fx))
+
+    def test_merged_edge_does_not_wait_for_verify(self):
+        out = self.next(self.fixture(kind="merged"))
+        self.assertEqual((out["state"], out["task"]["id"]), ("ready", "T2"))
+
+
 class MergeKeys(unittest.TestCase):
     BASE = "repo . · tier haiku · gate pr · "
 
