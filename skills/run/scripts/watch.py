@@ -7,7 +7,7 @@ Watched: tasks with a `pr` whose status is `waiting`, or `done` without `merged`
 
 Sidecar `plans/<prefix>-handoffs/.T<n>.watch.json` (written atomically): `head_sha`, `head_seen_at`,
 `merge_seen_at`, `stage` (checks, pr_rule, fix_needed, done, merged), `fix_rounds`, `extra_fix_rounds`,
-`handled_shas` (also `conflict:<sha>`), `handled_comments`, `rerun_shas`, `ready_notified_sha`,
+`handled_shas` (also `conflict:<sha>` and `ask:<sha>`), `handled_comments`, `rerun_shas`, `ready_notified_sha`,
 `no_checks_alerted_sha`, `on_merged_sha`, `summary`, `polled_at`, `cost_recorded_attempt` (the number of
 `attempts` when a cost line was last written: one line per attempt), `expect_new_head` (the kit pushed:
 take the next head SHA without an event; set by `mark_kit_push`), plus `pending_events` (events found but
@@ -17,6 +17,10 @@ fix_needed stage repeats).
 Outcomes, checked before the checks on every poll: MERGED records `merged` and `merge_sha` on the task
 (a still-waiting task becomes done) and stops watching it; CLOSED blocks; a head SHA the kit did not push
 blocks (`head_moved`; the new SHA is not taken); a DIRTY merge state emits `conflict` once per head.
+
+Approval guard: a `checks_failed` (or a repeated `pr_rule_failed`) on a PR that is already approved, where a
+push would clear the approval (`cleared_by_push`), emits `ask` (`push_clears_approval`) instead, once per
+head SHA; `hsk fix --yes` on the person's yes goes on from there.
 
 Delivery: a once-only mark (`handled_shas`, `no_checks_alerted_sha`, ...) means "the event reached the
 caller", so it is set only for the event actually printed. Other events found in the same poll wait in
@@ -174,10 +178,47 @@ def apply_mark(w, mark):
     for k, v in (mark or {}).items():
         if k in LIST_MARKS:
             lst = w.setdefault(k, [])
-            if v not in lst:
-                lst.append(v)
+            for item in (v if isinstance(v, list) else [v]):
+                if item not in lst:
+                    lst.append(item)
         else:
             w[k] = v
+
+
+# The approval guard.
+
+def approved(snap):
+    """Whether the PR is already approved: its review decision, or when that is empty, at least one
+    APPROVED and no CHANGES_REQUESTED among the latest reviews."""
+    decision = snap.get("review_decision") or ""
+    if decision:
+        return decision == "APPROVED"
+    states = [r.get("state") for r in (snap.get("reviews") or [])]
+    return "APPROVED" in states and "CHANGES_REQUESTED" not in states
+
+
+def cleared_by_push(settings, forge, url):
+    """Whether a push to the PR dismisses its approvals. `settings` (pr.toml's [approval], when there is
+    one) decides when it sets `cleared_by_push`; else the forge's branch rules, where unreadable is True."""
+    value = (settings or {}).get("cleared_by_push")
+    if value is not None:
+        return bool(value)
+    try:
+        value = forge.cleared_by_push(url)
+    except forges.ForgeError:
+        value = None
+    return True if value is None else bool(value)
+
+
+def push_guarded(snap, forge, url, settings=None):
+    """Whether a fix push needs the person's yes: the PR is approved and a push would clear it."""
+    return approved(snap) and cleared_by_push(settings, forge, url)
+
+
+def ask_event(t, pr, snap):
+    say = ("PR #%s is approved and its checks failed. A fix push clears the approval. Ask the person; on their "
+           "yes, run hsk fix %s --yes." % (snap.get("number"), t.id))
+    return {"event": "ask", "kind": "push_clears_approval", "task": t.id, "pr": pr, "say": say}
 
 
 # The watcher.
@@ -325,7 +366,7 @@ class Watch:
         elif t.get("status") == "waiting" and stage in REPEATED:
             # Found by an earlier call: repeat it only once its repo has no running agent.
             if w.get("stage_event") and not self.repo_busy(t) and not w.get("pending_events"):
-                found = (w["stage_event"], {})
+                found = self.guard(t, snap, sha, w["stage_event"], {})
         elif t.get("status") == "waiting" and stage == "checks":
             found = self.decide(t, w, snap, sha, ev)
         write_sidecar(self.tf, t, w)
@@ -423,7 +464,7 @@ class Watch:
             event = {"event": "checks_failed", "task": t.id, "pr": pr, "sha": sha, "failed": ev["failed"]}
             self.set_stage(t, w, "fix_needed")
             w["stage_event"] = event
-            return event, {"handled_shas": sha}
+            return self.guard(t, snap, sha, event, {"handled_shas": sha})
         code, rule = call_tasks(tasks.cmd_gate_rule, self.tf, t.id, None)
         path = rule.get("path") or rule.get("missing")
         if path:
@@ -439,6 +480,22 @@ class Watch:
         self.set_stage(t, w, "done")
         w.pop("stage_event", None)
         return {"event": "checks_passed", "task": t.id, "pr": pr}, {}
+
+    def guard(self, t, snap, sha, event, mark):
+        """The fix event, or `ask` in its place on an approved PR a push would clear (once per head SHA:
+        after that, nothing until the person answers)."""
+        if event.get("event") not in ("checks_failed", "pr_rule_failed"):
+            return event, mark
+        pr = t.get("pr")
+        if not push_guarded(snap, forges.forge_for(pr), pr):
+            return event, mark
+        tag = "ask:%s" % sha
+        if tag in (read_sidecar(self.tf, t).get("handled_shas") or []):
+            return None
+        self.log(t, event="ask", kind="push_clears_approval", sha=sha)
+        marks = dict(mark or {})
+        marks["handled_shas"] = [x for x in [marks.get("handled_shas"), tag] if x]
+        return ask_event(t, pr, snap), marks
 
     def cfg_no_checks_text(self):
         s = self.no_checks

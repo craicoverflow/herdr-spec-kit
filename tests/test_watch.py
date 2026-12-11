@@ -378,5 +378,104 @@ class Merges(WatchCase):
         self.assertIn(("T1", "conflict"), [(e.get("task"), e.get("event")) for e in self.events()])
 
 
+FAIL_URL = "https://github.com/owner/repo/actions/runs/77/job/1"
+
+
+class ApprovalGuard(WatchCase):
+    def setUp(self):
+        super().setUp()
+        self.e.env.update(HSK_POLL="0.01", HSK_START_SECONDS="0.3")
+        self.tasksfile([waiting(1)])
+
+    def failing(self, rules="FORBIDDEN", **over):
+        rec = dict(contexts=[fake_gh.check_run("build", conclusion="FAILURE", url=FAIL_URL)], headRefName="p/T1",
+                   reviewDecision="APPROVED")
+        rec.update(over)
+        state = {"prs": {URL % 1: fake_gh.pr(URL % 1, **rec)}, "run_logs": {"77": "Error: test_x failed\n"}}
+        if rules is not None:
+            state["branch_rules"] = {URL % 1: rules}
+        write(self.gh_state, json.dumps(state))
+
+    def agent_starts(self):
+        with open(self.hc_state) as f:
+            s = json.load(f)
+        s["rules"] = [{"on": "run", "match": "Fix round", "status": "working"}]
+        write(self.hc_state, json.dumps(s))
+
+    def test_approved_pr_asks_once_and_fix_needs_yes(self):
+        self.failing()
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["kind"], out["task"], out["pr"]),
+                         ("ask", "push_clears_approval", "T1", URL % 1))
+        self.assertTrue(out["say"])
+        w = self.sidecar(1)
+        self.assertEqual(w["handled_shas"], [SHA, "ask:" + SHA])
+        self.assertEqual((w["stage"], w["stage_event"]["event"]), ("fix_needed", "checks_failed"))
+        # The same head asks no more: a "no" is not asked again at once.
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        code, _, err = self.e.hsk("fix", self.tasks, "T1")
+        self.assertEqual(code, 1)
+        self.assertIn("--yes", err)
+        self.assertEqual(self.hc_runs(), [])
+        self.agent_starts()
+        code, out, err = self.e.hsk("fix", self.tasks, "T1", "--yes")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out["event"], out["fix_round"]), ("started", 1))
+        self.assertEqual(len(self.hc_runs()), 1)
+        self.assertEqual(self.task(1).get("status"), "running")
+        self.assertEqual(self.sidecar(1).get("extra_fix_rounds", 0), 0)  # --yes below the cap grants nothing
+
+    def test_a_new_head_asks_again(self):
+        self.failing()
+        self.assertEqual(self.watch("--once")["event"], "ask")
+        import tasks
+        tf = tasks.TasksFile(self.tasks)
+        watch.mark_kit_push(tf, tf.task("T1"))
+        self.failing(headRefOid=NEW_SHA)
+        out = self.watch("--once")
+        self.assertEqual(out["event"], "ask")
+        self.assertIn("ask:" + NEW_SHA, self.sidecar(1)["handled_shas"])
+
+    def test_latest_reviews_decide_when_the_decision_is_empty(self):
+        self.failing(reviewDecision=None, latestReviews=[fake_gh.review("ana")])
+        self.assertEqual(self.watch("--once")["event"], "ask")
+        self.tasksfile([waiting(1)])
+        self.set_sidecar(1, handled_shas=[], stage="checks", stage_event=None)
+        self.failing(reviewDecision=None, latestReviews=[fake_gh.review("ana"),
+                                                         fake_gh.review("bo", "CHANGES_REQUESTED")])
+        self.assertEqual(self.watch("--once")["event"], "checks_failed")
+
+    def test_a_push_that_keeps_approvals_is_a_plain_failure(self):
+        self.failing(rules={"branchProtectionRule": {"dismissesStaleReviews": False}, "rules": []})
+        self.assertEqual(self.watch("--once")["event"], "checks_failed")
+
+    def test_an_unapproved_pr_is_a_plain_failure(self):
+        self.failing(reviewDecision="REVIEW_REQUIRED")
+        self.assertEqual(self.watch("--once")["event"], "checks_failed")
+
+    def test_a_repeated_pr_rule_failure_asks(self):
+        self.failing(contexts=self.green())
+        event = {"event": "pr_rule_failed", "task": "T1", "why": "no description", "pr": URL % 1}
+        self.set_sidecar(1, head_sha=SHA, stage="fix_needed", stage_event=event)
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["kind"]), ("ask", "push_clears_approval"))
+        self.assertEqual(self.watch("--once")["event"], "pending")
+
+    def test_cleared_by_push_rule(self):
+        class Forge:
+            def __init__(self, value):
+                self.value = value
+
+            def cleared_by_push(self, url):
+                if isinstance(self.value, Exception):
+                    raise self.value
+                return self.value
+        self.assertIs(watch.cleared_by_push(None, Forge(None), URL % 1), True)
+        self.assertIs(watch.cleared_by_push(None, Forge(False), URL % 1), False)
+        self.assertIs(watch.cleared_by_push(None, Forge(watch.forges.ForgeError("x")), URL % 1), True)
+        self.assertIs(watch.cleared_by_push({"cleared_by_push": False}, None, URL % 1), False)
+        self.assertIs(watch.cleared_by_push({"cleared_by_push": True}, Forge(False), URL % 1), True)
+
+
 if __name__ == "__main__":
     unittest.main()

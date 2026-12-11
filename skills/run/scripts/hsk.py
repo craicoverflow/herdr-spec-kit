@@ -12,6 +12,7 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk coordinator [--effort <level>]              the shell line that starts the person's lean coordinator
     hsk watch <tasks-file> [--once]                 poll waiting PRs (no tokens) until an event needs the coordinator
     hsk pr-rule <tasks-file> T<n>                   run the pr.md rule once, in a fresh agent, on a green PR
+    hsk fix <tasks-file> T<n> [--yes]               one fix round on a PR whose checks or pr.md turn failed
 
 Exit codes: 0 ok, 1 usage or a refused step, 2 bad config, 3 the agent or gate failed (see output).
 """
@@ -770,6 +771,9 @@ def cmd_wait(a, cfg):
     elif ev == "dialog" and r.get("kind") != "permission":
         tset(a.file, a.id, status="blocked")
         r.update(branch_note(tf, t))
+    elif ev in ("exited", "silent", "timeout") and driver.fixing(tf, t):
+        # A fix round on a pushed PR: never the pre-push ladder.
+        r = driver.fix_failed(a.file, a.id, ev, {"exited": "exit", "silent": "fail", "timeout": "timeout"}[ev])
     elif ev in ("exited", "silent", "timeout"):
         result = {"exited": "exit", "silent": "fail", "timeout": "timeout"}[ev]
         r = {"event": "failed", "reason": ev, "result": result,
@@ -947,6 +951,9 @@ def escalate(path, tid, cfg, cls, triage_path):
 def cmd_settle(a, cfg):
     tf, t = load(a.file, a.id)
     o = tf.obj(t)
+    if driver.fixing(tf, t):
+        out(driver.settle_fix(a.file, a.id))
+        return 0
     if a.gate_result:
         out(pass_task(a.file, a.id) if a.gate_result == "pass" else fail_task(a.file, a.id, cfg, "fail"))
         return 0
@@ -999,7 +1006,16 @@ def cmd_pr_rule(a, cfg):
     return 0
 
 
+def cmd_fix(a, cfg):
+    out(driver.fix(a.file, a.id, cfg, yes=a.yes))
+    return 0
+
+
 def cmd_triage(a, cfg):
+    tf, t = load(a.file, a.id)
+    if driver.fixing(tf, t):
+        out(driver.fix_failed(a.file, a.id, a.result, a.result))
+        return 0
     out(triage(a.file, a.id, cfg, a.result))
     return 0
 
@@ -1719,6 +1735,12 @@ def parser():
     s.add_argument("file")
     s.add_argument("id")
     s.set_defaults(fn=cmd_pr_rule)
+    s = sub.add_parser("fix", help="one fix round on a PR whose checks or pr.md turn failed; --yes on the person's yes")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.add_argument("--yes", action="store_true",
+                   help="the person said yes: push to an approved PR, or grant one round past the cap")
+    s.set_defaults(fn=cmd_fix)
     s = sub.add_parser("answer", help="send the person's answer (stdin) to a blocked task's agent; it runs again")
     s.add_argument("file")
     s.add_argument("id")
