@@ -21,15 +21,19 @@ programs). Report its errors as blockers and do not re-check them by hand.
    that a row names a task).
 2. Each brief stands alone: it names no spec or plan file.
 3. Each gate exercises the behaviour, and rests on an exit code the repo controls.
-4. Each task is small enough to start; tasks that ship as one PR share a `worker`.
-5. The plan follows the profiles' `## Plan` rules, and their `## Build` rules reached the briefs.
-6. **Round 1 only: the sizing check.** Do not re-judge the tier. For each brief's `## Sizing` card,
+4. Each `verify cmd:` asserts an expected value. Flag as a **blocker** one that can exit 0 without that
+   value being observed, for example on empty output, or against an unexpected environment where the
+   value is absent. A bare listing command is a blocker; `... -o name | grep -q .` or a `jq -e`
+   assertion is not.
+5. Each task is small enough to start; tasks that ship as one PR share a `worker`.
+6. The plan follows the profiles' `## Plan` rules, and their `## Build` rules reached the briefs.
+7. **Round 1 only: the sizing check.** Do not re-judge the tier. For each brief's `## Sizing` card,
    check its facts against the brief: is D really 0 (is the design settled)? Is V right (does a
    `cmd:` gate exercise the behaviour, or only lint)? Are S, R, N and C right? Flag a missing card, a
    card off the mapping with no `override:`, an `override:` whose reason does not hold, and `high`,
    `xhigh` or `max` with no one-line reason. Each is a suggestion (task ID and evidence, and the
    factor's new value) unless it breaks a plan rule.
-7. Rounds after the first skip check 6: re-check only what the earlier blockers named.
+8. Rounds after the first skip check 7: re-check only what the earlier blockers named.
 
 A blocker would make a worker build the wrong thing, fail its gate for a reason it cannot fix, or
 stop and ask. Everything else is a suggestion.
