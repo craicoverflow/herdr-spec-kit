@@ -1,7 +1,12 @@
 # The `pr` gate: a machine-local definition of done
 
-A task with `gate pr` is done when a rule you write on your own machine says it is. The kit ships
-the contract for that rule, not the rule itself. Your definition of done stays out of the repo.
+A task with `gate pr` is done when its PR's CI checks pass. `hsk watch` follows the checks without
+an agent, so plain CI gating needs no rule file at all.
+
+You can add an optional rule, `pr.md`, for what CI cannot check: say, "the description says what
+changed and why". It runs once, after the checks are green, in a fresh agent started by
+`hsk pr-rule`. It is never a CI wait. The kit ships the contract for that rule, not the rule itself.
+Your rule stays out of the repo.
 
 ## Where the rule lives
 
@@ -41,48 +46,50 @@ gate_override: ~/rules/release-day.md
 Each file is plain text, in Markdown if you like. Name it `pr.md` (a session override can have any name). The
 kit does not read a YAML file. Nothing is loaded from a `pr.yaml`, so a file with that name does nothing.
 
-If no file exists, the run skill does not invent a rule. It marks the task `waiting` and tells you. A session
-override that names a missing file does the same: it never falls back to a weaker rule.
+If no file exists, there is no extra check: green checks finish the task. A session override that names a
+missing file is reported as missing, never replaced by a weaker rule.
 
 ## What the run skill does with it
 
-When a task's agent reports done and its handoff names a PR URL, `hsk settle`:
+1. The worker pushes and opens the PR, then ends. `hsk settle` records the URL as `pr <url>` and sets
+   the task `waiting`.
+2. `hsk watch` polls the PR's checks. When they are all green and a `pr.md` applies, it stops with
+   `pr_rule_ready`. With no `pr.md`, the task is done.
+3. `hsk pr-rule <tasks-file> T<n>` checks out the task's branch, starts one fresh agent and sends it
+   the rule, with every `{pr}` replaced by the URL. The message tells it the checks are already
+   green, and not to wait, poll, comment or merge. While it runs, the task is `running`, so nothing
+   else uses that repo.
+4. The agent answers once with `hsk finish <tasks> T<n> --gate pass|fail`, the reason on stdin.
+   `hsk pr-rule` then ends the agent and puts the repo back on its branch.
 
-1. Records the URL as `pr <url>` in the tasks file.
-2. Reads the rule file chosen by the lookup above and replaces every `{pr}` with the URL.
-3. Sends the text to the same agent with `hc send`.
+What `hsk pr-rule` prints:
 
-Then `hsk wait` waits for the agent's answer, `hsk finish <tasks> T<n> --gate pass|fail` with the
-reason on stdin, which writes `T<n>-gate.md` beside the handoff. The coordinator treats it as a claim,
-checks the PR state itself where it can (for example with `gh pr view`), and runs
-`hsk settle --gate-result pass|fail`.
+| Event | When | Task after |
+|---|---|---|
+| `checks_passed` | the rule passed | `done` |
+| `pr_rule_failed` | the rule failed, timed out or the agent exited, with nothing pushed | `waiting`, stage `fix_needed` |
+| `fix_pushed` | the agent pushed a commit | `waiting`; `hsk watch` follows the new commit's checks |
+| `repo_busy` | another task is running in the same repo | unchanged; `hsk watch` offers it again later |
+| `merged` | the PR was merged during the turn | `done` |
+| `blocked` | the PR is not on the task's branch (an adopted or fork PR) | `blocked`; you handle it |
 
-The wait is bounded by `[gates.pr] timeout_minutes` in `~/.config/herdr-spec-kit/config.toml`
-(default 120). If the agent does not reply in time, the attempt fails and the run skill sends it to
-triage, with no same-agent retry.
-
-The agent gives one answer for the gate: pass, or fail and why. If your rule asks the agent to
-keep checking for a long time, that is a long-running rule. A rule that ran 90 seconds against a stub `gh` showed as
-`working` in `hc wait` the whole time (see [e2e-review-report.md](e2e-review-report.md)); a rule that runs for an hour
-is untested, so keep the rule short, or split it up.
+The turn is capped by `[gates.pr] timeout_minutes` in `~/.config/herdr-spec-kit/config.toml`
+(default 120). Keep the rule short: one read of the PR, one answer.
 
 ## A sample rule
 
-Copy this to `~/.config/herdr-spec-kit/gates/pr.md` and change it to your own definition of done:
+Copy this to `~/.config/herdr-spec-kit/gates/pr.md` and change it to your own check:
 
 ```text
-The PR at {pr} is ready when all of these hold:
+The CI checks on {pr} have already passed. Check this once, by reading the PR:
 
-- Every review comment is resolved, or answered with a reason. Check this on GitHub.
-- The CI checks on the PR are green.
-- The PR has an approving review from a reviewer on the team.
+- The description says what changed and why.
+- No unrelated files are changed.
 
-Check the last two with `gh pr view {pr} --json reviewDecision,statusCheckRollup` (the decision must be
-`APPROVED`, and every check must be `SUCCESS`), and fix anything that fails. Loop until they hold, or
-until you cannot make progress.
+Read it with `gh pr view {pr}` and `gh pr diff {pr} --name-only`.
 
-When the PR is ready, reply with exactly:  gate: pass
-If you cannot get there, reply with:       gate: fail <one line why>
+If both hold, report: gate: pass
+If not, report: gate: fail <one line why>
 ```
 
 A fuller example for GitHub's `gh`, to copy as is, is [examples/gates/pr.md](../examples/gates/pr.md). The kit never loads it.
@@ -93,6 +100,8 @@ A fuller example for GitHub's `gh`, to copy as is, is [examples/gates/pr.md](../
 - Say how to check each condition, with a command the agent can run. A rule that only says "it is ready"
   gets an agent guessing.
 - End with the two exact reply forms, `gate: pass` and `gate: fail <why>`. The run skill looks for them.
+- Check something CI cannot. Do not ask the agent to wait for checks, poll, comment on or merge the PR:
+  the checks are already green when the rule runs.
 - Do not put a secret or a token in the rule. It is read by an agent and sent to its terminal.
 - Keep the rule on your machine. It can hold employer-specific commands and endpoints, so it does not belong in
   this repo.

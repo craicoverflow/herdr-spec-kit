@@ -36,16 +36,16 @@ The ladder, the hand-over and the cost rules are inside `hsk`; `docs/run.md` exp
 Each pass starts with `tasks next <file>`. Act on `state`:
 
 - `ready`: `hsk dispatch <file> <task>`.
-- `running` (a resume): start `hsk wait <file> <task>` in the background.
+- `running` (a resume): start `hsk wait <file> <task>` in the background, unless an `hsk pr-rule` you
+  started for it still runs: then wait for that command to wake you.
 - `blocked`: tell the person which task and why (the handoff's Status line and reason). Stop. When
   they answer: if the task has a `term`, pipe their words unedited to `hsk answer <file> T<n>` and
   start `hsk wait`; if it has none (a trust block), `tasks set <file> T<n> status=pending` and loop.
-- `wait`: tell the person what is waiting. For each `merge_pending` entry, check its PR with the
-  forge CLI; if any are merged, `tasks next <file> --merged <ids>` and continue. For each
-  `verify_pending` entry whose PR is merged (on `pr: null`, ask the person), run
-  `tasks verify <file> T<n>` in the background. Exit 5: `tasks set <file> T<n> status=blocked`, give
-  the person the log path, never read it. When they say it is fixed, `tasks verify` again; on a pass,
-  `status=done`. If nothing was merged, stop.
+- `wait`: for each `verify_pending` entry whose task has `merged` (`tasks get <file> T<n>`; on
+  `pr: null`, ask the person), run `tasks verify <file> T<n>` in the background. Exit 5:
+  `tasks set <file> T<n> status=blocked`, give the person the log path, never read it. When they say it
+  is fixed, `tasks verify` again; on a pass, `status=done`. Otherwise start `hsk watch <file>` in the
+  background and end your turn (see PRs).
 - `complete`: `hsk cost <prefix> --freeze --phase run --text` and show its output (`<prefix>` is the
   tasks file's name without `-tasks.md`). Report tasks done, `attempts` per task and PR URLs. If
   `unaccepted` is not empty, ask whether the person accepts those tasks; on an explicit yes,
@@ -58,21 +58,44 @@ per event. Never add `sleep`, a loop or a second wait.
 
 | From | `event` | Do |
 |---|---|---|
-| dispatch | `started` | if it has a `say` line, tell the person once per run. Start `hsk wait` |
+| dispatch, fix | `started` | if it has a `say` line, tell the person once per run. Start `hsk wait` |
 | dispatch | `trust` | tell the person its `say` line. Stop. |
 | any | `dialog` | see Dialogs |
 | wait | `done` | `hsk settle <file> T<n>` |
 | wait | `blocked` | tell the person `why`. Stop. |
 | wait | `over_budget` | tell the person its `say` line, start `hsk wait` again |
 | wait | `failed` | run its `next` command |
-| wait | `gate_pass`, `gate_fail` | the worker's claim on a `pr` gate: confirm the PR state with the forge CLI where you can, then `hsk settle <file> T<n> --gate-result pass\|fail` |
 | settle, triage | `pass` | loop |
-| settle | `gate_sent`, `retry` | start `hsk wait` |
+| settle | `retry` | start `hsk wait` |
 | settle, triage | `escalated` | tell the person the class and what `reset` did (`backup`, `untracked`, or `reason`), start `hsk wait` |
-| settle, triage | `blocked` | tell the person `why` (and `class`, `triage` path). Stop. |
-| settle | `waiting` | tell the person `why`. For a manual gate, when they confirm it passed, `hsk settle <file> T<n> --gate-result pass`. |
+| settle, triage, pr-rule, fix | `blocked` | tell the person `why` (and `class`, `triage` path). Stop. |
+| settle | `waiting` | a `pr` gate (it has `pr`), or a fix round that pushed: loop. Otherwise tell the person `why`; for a manual gate, when they confirm it passed, `hsk settle <file> T<n> --gate-result pass`. |
 
 Run `hsk settle` and `hsk triage` in the background too: they run the gate or the triage agent.
+
+## PRs
+
+A `pr` gate task is `waiting` once its worker pushed. `hsk watch <file>` polls its PR at no token cost
+and returns one event. Start `hsk watch`, `hsk pr-rule` and `hsk fix` with the background option and
+end your turn.
+
+| `event` | Do |
+|---|---|
+| `checks_passed`, `merged`, `fix_pushed` | loop |
+| `pr_rule_ready` | `hsk pr-rule <file> T<n>`. It runs one agent turn and returns its own event. Never `hsk wait` or `hsk settle` it |
+| `checks_failed`, `pr_rule_failed` | `hsk fix <file> T<n>` |
+| `repo_busy` | loop: `hsk watch` brings the task back when its repo is free |
+| `ask` (`push_clears_approval`) | tell the person its `say` line. Only on their explicit yes, `hsk fix <file> T<n> --yes` |
+| `no_checks`, `closed`, `head_moved`, `conflict` | tell the person its `say` line (or the event and PR). Stop |
+| `none` | nothing is left to watch: tell the person what is waiting. Stop. Do not loop |
+
+`hsk fix` returns `started`: a fix round is a normal worker, so `hsk wait`, then `hsk settle`. A
+`blocked` with `why: fix_round_cap` is like `ask`: tell the person, and run `--yes` only on their yes.
+A failed fix round blocks; it never retries, triages or escalates.
+
+Unblocking a PR task: when the person says go on after `no_checks`, `closed` or a `head_moved` they
+accept, run `tasks set <file> T<n> status=waiting` for an open PR or `status=done` for a merged one.
+Never `pending` for a task with a PR. A blocked PR that is not on the task's branch is the person's to fix.
 
 ## Dialogs
 
@@ -103,7 +126,9 @@ you are (`running`: start `hsk wait`). Suggest a `/clear` only when you stop at 
 
 ## Red flags
 
-- Merging, approving, or marking anything accepted on the person's behalf.
+- Merging, approving, or marking anything accepted on the person's behalf. Running `gh pr merge`.
+- `hsk fix --yes` without the person's explicit yes.
+- Reading CI logs, or waiting on a PR with a forge CLI instead of `hsk watch`.
 - Answering a dialog, `esc`, or `hc send --force`, except a permission prompt the person's rules allow.
 - Starting, messaging or ending a task's agent with `hc` yourself instead of `hsk`.
 - Sending `/effort` to any agent: it changes the person's default. `hsk` starts a new process instead.

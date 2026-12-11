@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1187,6 +1188,75 @@ class Verify(unittest.TestCase):
         self.assertEqual((code, out["exit"]), (5, 124))
 
 
+class TasksLock(unittest.TestCase):
+    """Writes take plans/.<prefix>.tasks.lock and re-read the file, so concurrent writers both land."""
+
+    def popen(self, *args):
+        return subprocess.Popen([sys.executable, SCRIPT] + list(args), stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, encoding="utf-8")
+
+    def test_set_during_verify_keeps_both(self):
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · verify cmd:echo go; sleep 1 · status done", checked=True)
+                     + line(2, "repo . · tier haiku · gate pr · status pending"))
+        v = self.popen("verify", fx.path, "T1")
+        # Wait until verify has read the file and started its command, so `set` lands mid-run.
+        log = os.path.join(fx.plans, "x-handoffs", "T1-verify.log")
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            if os.path.isfile(log) and os.path.getsize(log) > 0:
+                break
+            time.sleep(0.05)
+        code, _, err = run("set", fx.path, "T1", "pr=https://x/pull/1", "attempts=+haiku")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(v.wait(30), 0, v.stderr.read())
+        v.stdout.close()
+        v.stderr.close()
+        _, t, _ = run("get", fx.path, "T1")
+        self.assertEqual(t["pr"], "https://x/pull/1")
+        self.assertEqual(t["attempts"], ["haiku"])
+        self.assertIsNotNone(t["verified"])
+        self.assertTrue(fx.text().endswith("status pending\n"))
+
+    def test_different_tasks_at_once(self):
+        body = "".join(line(n, "repo . · tier haiku · gate pr · status pending") for n in range(1, 9))
+        fx = Fixture(self, body)
+        procs = [self.popen("set", fx.path, "T%d" % n, "pr=https://x/pull/%d" % n) for n in range(1, 9)]
+        for p in procs:
+            self.assertEqual(p.wait(30), 0, p.stderr.read())
+            p.stdout.close()
+            p.stderr.close()
+        for n in range(1, 9):
+            _, t, _ = run("get", fx.path, "T%d" % n)
+            self.assertEqual(t["pr"], "https://x/pull/%d" % n)
+
+    def test_lock_file_beside_tasks_file(self):
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · status pending"), prefix="demo")
+        lock = os.path.join(fx.plans, ".demo.tasks.lock")
+        self.assertFalse(os.path.exists(lock))
+        self.assertEqual(run("set", fx.path, "T1", "pr=https://x/pull/1")[0], 0)
+        self.assertTrue(os.path.isfile(lock))
+
+    def test_tf_and_t_see_merged_line(self):
+        sys.path.insert(0, os.path.dirname(SCRIPT))
+        try:
+            import tasks
+        finally:
+            sys.path.pop(0)
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · status pending"))
+        tf = tasks.TasksFile(fx.path)
+        t = tf.task("T1")
+        self.assertEqual(run("set", fx.path, "T1", "pr=https://x/pull/1")[0], 0)
+        with open(fx.path, encoding="utf-8", newline="") as f:
+            text = f.read()
+        with open(fx.path, "w", encoding="utf-8", newline="") as f:
+            f.write("<!-- note -->\n" + text)
+        tf.update("T1", lambda ln: ln.put("verified", "2026-12-11T00:00:00Z"))
+        self.assertEqual(t.get("pr"), "https://x/pull/1")
+        self.assertEqual(t.get("verified"), "2026-12-11T00:00:00Z")
+        self.assertEqual(tf.raw[t.index], t.render())
+        self.assertTrue(fx.text().startswith("<!-- note -->\n---"))
+
+
 class Cost(unittest.TestCase):
     SESSION = "11111111-2222-3333-4444-555555555555"
 
@@ -1202,7 +1272,7 @@ class Cost(unittest.TestCase):
         self.state = os.path.join(self.fx.root, "state")
         os.makedirs(os.path.join(self.cfg, "projects", "-some-slug"))
         self.conf = os.path.join(self.fx.root, "config.toml")
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC", "CLAUDE_CODE_USE"))}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC", "CLAUDE_CODE_USE", "HSK"))}
         self.env.update(CLAUDE_CONFIG_DIR=self.cfg, XDG_STATE_HOME=self.state, HSK_CONFIG=self.conf)
         self.ledger = os.path.join(self.state, "herdr-spec-kit", "ledger.jsonl")
 
@@ -1538,8 +1608,106 @@ class Sizing(unittest.TestCase):
         self.assertEqual((out["kind"], out["advisor"], out["budget"]), ("refactor", "opus", 0.07))
 
 
+class MergeKeys(unittest.TestCase):
+    BASE = "repo . · tier haiku · gate pr · "
+
+    def fixture(self):
+        body = (
+            line(1, self.BASE + "status done · pr https://x/1", checked=True)
+            + line(2, "needs T1@merged · " + self.BASE + "status pending")
+        )
+        return Fixture(self, body)
+
+    def test_set_merged(self):
+        fx = self.fixture()
+        code, out, err = run("set", fx.path, "T1", "merged=now")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out["changed"]["merged"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        code, task, err = setget(fx.path, "T1", "merged=2026-12-11T10:00:00Z")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(task["merged"], "2026-12-11T10:00:00Z")
+        code, _, err = run("set", fx.path, "T1", "merged=yesterday")
+        self.assertEqual(code, 1)
+        self.assertIn("merged must be now or", err)
+        _, task, _ = setget(fx.path, "T1", "merged=")
+        self.assertIsNone(task["merged"])
+
+    def test_set_merge_sha(self):
+        fx = self.fixture()
+        for oid in ("abc1234", "a" * 40):
+            code, task, err = setget(fx.path, "T1", "merge_sha=" + oid)
+            self.assertEqual((code, task["merge_sha"]), (0, oid), err)
+        for bad in ("abc12", "g" * 7, "a" * 41):
+            code, _, err = run("set", fx.path, "T1", "merge_sha=" + bad)
+            self.assertEqual(code, 1, bad)
+            self.assertIn("merge_sha", err)
+        _, task, _ = setget(fx.path, "T1", "merge_sha=")
+        self.assertIsNone(task["merge_sha"])
+        # Runner keys are appended in RUNNER_KEYS order: merged before merge_sha.
+        run("set", fx.path, "T1", "merge_sha=abc1234", "merged=now")
+        ln = [x for x in fx.text().splitlines() if "· T1 ·" in x][0]
+        self.assertLess(ln.index("· merged "), ln.index("· merge_sha "))
+
+    def test_next_reads_recorded_merged(self):
+        fx = self.fixture()
+        _, out, _ = run("next", fx.path)
+        self.assertEqual(out["state"], "wait")
+        self.assertEqual(out["merge_pending"], [{"id": "T2", "needs": "T1", "pr": "https://x/1"}])
+        run("set", fx.path, "T1", "merged=now")
+        _, out, _ = run("next", fx.path)
+        self.assertEqual((out["state"], out["task"]["id"], out["merge_pending"]), ("ready", "T2", []))
+
+    def test_next_merged_flag_persists(self):
+        fx = self.fixture()
+        code, out, err = run("next", fx.path, "--merged", "T1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out["state"], out["task"]["id"]), ("ready", "T2"))
+        _, task, _ = run("get", fx.path, "T1")
+        self.assertRegex(task["merged"] or "", r"^\d{4}-")
+        # An existing merged time is kept.
+        run("set", fx.path, "T1", "merged=2026-12-11T10:00:00Z")
+        run("next", fx.path, "--merged", "T1")
+        _, task, _ = run("get", fx.path, "T1")
+        self.assertEqual(task["merged"], "2026-12-11T10:00:00Z")
+
+    def test_obj_fields(self):
+        fx = Fixture(self, line(1, self.BASE + "merge auto · after_merge main_ci · status pending"))
+        _, task, _ = run("get", fx.path, "T1")
+        self.assertEqual((task["merge"], task["after_merge"], task["merged"], task["merge_sha"]),
+                         ("auto", "main_ci", None, None))
+
+    def test_board_drops_pr_wait_once_merged(self):
+        fx = self.fixture()
+        env = dict(os.environ, XDG_STATE_HOME=os.path.join(fx.root, "state"),
+                   CLAUDE_CONFIG_DIR=os.path.join(fx.root, "c"))
+
+        def t2_line():
+            p = subprocess.run([sys.executable, SCRIPT, "board", fx.path],
+                               capture_output=True, text=True, env=env)
+            return [x for x in p.stdout.splitlines() if x.startswith("T2")][0]
+
+        self.assertIn("PR https://x/1", t2_line())
+        run("set", fx.path, "T1", "merged=now")
+        self.assertNotIn("PR", t2_line())
+
+    def test_lint(self):
+        def lint(seg):
+            fx = Fixture(self, line(1, self.BASE + seg + " · status pending"), status="draft", briefs=(1,))
+            code, out, _ = run("lint", fx.path)
+            return code, out["errors"]
+
+        for ok in ("merge never", "merge ask", "merge auto", "after_merge none", "after_merge main_ci",
+                   "merge auto · after_merge main_ci"):
+            self.assertEqual(lint(ok), (0, []), ok)
+        for bad, msg in (("merge sometimes", "bad merge"), ("after_merge later", "bad after_merge"),
+                         ("merge", "bad merge")):
+            code, errors = lint(bad)
+            self.assertEqual(code, 2, bad)
+            self.assertTrue(any(msg in e for e in errors), errors)
+
+
 class Board(unittest.TestCase):
-    SESSION = "99999999-2222-3333-4444-555555555555"
+    SESSION ="99999999-2222-3333-4444-555555555555"
 
     def setUp(self):
         body = (
@@ -1595,6 +1763,32 @@ class Board(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(lines), 7)
         self.assertEqual(lines[2], "T2  running  sonnet:high  $-  ctx -%")
+
+    def test_waiting_task_shows_session_cost_and_watch_summary(self):
+        s2, s3 = "88888888-2222-3333-4444-555555555555", "77777777-2222-3333-4444-555555555555"
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · status waiting · pr https://x/pull/42 · session " + s2)
+                     + line(2, "repo . · tier haiku · gate pr · status waiting · pr https://x/pull/43 · session " + s3)
+                     + line(3, "repo . · tier haiku · gate pr · status waiting · pr https://x/pull/44"), prefix="demo")
+        base = os.path.join(self.state, "herdr-spec-kit")
+        os.makedirs(os.path.join(base, "sessions"))
+        for s, c in ((s2, 0.4), (s3, 0.7)):
+            with open(os.path.join(base, "sessions", s + ".json"), "w") as f:
+                json.dump({"cost": c, "context_pct": 20}, f)
+        with open(os.path.join(base, "ledger.jsonl"), "w") as f:
+            f.write(json.dumps({"spec": "demo", "task": "T2", "dollars": 0.25}) + "\n")
+        hand = os.path.join(fx.plans, "demo-handoffs")
+        os.makedirs(hand)
+        with open(os.path.join(hand, ".T1.watch.json"), "w") as f:
+            json.dump({"stage": "checks", "summary": "PR #42: checks 4/6, review required, polled 1m ago"}, f)
+        with open(os.path.join(hand, ".T3.watch.json"), "w") as f:
+            f.write("{not json")
+        p = subprocess.run([sys.executable, SCRIPT, "board", fx.path], capture_output=True, text=True, env=self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.splitlines()[1:], [
+            "T1  waiting  haiku  $0.40  ctx 20%  PR #42: checks 4/6, review required, polled 1m ago",
+            "T2  waiting  haiku  $0.25  ctx -%  PR https://x/pull/43",
+            "T3  waiting  haiku  $-  ctx -%  PR https://x/pull/44",
+        ])
 
     def test_budget_ratio_and_run_header(self):
         base = os.path.join(self.state, "herdr-spec-kit")

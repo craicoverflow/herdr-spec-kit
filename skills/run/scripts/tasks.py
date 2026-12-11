@@ -13,6 +13,11 @@ valueless flags `carry` and `clear` (force context carry-over or a fresh context
 a launch flag ("task": on only for `code on`; true: on unless `code off`; false: never). Runner key `verified` (a time, `set ... verified=now`) records that the check passed;
 `next` lists done tasks with `verify` and no `verified` in `verify_pending` and returns `wait` while any remain.
 
+A task line may carry `merge never|ask|auto` (the planner's merge policy for its PR) and `after_merge none|main_ci`
+(what to wait for once merged). Runner keys `merged` (a time, `set ... merged=now`) and `merge_sha` (the merge
+commit, 7 to 40 hex characters) record a merge. A recorded `merged` satisfies `needs T<n>@merged` for good;
+`next --merged T4,T7` also counts those IDs as merged and records `merged=now` on any that lack it.
+
 `board` prints one text line per task, read-only: `T<n>  <status>  <tier:effort>  $<cost>  ctx <pct>%  <waiting on>`.
 Cost is the task's ledger dollars plus, for the running task, its status-line session cost
 ($XDG_STATE_HOME/herdr-spec-kit/sessions/<session>.json, following `/clear` to new sessions) minus the ledger
@@ -46,6 +51,7 @@ JSON goes to stdout, errors to stderr. Exit codes: 0 ok, 1 usage error or unknow
 
 import argparse
 import datetime
+import fcntl
 import glob
 import json
 import math
@@ -61,8 +67,10 @@ import time
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
-KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "carry", "clear", "code")
-RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "verified")
+KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "carry", "clear", "code", "merge", "after_merge", "merged", "merge_sha")
+RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "verified", "merged", "merge_sha")
+MERGE_POLICIES = ("never", "ask", "auto")
+AFTER_MERGE = ("none", "main_ci")
 TRIAGE_CLASSES = ("brief", "environment", "flaky", "capability")
 STATUSES = ("pending", "running", "waiting", "done", "accepted", "blocked")
 PASSED = ("done", "accepted")
@@ -72,6 +80,7 @@ TIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
 CHECKBOX_RE = re.compile(r"^- \[( |x)\] ")
 ID_RE = re.compile(r"^T(\d+)$")
+OID_RE = re.compile(r"^[0-9a-f]{7,40}$")
 WORKER_RE = re.compile(r"^W\d+$")
 NEED_RE = re.compile(r"^T(\d+)(?:@(pr-ready|merged))?$")
 LINK_RES = (re.compile(r"^\[\[.+-briefs/T(\d+)\]\]$"), re.compile(r"^\[\[.+-plan#Task (\d+)\]\]$"))
@@ -323,6 +332,10 @@ class TasksFile:
             "carry": t.find("carry") is not None,
             "clear": t.find("clear") is not None,
             "code": t.get("code") or None,
+            "merge": t.get("merge"),
+            "after_merge": t.get("after_merge"),
+            "merged": t.get("merged") or None,
+            "merge_sha": t.get("merge_sha") or None,
             "elapsed_seconds": int((now_utc() - st).total_seconds()) if st else None,
             "spec": self.doc_path("specs", "-spec.md"),
             "plan": self.doc_path("plans", "-plan.md"),
@@ -332,18 +345,60 @@ class TasksFile:
             "handoff_exists": os.path.isfile(handoff),
         }
 
-    def write_line(self, t):
-        self.raw[t.index] = t.render()
-        fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=".tasks-", suffix=".tmp")
+    def lock_path(self):
+        return os.path.join(self.dir, ".%s.tasks.lock" % self.prefix)
+
+    def update(self, tid, fn):
+        """Run fn(line) on the task's line as it is on disk now, and write the file, all under an
+        exclusive lock on plans/.<prefix>.tasks.lock: a write made meanwhile by another process (a
+        long verify, the coordinator) is kept, not overwritten from the copy read at start. Then
+        refresh self.raw and the task lines so callers holding tf and its tasks see the result."""
+        fd = os.open(self.lock_path(), os.O_RDWR | os.O_CREAT, 0o644)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-                f.write("\n".join(self.raw))
-            shutil.copymode(self.path, tmp)
-            os.replace(tmp, self.path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-            raise
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                with open(self.path, encoding="utf-8", newline="") as f:
+                    raw = f.read().split("\n")
+            except OSError as e:
+                raise Usage("cannot read %s: %s" % (self.path, e.strerror))
+            fresh = {}
+            for i, l in enumerate(raw):
+                if CHECKBOX_RE.match(l):
+                    ln = TaskLine(i, l)
+                    if ln.id is not None and ln.id not in fresh:
+                        fresh[ln.id] = ln
+            if tid not in fresh:
+                raise Usage("unknown task %s in %s" % (tid, self.path))
+            target = fresh[tid]
+            fn(target)
+            raw[target.index] = target.render()
+            tmp_fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=".tasks-", suffix=".tmp")
+            try:
+                with os.fdopen(tmp_fd, "w", encoding="utf-8", newline="") as f:
+                    f.write("\n".join(raw))
+                shutil.copymode(self.path, tmp)
+                os.replace(tmp, self.path)
+            except BaseException:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+                raise
+        finally:
+            os.close(fd)  # releases the lock
+        self.raw = raw
+        for id_, ln in fresh.items():
+            t = self.by_id.get(id_)
+            if t is not None:
+                t.index, t.cr, t.checked, t.segments = ln.index, ln.cr, ln.checked, ln.segments
+        return self.by_id.get(tid, target)
+
+    def write_line(self, t):
+        """Write t's line as it is in memory (a copy, not a replay: prefer update)."""
+        segments, checked = list(t.segments), t.checked
+
+        def copy(ln):
+            ln.segments, ln.checked = segments, checked
+
+        self.update(t.id, copy)
 
 
 def emit(obj):
@@ -368,6 +423,11 @@ def cmd_next(tf, merged):
         return 3
     if tf.errors:
         return fail_grammar(tf)
+    # `--merged` is recorded for good, so a later `next` without the flag still sees the merge.
+    stamp = now_utc().strftime(TIME_FMT)
+    for mid in sorted(merged):
+        if mid in tf.by_id and not tf.by_id[mid].get("merged"):
+            tf.update(mid, lambda ln: ln.get("merged") or ln.put("merged", stamp))
     tasks = tf.tasks()
     status = {t.id: t.get("status") for t in tasks}
 
@@ -375,7 +435,9 @@ def cmd_next(tf, merged):
         return [t.id for t in tasks if status[t.id] == s]
 
     def met(nid, kind):
-        return nid in merged if kind == "merged" else status[nid] in PASSED
+        if kind == "merged":
+            return nid in merged or bool(tf.by_id[nid].get("merged"))
+        return status[nid] in PASSED
 
     pending = [t for t in tasks if status[t.id] == "pending"]
     merge_pending = []
@@ -456,46 +518,52 @@ def cmd_set(tf, tid, pairs):
             check_tiers(value[1:] if value.startswith("+") else value)
         elif key == "triage" and value and value not in TRIAGE_CLASSES:
             raise Usage("bad triage class %r (one of %s)" % (value, ", ".join(TRIAGE_CLASSES)))
-        elif key in ("started", "verified") and value:
+        elif key == "merge_sha" and value and not OID_RE.match(value):
+            raise Usage("merge_sha must be a commit id of 7 to 40 hex characters")
+        elif key in ("started", "verified", "merged") and value:
             if value == "now":
                 value = now_utc().strftime(TIME_FMT)
             elif parse_time(value) is None:
                 raise Usage("%s must be now or YYYY-MM-DDTHH:MM:SSZ" % key)
         changes.append((key, value))
 
-    if ("status", "accepted") in changes and t.get("status") not in PASSED:
-        raise Usage("only a done task can be accepted")
     given = {k for k, _ in changes}
     if ("status", "pending") in changes:
         # A pending task has no live attempt: drop the last one's owner, tab, term and start time.
         changes += [(k, "") for k in ("owner", "tab", "term", "started") if k not in given]
-    new_keys = [k for k, v in changes if v and v != "-" and t.find(k) is None]
-    # Existing segments change in place; new ones are appended in RUNNER_KEYS order.
-    for key in RUNNER_KEYS:
-        for k, v in changes:
-            if k != key:
-                continue
-            if k == "attempts" and v.startswith("+"):
-                old = t.get("attempts")
-                v = (old + ">" if old else "") + v[1:]
-            elif k == "attempts" and v == "-":
-                # Undo the last attempt, for a dispatch that never started (a trust dialog).
-                old = t.get("attempts")
-                v = ">".join(old.split(">")[:-1]) if old else ""
-            if k in new_keys:
-                t.segments.append("%s %s" % (k, v))
-                new_keys.remove(k)
-            else:
-                t.put(k, v)
-    t.checked = t.get("status") in PASSED
-    if ("status", "done") in changes:
-        # Record the commit the task passed at: where a later killed attempt is reset to.
-        sha = head_of_branch(tf, t)
-        if sha:
-            t.put("head", sha)
+
+    def apply(t):
+        # Replayed on the line as it is on disk under the lock, so `+` appends to the latest attempts.
+        if ("status", "accepted") in changes and t.get("status") not in PASSED:
+            raise Usage("only a done task can be accepted")
+        new_keys = [k for k, v in changes if v and v != "-" and t.find(k) is None]
+        # Existing segments change in place; new ones are appended in RUNNER_KEYS order.
+        for key in RUNNER_KEYS:
+            for k, v in changes:
+                if k != key:
+                    continue
+                if k == "attempts" and v.startswith("+"):
+                    old = t.get("attempts")
+                    v = (old + ">" if old else "") + v[1:]
+                elif k == "attempts" and v == "-":
+                    # Undo the last attempt, for a dispatch that never started (a trust dialog).
+                    old = t.get("attempts")
+                    v = ">".join(old.split(">")[:-1]) if old else ""
+                if k in new_keys:
+                    t.segments.append("%s %s" % (k, v))
+                    new_keys.remove(k)
+                else:
+                    t.put(k, v)
+        t.checked = t.get("status") in PASSED
+        if ("status", "done") in changes:
+            # Record the commit the task passed at: where a later killed attempt is reset to.
+            sha = head_of_branch(tf, t)
+            if sha:
+                t.put("head", sha)
+
+    t = tf.update(tid, apply)
     if t.get("status") == "running":
         os.makedirs(os.path.dirname(tf.handoff_path(t)), exist_ok=True)
-    tf.write_line(t)
     # Only what changed: the whole task object is `get`.
     keys = [k for k in RUNNER_KEYS if k in given] + (["head"] if ("status", "done") in changes and t.get("head") else [])
     keys += [k for k in ("owner", "tab", "term", "started") if ("status", "pending") in changes and k not in keys]
@@ -749,6 +817,12 @@ def lint(tf, plan=False):
         code = t.get("code")
         if code is not None and code not in ("on", "off"):
             err("bad code %r (on or off)" % code)
+        merge = t.get("merge")
+        if merge is not None and merge not in MERGE_POLICIES:
+            err("bad merge %r (%s)" % (merge, ", ".join(MERGE_POLICIES)))
+        after_merge = t.get("after_merge")
+        if after_merge is not None and after_merge not in AFTER_MERGE:
+            err("bad after_merge %r (%s)" % (after_merge, ", ".join(AFTER_MERGE)))
         if t.checked != (status in PASSED):
             err("box is %s but status is %s; tick the box if and only if status done or accepted"
                 % ("ticked" if t.checked else "unticked", status))
@@ -1427,8 +1501,8 @@ def cmd_verify(tf, tid, timeout):
         print("tasks.py: verify failed for %s (exit %d); log: %s" % (tid, code, log), file=sys.stderr)
         emit({"passed": False, "exit": code, "log": log})
         return 5
-    t.put("verified", now_utc().strftime(TIME_FMT))
-    tf.write_line(t)
+    stamp = now_utc().strftime(TIME_FMT)
+    t = tf.update(tid, lambda ln: ln.put("verified", stamp))
     out = tf.obj(t)
     out.update({"passed": True, "exit": 0, "log": log})
     emit(out)
@@ -1769,10 +1843,12 @@ def ledger_dollars(tf):
 
 def live_cost(tf, t, dollars, seen):
     """(dollars, context percent) of a task: its ledger dollars, plus for a running task its status-line
-    session cost (following /clear) beyond what the ledger already holds."""
+    session cost (following /clear) beyond what the ledger already holds. A waiting task (its PR's checks
+    still running) has no ledger line until they settle, so its session cost shows meanwhile."""
     cost = dollars.get(t.id) if t.id in seen else None
     pct = None
-    if t.get("status") == "running" and t.get("session"):
+    live = t.get("status") == "running" or (t.get("status") == "waiting" and t.id not in seen)
+    if live and t.get("session"):
         state = os.path.dirname(ledger_path())
         recs = [read_json(os.path.join(state, "sessions", s + ".json")) for s in session_chain(t.get("session"))]
         recs = [r for r in recs if r]
@@ -1805,13 +1881,20 @@ def board_lines(tf):
             if unmet:
                 waits[t.id] = ", ".join(unmet)
             else:
-                merged = [i for i, k in t.needs() if k == "merged" and tf.by_id[i].get("pr")]
+                merged = [i for i, k in t.needs() if k == "merged" and tf.by_id[i].get("pr")
+                          and not tf.by_id[i].get("merged")]
                 if merged:
                     waits[t.id] = "PR " + tf.by_id[merged[0]].get("pr")
         elif status[t.id] in PASSED and t.get("verify") and not t.get("verified"):
             waits[t.id] = "PR " + (verify_pr(tf, t) or "-")
         elif status[t.id] == "blocked":
             waits[t.id] = "person"
+        elif status[t.id] == "waiting":
+            w = read_json(os.path.join(os.path.dirname(tf.handoff_path(t)), ".%s.watch.json" % t.id)) or {}
+            if isinstance(w.get("summary"), str) and w["summary"].strip():
+                waits[t.id] = w["summary"].strip()
+            elif t.get("pr"):
+                waits[t.id] = "PR " + t.get("pr")
     out = [run_header(tf)]
     for t in tasks:
         cost, pct = live_cost(tf, t, dollars, seen)

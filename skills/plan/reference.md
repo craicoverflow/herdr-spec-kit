@@ -88,7 +88,7 @@ tool's warnings or on checks the repo cannot change.
 
 `needs T1, T3@pr-ready, T4@merged`. A bare ID means `@pr-ready`: the task has passed its gate, so
 its PR is open and green. `@merged` waits for a human merge, so use it only when a task truly needs
-the other's code on the default branch.
+the other's code on the default branch. The run's PR watcher records the merge (`merged` on the task).
 
 For a `@pr-ready` edge across repos, the brief must say how the dependent task gets the code:
 stack its branch on the other task's branch, or check that branch out. Never leave it implicit.
@@ -237,7 +237,8 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
 - **Verify.** Use `verify` for a check that only makes sense after the PR is merged. It is not a gate: it
   runs after the merge, and a failure blocks the task without undoing anything. The run waits on it
   before it reports the plan complete.
-- The runner adds `status`, `attempts`, `owner`, `pr`, `term`, `started` and `head` and ticks the box.
+- The runner adds `status`, `attempts`, `owner`, `pr`, `term`, `started`, `head`, `verified`, `merged` (when
+  the PR merged) and `merge_sha` (its merge commit), and ticks the box.
   Each agent is a sub-agent of the coordinator (`hc run --parent`), so the trail runs
   coordinator, then task agent, then any agent that task starts (see build's ground rules).
 

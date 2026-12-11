@@ -137,10 +137,15 @@ returns are looped over inside `hsk`, not in the coordinator's context.
 
 `settle` records the PR URL from the handoff and runs the gate. A pass runs `tasks cost --result
 pass`, `status=done` (with the commit), and ends the agent and restores the branch if the task is the
-last of its group. A `pr` gate sends the rule (`tasks gate-rule`) to the same agent; it answers with
-`hsk finish --gate pass|fail`. No rule, or no PR: `waiting`. A `manual` gate: `waiting`.
+last of its group. A `manual` gate: `waiting`.
 
-A task gets at most 3 worker attempts.
+A `pr` gate ends at the push. The worker pushes, opens the PR and reports; it never waits on CI.
+`settle` records `pr=`, ends the agent, restores the branch, sets `status=waiting` and writes the
+task's watch sidecar (`stage=checks`, `head_seen_at`). It writes no cost line: `hsk watch` does once
+the checks settle. A handoff that names no PR: `waiting` with the agent kept.
+
+A task gets at most 3 worker attempts. The ladder below applies only before the push. Once a task has
+a pushed PR, a failure goes to `hsk fix`, never to a retry, triage or `tasks reset`.
 
 | Step | Trigger | Action |
 |---|---|---|
@@ -159,6 +164,69 @@ next attempt starts; the triage class is on it.
 
 `tasks reset` puts the branch back at the last passed commit and keeps the failed attempt on a
 backup branch. If it refuses, the task blocks and the coordinator says what git said.
+
+## hsk watch
+
+`hsk watch <tasks>` polls the PR of every task with a `pr` whose status is `waiting`, or `done` without
+`merged`. It spends no tokens, starts no agent and never touches a checkout. It prints one line of
+JSON for the first event that needs the coordinator and exits. `--once` polls once and prints
+`pending` with each task's stage and summary when nothing happened. With nothing left to watch it
+prints `{"event":"none"}`.
+
+**The check rule.** Each check on the PR's head commit is a pass, a fail or pending. The checks pass
+only when every one passed; they fail once none is pending and one failed, so one event lists every
+failing check. An empty check list never passes, however long it stays empty. After `[timing]
+no_checks` (default `15m`) with no check on a head, the task blocks with `no_checks`.
+
+**Outcomes**, checked first on every poll: a merge records `merged` and `merge_sha` (a `waiting` task
+becomes `done`) and stops watching; a closed PR blocks; a head commit the kit did not push blocks
+(`head_moved`); a merge conflict says `conflict` once per head.
+
+**Events.** `checks_passed` (no pr.md rule: `status=done` and the cost line), `checks_failed` (the
+failing checks), `pr_rule_ready` (a pr.md rule applies to green checks), `merged`, `closed`,
+`head_moved`, `conflict`, `no_checks`, and `ask` with `kind: push_clears_approval` in place of a
+failure on an approved PR that a push would clear. A `pr_rule` or `fix_needed` stage repeats its
+event while no other task runs in the same repo.
+
+**Sidecars.** Each watched task has `plans/<prefix>-handoffs/.T<n>.watch.json`, written atomically:
+the head SHA and when it was seen, the stage (`checks`, `pr_rule`, `fix_needed`, `fixing`, `done`,
+`merged`), fix rounds, once-only marks (`handled_shas`, `no_checks_alerted_sha`, ...), the board's
+summary, and events found but not yet printed (`pending_events`). A mark is set only for the event
+actually printed; the next call prints a queued event before it polls again.
+
+**Backoff.** Each PR is polled every 30 seconds while it changes, doubling up to 5 minutes while it
+does not. `HSK_WATCH_POLL` sets the floor (the ceiling is ten times it). A rate limit waits at least
+its retry time. A forge error skips that task for one round.
+
+**`events.jsonl`.** Every autonomous transition (by `watch`, `pr-rule` or `fix`) is one JSON line in
+the run's ledger folder: `time`, `task`, `by`, the new `status` or `stage`, what it `was`, and `why`.
+
+## hsk pr-rule
+
+`hsk pr-rule <tasks> T<n>` runs the optional pr.md rule once, on a `waiting` PR whose checks are
+already green. A fresh agent gets one turn, on the task's branch, and answers with `hsk finish --gate
+pass|fail`. It never waits on CI. The turn is capped by `[gates.pr] timeout_minutes`. A pass marks the
+task `done`; a fail with no push leaves it `waiting` at `fix_needed` and writes the reason to
+`T<n>-gate.tail.log`; a push hands the new head back to the watcher (`fix_pushed`). A dialog, exit,
+silence or timeout counts as a fail. If another task runs in the repo it returns `repo_busy`. A PR not
+on the task's branch blocks: the kit never pushes to it.
+
+## hsk fix
+
+`hsk fix <tasks> T<n> [--yes]` starts one worker for one fix round after `checks_failed` or
+`pr_rule_failed`. It writes the failed checks' log to `T<n>-gate.log` and its tail to
+`T<n>-gate.tail.log`, and resumes the task's session if its transcript changed in the last 5 minutes. The worker fixes,
+commits and pushes to the PR's own branch only; it never comments, reviews, merges or force-pushes.
+The coordinator waits on it and settles it like any worker. A round that pushed sets the task back to
+`waiting` for the watcher. A round that pushed nothing, exited, went silent or timed out blocks the
+task: no retry, triage or escalation on a pushed branch.
+
+- **Round cap.** Two rounds per task. At the cap the task blocks with `fix_round_cap`; `--yes` on the
+  person's yes grants one more.
+- **Approval guard.** On an approved PR whose branch rules clear approvals on a push, `hsk fix` refuses
+  without `--yes`, and the watcher says `ask` instead of `checks_failed`. One `--yes` covers both the
+  guard and the cap.
+- A PR not on the task's branch blocks.
 
 ## Gate-log tails
 

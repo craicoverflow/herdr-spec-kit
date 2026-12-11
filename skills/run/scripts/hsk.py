@@ -10,6 +10,9 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk cost --session [<id>] [--text]              what one coordinator session drove, across runs
     hsk link <short-name> <prefix>                  tie a draft's short name to its spec prefix
     hsk coordinator [--effort <level>]              the shell line that starts the person's lean coordinator
+    hsk watch <tasks-file> [--once]                 poll waiting PRs (no tokens) until an event needs the coordinator
+    hsk pr-rule <tasks-file> T<n>                   run the pr.md rule once, in a fresh agent, on a green PR
+    hsk fix <tasks-file> T<n> [--yes]               one fix round on a PR whose checks or pr.md turn failed
 
 Exit codes: 0 ok, 1 usage or a refused step, 2 bad config, 3 the agent or gate failed (see output).
 """
@@ -36,6 +39,11 @@ import hcio  # noqa: E402
 import kitconfig  # noqa: E402
 import ledger  # noqa: E402
 import tasks  # noqa: E402
+import watch  # noqa: E402
+
+# One copy of this module, whether run as a script or imported: driver.py imports it as `hsk`.
+sys.modules.setdefault("hsk", sys.modules[__name__])
+import driver  # noqa: E402
 
 KIT = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 HSK = os.path.abspath(__file__)
@@ -310,6 +318,11 @@ def run_key(tf):
 
 def state_file(tf, t):
     return os.path.join(os.path.dirname(tf.handoff_path(t)), ".%s.wait.json" % t.id)
+
+
+def watch_file(tf, t):
+    """The PR watcher's sidecar: its stage, fix rounds and the board's summary."""
+    return os.path.join(os.path.dirname(tf.handoff_path(t)), ".%s.watch.json" % t.id)
 
 
 def save_wait(tf, t, **kv):
@@ -758,6 +771,9 @@ def cmd_wait(a, cfg):
     elif ev == "dialog" and r.get("kind") != "permission":
         tset(a.file, a.id, status="blocked")
         r.update(branch_note(tf, t))
+    elif ev in ("exited", "silent", "timeout") and driver.fixing(tf, t):
+        # A fix round on a pushed PR: never the pre-push ladder.
+        r = driver.fix_failed(a.file, a.id, ev, {"exited": "exit", "silent": "fail", "timeout": "timeout"}[ev])
     elif ev in ("exited", "silent", "timeout"):
         result = {"exited": "exit", "silent": "fail", "timeout": "timeout"}[ev]
         r = {"event": "failed", "reason": ev, "result": result,
@@ -935,6 +951,9 @@ def escalate(path, tid, cfg, cls, triage_path):
 def cmd_settle(a, cfg):
     tf, t = load(a.file, a.id)
     o = tf.obj(t)
+    if driver.fixing(tf, t):
+        out(driver.settle_fix(a.file, a.id))
+        return 0
     if a.gate_result:
         out(pass_task(a.file, a.id) if a.gate_result == "pass" else fail_task(a.file, a.id, cfg, "fail"))
         return 0
@@ -952,20 +971,25 @@ def cmd_settle(a, cfg):
         out(pass_task(a.file, a.id) if g.get("passed") else fail_task(a.file, a.id, cfg, "fail", g))
         return 0
     if kind == "pr":
-        code, rule = call_tasks(tasks.cmd_gate_rule, tf, a.id, a.gate_file)
         pr = m.group(1) if m else o["pr"]
-        if not rule.get("path") or not pr:
+        if not pr:
             tset(a.file, a.id, status="waiting")
-            why = ("no pr gate rule (%s)" % (rule.get("missing") or "none found")) if not rule.get("path") \
-                else "the handoff names no PR"
-            out(dict({"event": "waiting", "task": a.id, "why": why}, **branch_note(tf, t)))
+            out(dict({"event": "waiting", "task": a.id, "why": "the handoff names no PR"}, **branch_note(tf, t)))
             return 0
-        text = read_text(rule["path"]).replace("{pr}", pr)
-        sent_ts = time.time()
-        turn = hcio.send(o["term"], "Follow %s/skills/build/SKILL.md. %s\nReport with python3 \"$HSK\" finish %s %s "
-                         "--gate pass|fail (the reason on stdin), then end your turn." % (KIT, text.strip(), o["tasks"], a.id))
-        save_wait(tf, t, kind="gate", since_ts=sent_ts, turn=turn)
-        out({"event": "gate_sent", "task": a.id, "rule": rule["path"], "source": rule.get("source"), "pr": pr})
+        # The worker ends at the push: no LLM waits on CI. `hsk watch` follows the PR, and the cost
+        # line is written when its checks settle, so first-try pass rates stay honest.
+        # A linted `gate pr` task is the last of its group, so ending the terminal is safe.
+        hcio.end(o["term"])
+        rr = restore(a.file, a.id)
+        tset(a.file, a.id, status="waiting")
+        path = watch_file(tf, t)
+        w = tasks.read_json(path) or {}
+        w.update(stage="checks", head_seen_at=stamp())
+        w.setdefault("fix_rounds", 0)
+        w.setdefault("extra_fix_rounds", 0)
+        write_text(path, json.dumps(w))
+        out({"event": "waiting", "task": a.id, "pr": pr, "why": "PR pushed; hsk watch follows its checks",
+             "ended": o["term"], "restored": rr.get("restored")})
         return 0
     tset(a.file, a.id, status="waiting")
     out(dict({"event": "waiting", "task": a.id, "why": "manual gate: the person confirms it passed"},
@@ -973,7 +997,25 @@ def cmd_settle(a, cfg):
     return 0
 
 
+def cmd_watch(a, cfg):
+    return watch.Watch(a.file, cfg).run(once=a.once)
+
+
+def cmd_pr_rule(a, cfg):
+    out(driver.pr_rule(a.file, a.id, cfg))
+    return 0
+
+
+def cmd_fix(a, cfg):
+    out(driver.fix(a.file, a.id, cfg, yes=a.yes))
+    return 0
+
+
 def cmd_triage(a, cfg):
+    tf, t = load(a.file, a.id)
+    if driver.fixing(tf, t):
+        out(driver.fix_failed(a.file, a.id, a.result, a.result))
+        return 0
     out(triage(a.file, a.id, cfg, a.result))
     return 0
 
@@ -1685,6 +1727,20 @@ def parser():
     s.add_argument("--status", choices=("done", "blocked"))
     s.add_argument("--gate", choices=("pass", "fail"))
     s.set_defaults(fn=cmd_finish)
+    s = sub.add_parser("watch", help="poll waiting PRs without tokens; print the first event that needs you")
+    s.add_argument("file")
+    s.add_argument("--once", action="store_true", help="poll each PR once, then print an event or pending")
+    s.set_defaults(fn=cmd_watch)
+    s = sub.add_parser("pr-rule", help="run the pr.md rule once in a fresh agent, on a PR whose checks are green")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_pr_rule)
+    s = sub.add_parser("fix", help="one fix round on a PR whose checks or pr.md turn failed; --yes on the person's yes")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.add_argument("--yes", action="store_true",
+                   help="the person said yes: push to an approved PR, or grant one round past the cap")
+    s.set_defaults(fn=cmd_fix)
     s = sub.add_parser("answer", help="send the person's answer (stdin) to a blocked task's agent; it runs again")
     s.add_argument("file")
     s.add_argument("id")

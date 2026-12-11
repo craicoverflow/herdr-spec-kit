@@ -1,0 +1,540 @@
+"""hsk watch: a zero-token PR watcher. It polls each waiting task's PR, decides its checks with one strict
+rule (an empty check list never passes), records the result and exits on the first event that needs the
+coordinator. It never starts an agent and never touches a git checkout. Standard library only.
+
+Watched: tasks with a `pr` whose status is `waiting`, or `done` without `merged`, and a forge adapter
+(`forges.forge_for`); any other PR is left to the person.
+
+Sidecar `plans/<prefix>-handoffs/.T<n>.watch.json` (written atomically): `head_sha`, `head_seen_at`,
+`merge_seen_at`, `stage` (checks, pr_rule, fix_needed, done, merged), `fix_rounds`, `extra_fix_rounds`,
+`handled_shas` (also `conflict:<sha>` and `ask:<sha>`), `handled_comments`, `rerun_shas`, `ready_notified_sha`,
+`no_checks_alerted_sha`, `on_merged_sha`, `summary`, `polled_at`, `cost_recorded_attempt` (the number of
+`attempts` when a cost line was last written: one line per attempt), `expect_new_head` (the kit pushed:
+take the next head SHA without an event; set by `mark_kit_push`), plus `pending_events` (events found but
+not yet printed, each with the once-only mark to set when it is) and `stage_event` (the event a pr_rule or
+fix_needed stage repeats).
+
+Outcomes, checked before the checks on every poll: MERGED records `merged` and `merge_sha` on the task
+(a still-waiting task becomes done) and stops watching it; CLOSED blocks; a head SHA the kit did not push
+blocks (`head_moved`; the new SHA is not taken); a DIRTY merge state emits `conflict` once per head.
+
+Approval guard: a `checks_failed` (or a repeated `pr_rule_failed`) on a PR that is already approved, where a
+push would clear the approval (`cleared_by_push`), emits `ask` (`push_clears_approval`) instead, once per
+head SHA; `hsk fix --yes` on the person's yes goes on from there.
+
+Delivery: a once-only mark (`handled_shas`, `no_checks_alerted_sha`, ...) means "the event reached the
+caller", so it is set only for the event actually printed. Other events found in the same poll wait in
+`pending_events`, and the next `hsk watch` prints one of them first, before polling.
+"""
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import re
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import forges  # noqa: E402
+import ledger  # noqa: E402
+import tasks  # noqa: E402
+
+PASS_CONCLUSIONS = ("SUCCESS", "NEUTRAL", "SKIPPED")
+FAIL_CONCLUSIONS = ("FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED", "STALE")
+FAIL_STATES = ("FAILURE", "ERROR")
+DEFAULT_NO_CHECKS = "15m"
+FLOOR, CEILING = 30.0, 300.0
+LIST_MARKS = ("handled_shas", "handled_comments", "rerun_shas")
+REPEATED = ("pr_rule", "fix_needed")
+DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhd]?)\s*$")
+UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+REVIEW_WORDS = {"REVIEW_REQUIRED": "review required", "APPROVED": "approved",
+                "CHANGES_REQUESTED": "changes requested"}
+
+
+def out(obj):
+    print(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+    sys.stdout.flush()
+
+
+def stamp():
+    return tasks.now_utc().strftime(tasks.TIME_FMT)
+
+
+def duration(value, default):
+    """Seconds in a duration such as "15m", "1h", "90s" or a bare number of seconds."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    m = DURATION_RE.match(str(value if value is not None else default))
+    if not m:
+        raise ValueError("bad duration %r (for example \"15m\")" % value)
+    return float(m.group(1)) * UNITS[m.group(2)]
+
+
+def call_tasks(fn, *args):
+    """Run a tasks.py command in-process: (exit code, its JSON output)."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = fn(*args)
+    text = buf.getvalue().strip()
+    try:
+        return code, (json.loads(text) if text else {})
+    except ValueError:
+        return code, {"text": text}
+
+
+def log_event(key, record):
+    """Append one JSON line with a `time` to the run's events.jsonl: every autonomous transition."""
+    folder = ledger.run_dir(key)
+    os.makedirs(folder, exist_ok=True)
+    line = dict({"time": stamp()}, **record)
+    with open(os.path.join(folder, "events.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(line, ensure_ascii=False, separators=(",", ":")) + "\n")
+    return line
+
+
+# The check rule.
+
+def verdict(c):
+    """pass, fail or pending for one context. Anything unknown (an unreadable node) is pending."""
+    kind = c.get("type")
+    if kind == "CheckRun":
+        if c.get("status") != "COMPLETED":
+            return "pending"
+        if c.get("conclusion") in PASS_CONCLUSIONS:
+            return "pass"
+        if c.get("conclusion") in FAIL_CONCLUSIONS:
+            return "fail"
+        return "pending"
+    if kind == "StatusContext":
+        state = c.get("state")
+        if state == "SUCCESS":
+            return "pass"
+        if state in FAIL_STATES:
+            return "fail"
+        return "pending"
+    return "pending"
+
+
+def evaluate(contexts, require="all"):
+    """Decide a commit's checks. `require` is "all" (every reported context) or a list of context names.
+
+    Returns {result: pending|passed|failed, total, passed, pending, failed: [{name, url}], empty}. An empty
+    selected list is always pending: it never passes, however long it stays empty. A failure is final only
+    once nothing selected is pending, so one event lists every failing check for the commit."""
+    contexts = [c or {} for c in (contexts or [])]
+    if require == "all":
+        selected = contexts
+    else:
+        names = set(require or [])
+        selected = [c for c in contexts if c.get("name") in names]
+    counts = {"pass": 0, "fail": 0, "pending": 0}
+    failed = []
+    for c in selected:
+        v = verdict(c)
+        counts[v] += 1
+        if v == "fail":
+            failed.append({"name": c.get("name"), "url": c.get("url")})
+    if not selected or counts["pending"]:
+        result = "pending"
+    else:
+        result = "failed" if failed else "passed"
+    return {"result": result, "total": len(selected), "passed": counts["pass"], "pending": counts["pending"],
+            "failed": failed, "empty": not selected}
+
+
+# The sidecar.
+
+def sidecar_path(tf, t):
+    return os.path.join(os.path.dirname(tf.handoff_path(t)), ".%s.watch.json" % t.id)
+
+
+def read_sidecar(tf, t):
+    w = tasks.read_json(sidecar_path(tf, t))
+    return w if isinstance(w, dict) else {}
+
+
+def write_sidecar(tf, t, w):
+    path = sidecar_path(tf, t)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(w, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def mark_kit_push(tf, t):
+    """Say the kit itself pushed to the task's PR, so the watcher takes the next head without an event."""
+    w = read_sidecar(tf, t)
+    w["expect_new_head"] = True
+    write_sidecar(tf, t, w)
+
+
+def apply_mark(w, mark):
+    for k, v in (mark or {}).items():
+        if k in LIST_MARKS:
+            lst = w.setdefault(k, [])
+            for item in (v if isinstance(v, list) else [v]):
+                if item not in lst:
+                    lst.append(item)
+        else:
+            w[k] = v
+
+
+# The approval guard.
+
+def approved(snap):
+    """Whether the PR is already approved: its review decision, or when that is empty, at least one
+    APPROVED and no CHANGES_REQUESTED among the latest reviews."""
+    decision = snap.get("review_decision") or ""
+    if decision:
+        return decision == "APPROVED"
+    states = [r.get("state") for r in (snap.get("reviews") or [])]
+    return "APPROVED" in states and "CHANGES_REQUESTED" not in states
+
+
+def cleared_by_push(settings, forge, url):
+    """Whether a push to the PR dismisses its approvals. `settings` (pr.toml's [approval], when there is
+    one) decides when it sets `cleared_by_push`; else the forge's branch rules, where unreadable is True."""
+    value = (settings or {}).get("cleared_by_push")
+    if value is not None:
+        return bool(value)
+    try:
+        value = forge.cleared_by_push(url)
+    except forges.ForgeError:
+        value = None
+    return True if value is None else bool(value)
+
+
+def push_guarded(snap, forge, url, settings=None):
+    """Whether a fix push needs the person's yes: the PR is approved and a push would clear it."""
+    return approved(snap) and cleared_by_push(settings, forge, url)
+
+
+def ask_event(t, pr, snap):
+    say = ("PR #%s is approved and its checks failed. A fix push clears the approval. Ask the person; on their "
+           "yes, run hsk fix %s --yes." % (snap.get("number"), t.id))
+    return {"event": "ask", "kind": "push_clears_approval", "task": t.id, "pr": pr, "say": say}
+
+
+# The watcher.
+
+class Watch:
+    def __init__(self, path, cfg, env=None):
+        env = os.environ if env is None else env
+        self.path = path
+        self.cfg = cfg
+        self.floor = float(env.get("HSK_WATCH_POLL") or FLOOR)
+        self.ceiling = CEILING * self.floor / FLOOR
+        self.no_checks = duration(cfg.get("timing", "no_checks") if cfg else None, DEFAULT_NO_CHECKS)
+        self.pace = {}  # task id: {interval, due, snap}
+        self.load()
+
+    def load(self):
+        self.tf = tasks.TasksFile(self.path)
+        if self.tf.errors:
+            raise tasks.Usage("%s has grammar errors; run tasks.py lint" % self.path)
+        self.key = self.tf.prefix
+
+    def task(self, tid):
+        return self.tf.task(tid)
+
+    def tset(self, tid, **kv):
+        code, data = call_tasks(tasks.cmd_set, tasks.TasksFile(self.path), tid,
+                                ["%s=%s" % (k, v) for k, v in kv.items()])
+        if code:
+            raise tasks.Usage("tasks set %s failed" % tid)
+        self.load()
+        return data
+
+    def log(self, t, **record):
+        log_event(self.key, dict({"task": t.id, "by": "watch"}, **record))
+
+    def active(self):
+        """Tasks whose PR the watcher follows."""
+        res = []
+        for t in self.tf.tasks():
+            pr = t.get("pr")
+            where = forges.parse_url(pr)
+            if not where or where[3] is None or forges.forge_for(pr) is None:
+                continue  # no adapter for this PR: left to the person
+            status = t.get("status")
+            if status == "waiting" or (status == "done" and not t.get("merged")):
+                res.append(t)
+        return res
+
+    def repo_busy(self, t):
+        repo = self.tf.repo_abs(t.get("repo"))
+        return any(o.get("status") == "running" and self.tf.repo_abs(o.get("repo")) == repo
+                   for o in self.tf.tasks())
+
+    # Delivery.
+
+    def deliver_pending(self):
+        """Print the first event an earlier poll found but did not print, and set its mark."""
+        for t in self.tf.tasks():
+            w = read_sidecar(self.tf, t)
+            queue = w.get("pending_events") or []
+            if not queue:
+                continue
+            item = queue.pop(0)
+            apply_mark(w, item.get("mark"))
+            w["pending_events"] = queue
+            write_sidecar(self.tf, t, w)
+            return item.get("event")
+        return None
+
+    def deliver(self, found):
+        """found: [(task, event, mark)]. Print the first and mark it; queue the rest by task."""
+        t, event, mark = found[0]
+        w = read_sidecar(self.tf, t)
+        apply_mark(w, mark)
+        write_sidecar(self.tf, t, w)
+        for t2, ev2, mark2 in found[1:]:
+            w2 = read_sidecar(self.tf, t2)
+            queue = w2.setdefault("pending_events", [])
+            if not any(q.get("event") == ev2 for q in queue):
+                queue.append({"event": ev2, "mark": mark2})
+            write_sidecar(self.tf, t2, w2)
+        out(event)
+
+    # One poll of one task.
+
+    def snapshot_key(self, snap):
+        parts = [snap.get("head_sha"), snap.get("state"), snap.get("review_decision"), snap.get("contexts"),
+                 snap.get("reviews")]
+        return hashlib.sha1(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+    def pace_after(self, t, snap=None, retry_after=None):
+        p = self.pace.setdefault(t.id, {"interval": self.floor, "snap": None, "due": 0.0})
+        if retry_after is not None:
+            p["interval"] = max(p["interval"], float(retry_after))
+        elif snap is not None:
+            k = self.snapshot_key(snap)
+            if k != p["snap"]:
+                p["interval"], p["snap"] = self.floor, k
+            else:
+                p["interval"] = min(p["interval"] * 2, self.ceiling)
+        p["due"] = time.monotonic() + p["interval"]
+
+    def summary(self, snap, ev):
+        parts = ["PR #%s" % snap.get("number")]
+        if snap.get("state") and snap["state"] != "OPEN":
+            parts.append(snap["state"].lower())
+        parts.append("no checks yet" if ev["empty"] else "checks %d/%d" % (ev["passed"], ev["total"]))
+        if ev["failed"]:
+            parts.append("%d failed" % len(ev["failed"]))
+        review = REVIEW_WORDS.get(snap.get("review_decision") or "")
+        if review:
+            parts.append(review)
+        parts.append("polled %sZ" % tasks.now_utc().strftime("%H:%M"))
+        return ": ".join(parts[:2]) + "".join(", " + p for p in parts[2:])
+
+    def poll(self, t):
+        """Poll one PR. Returns (event, mark) when something needs the coordinator, else None."""
+        pr = t.get("pr")
+        forge = forges.forge_for(pr)
+        try:
+            snap = forge.pr(pr)
+        except forges.RateLimited as e:
+            self.pace_after(t, retry_after=e.retry_after)
+            return None
+        except forges.ForgeError as e:
+            print("hsk watch: %s: %s" % (t.id, e), file=sys.stderr)
+            self.pace_after(t, snap={"error": str(e)})
+            return None
+        self.pace_after(t, snap=snap)
+        w = read_sidecar(self.tf, t)
+        if not w.get("head_sha"):
+            w["head_sha"] = snap.get("head_sha")
+        w.setdefault("head_seen_at", stamp())
+        w.setdefault("stage", "checks" if t.get("status") == "waiting" else "done")
+        w.setdefault("fix_rounds", 0)
+        w.setdefault("extra_fix_rounds", 0)
+        sha = snap.get("head_sha")
+        ev = evaluate(snap.get("contexts"), "all")
+        w["summary"] = self.summary(snap, ev)
+        w["polled_at"] = stamp()
+        found = self.outcome(t, w, snap, sha)
+        stage = w["stage"]
+        if found or t.get("status") not in ("waiting", "done"):
+            pass  # merged, closed, head moved or a conflict: that event goes first
+        elif t.get("status") == "waiting" and stage in REPEATED:
+            # Found by an earlier call: repeat it only once its repo has no running agent.
+            if w.get("stage_event") and not self.repo_busy(t) and not w.get("pending_events"):
+                found = self.guard(t, snap, sha, w["stage_event"], {})
+        elif t.get("status") == "waiting" and stage == "checks":
+            found = self.decide(t, w, snap, sha, ev)
+        write_sidecar(self.tf, t, w)
+        return found
+
+    def outcome(self, t, w, snap, sha):
+        """What happened to the PR besides its checks: merged, closed, a new head or a conflict.
+        Returns (event, mark) for the coordinator, or None to go on to the checks."""
+        pr = t.get("pr")
+        state = snap.get("state")
+        if state == "MERGED":
+            return self.merged(t, w, snap), {}
+        if state == "CLOSED":
+            was = t.get("status")
+            self.tset(t.id, status="blocked")
+            self.log(t, status="blocked", was=was, why="closed", sha=sha)
+            say = ("PR #%s was closed without a merge. Reopen it and resume the task, or drop the task."
+                   % snap.get("number"))
+            return {"event": "closed", "task": t.id, "pr": pr, "say": say}, {}
+        old = w.get("head_sha")
+        if sha and old and sha != old:
+            if w.get("expect_new_head"):
+                # The kit pushed (a fix round or a pr.md turn): watch the new head's checks from now.
+                w["head_sha"] = sha
+                w["head_seen_at"] = stamp()
+                w.pop("expect_new_head", None)
+                w.pop("stage_event", None)
+                self.log(t, stage="checks", was=w.get("stage"), why="kit_push", sha=sha)
+                w["stage"] = "checks"
+            else:
+                was = t.get("status")
+                self.tset(t.id, status="blocked")
+                self.log(t, status="blocked", was=was, why="head_moved", sha=sha, old_sha=old)
+                say = ("PR #%s's head moved from %s to %s, and the kit did not push it. Check the new commits, "
+                       "then run hsk resume to accept them." % (snap.get("number"), old[:7], sha[:7]))
+                return {"event": "head_moved", "task": t.id, "pr": pr, "old_sha": old, "new_sha": sha,
+                        "say": say}, {}
+        if snap.get("merge_state") == "DIRTY":
+            tag = "conflict:%s" % sha
+            if tag not in (w.get("handled_shas") or []):
+                self.log(t, event="conflict", sha=sha)
+                return {"event": "conflict", "task": t.id, "pr": pr}, {"handled_shas": tag}
+        return None
+
+    def merged(self, t, w, snap):
+        """Record the merge on the task line (one set), finishing a task that was still waiting."""
+        kv = {"merged": snap.get("merged_at") or "now"}
+        if snap.get("merge_sha"):
+            kv["merge_sha"] = snap["merge_sha"]
+        was = t.get("status")
+        if was == "waiting":
+            self.record_cost(t, w)
+            kv["status"] = "done"
+        self.tset(t.id, **kv)
+        w["merge_seen_at"] = stamp()
+        w.pop("stage_event", None)
+        record = {"stage": "merged", "was": w.get("stage"), "sha": snap.get("merge_sha")}
+        if was == "waiting":
+            record.update(status="done", why="merged_early")
+        self.log(t, **record)
+        w["stage"] = "merged"
+        return {"event": "merged", "task": t.id, "pr": t.get("pr"), "merge_sha": snap.get("merge_sha")}
+
+    def record_cost(self, t, w):
+        """Write this attempt's cost line once: skipped when one was already written for it."""
+        n = len([a for a in (t.get("attempts") or "").split(">") if a])
+        if w.get("cost_recorded_attempt") == n:
+            return
+        call_tasks(tasks.cmd_cost, tasks.TasksFile(self.path), t.id, "pass")
+        w["cost_recorded_attempt"] = n
+
+    def set_stage(self, t, w, stage):
+        if w.get("stage") != stage:
+            self.log(t, stage=stage, was=w.get("stage"))
+            w["stage"] = stage
+
+    def decide(self, t, w, snap, sha, ev):
+        pr = t.get("pr")
+        if ev["result"] == "pending":
+            if not ev["empty"] or w.get("no_checks_alerted_sha") == sha:
+                return None
+            seen = tasks.parse_time(w.get("head_seen_at"))
+            if seen is None or (tasks.now_utc() - seen).total_seconds() < self.no_checks:
+                return None
+            self.tset(t.id, status="blocked")
+            self.log(t, status="blocked", was="waiting", why="no_checks", sha=sha)
+            say = ("PR #%s has reported no checks on %s for %s. hsk watch never passes an empty check list: "
+                   "check its CI runs on this PR, then resume the task."
+                   % (snap.get("number"), (sha or "?")[:7], self.cfg_no_checks_text()))
+            return ({"event": "no_checks", "task": t.id, "pr": pr, "sha": sha, "stage": "checks", "say": say},
+                    {"no_checks_alerted_sha": sha})
+        if ev["result"] == "failed":
+            if sha in (w.get("handled_shas") or []):
+                return None
+            event = {"event": "checks_failed", "task": t.id, "pr": pr, "sha": sha, "failed": ev["failed"]}
+            self.set_stage(t, w, "fix_needed")
+            w["stage_event"] = event
+            return self.guard(t, snap, sha, event, {"handled_shas": sha})
+        code, rule = call_tasks(tasks.cmd_gate_rule, self.tf, t.id, None)
+        path = rule.get("path") or rule.get("missing")
+        if path:
+            event = {"event": "pr_rule_ready", "task": t.id, "pr": pr, "rule": path}
+            if rule.get("missing"):
+                event["missing"] = True
+            self.set_stage(t, w, "pr_rule")
+            w["stage_event"] = event
+            return event, {}
+        self.record_cost(t, w)
+        self.tset(t.id, status="done")
+        self.log(t, status="done", was="waiting", why="checks_passed", sha=sha)
+        self.set_stage(t, w, "done")
+        w.pop("stage_event", None)
+        return {"event": "checks_passed", "task": t.id, "pr": pr}, {}
+
+    def guard(self, t, snap, sha, event, mark):
+        """The fix event, or `ask` in its place on an approved PR a push would clear (once per head SHA:
+        after that, nothing until the person answers)."""
+        if event.get("event") not in ("checks_failed", "pr_rule_failed"):
+            return event, mark
+        pr = t.get("pr")
+        if not push_guarded(snap, forges.forge_for(pr), pr):
+            return event, mark
+        tag = "ask:%s" % sha
+        if tag in (read_sidecar(self.tf, t).get("handled_shas") or []):
+            return None
+        self.log(t, event="ask", kind="push_clears_approval", sha=sha)
+        marks = dict(mark or {})
+        marks["handled_shas"] = [x for x in [marks.get("handled_shas"), tag] if x]
+        return ask_event(t, pr, snap), marks
+
+    def cfg_no_checks_text(self):
+        s = self.no_checks
+        for unit, n in (("h", 3600), ("m", 60)):
+            if s >= n and s % n == 0:
+                return "%d%s" % (s // n, unit)
+        return "%ds" % s
+
+    def pending_line(self, active):
+        rows = []
+        for t in active:
+            w = read_sidecar(self.tf, t)
+            rows.append({"task": t.id, "stage": w.get("stage"), "summary": w.get("summary")})
+        return {"event": "pending", "tasks": rows}
+
+    def run(self, once=False):
+        event = self.deliver_pending()
+        if event:
+            out(event)
+            return 0
+        while True:
+            active = self.active()
+            if not active:
+                out({"event": "none"})
+                return 0
+            now = time.monotonic()
+            due = active if once else [t for t in active if self.pace.get(t.id, {}).get("due", 0.0) <= now]
+            found = []
+            for t in due:
+                r = self.poll(self.task(t.id))
+                if r:
+                    found.append((self.task(t.id), r[0], r[1]))
+            if found:
+                self.deliver(found)
+                return 0
+            if once:
+                out(self.pending_line(self.active()))
+                return 0
+            self.load()
+            wake = min((self.pace.get(t.id, {}).get("due", 0.0) for t in self.active()), default=now)
+            time.sleep(max(0.0, wake - time.monotonic()))
+            self.load()
