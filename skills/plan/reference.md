@@ -59,7 +59,7 @@ tasks in one repo unless there is a reason to split.
 - A group: one repo, consecutive task numbers, one branch (`<prefix>/T<first>`), one PR.
 - Only the last task may have a `pr` or `manual` gate. Give the others a `cmd` gate.
 - Each task after the first needs the one before it (`needs T<n-1>`).
-- Only the first task may need `@merged`. Others need only tasks in the group or before it.
+- Only the first task may need `@merged` or `@verified`. Others need only tasks in the group or before it.
 - The group runs on its highest tier (`lint` warns when tiers are mixed). Context carries over across tasks in the group while context usage stays under 55% (and under 65k tokens on Haiku), falling back to `/clear` (or a fresh start) above that or when the next task has `clear`; `carry` forces carry-over even above the threshold. Each task runs at its own effort (never via `/effort`, which overwrites the person's saved default: `hsk` resumes the session with `claude --resume <id> --effort <level>` when carrying across an effort change, or starts a fresh `--effort` process when clearing). Still give each task its own tier and effort.
 - Start a new group, or leave tasks ungrouped, for a separate PR, another repo, or a group too
   large for one agent's context (more than about six S or M tasks). Say why in the plan.
@@ -86,9 +86,14 @@ tool's warnings or on checks the repo cannot change.
 
 ## Needs
 
-`needs T1, T3@pr-ready, T4@merged`. A bare ID means `@pr-ready`: the task has passed its gate, so
+`needs T1, T3@pr-ready, T4@merged, T5@verified`. A bare ID means `@pr-ready`: the task has passed its gate, so
 its PR is open and green. `@merged` waits for a human merge, so use it only when a task truly needs
 the other's code on the default branch. The run's PR watcher records the merge (`merged` on the task).
+
+Use `@verified` when a task depends on another's live effect: it waits until that task has merged and its
+`verify` has passed. The predecessor needs `verify`; `lint` rejects the edge otherwise. `@merged` never
+implies `@verified`. A task that is not the last of its worker group has no PR of its own, so no merge is
+recorded on it: put `@merged` or `@verified` edges on the group's last task.
 
 For a `@pr-ready` edge across repos, the brief must say how the dependent task gets the code:
 stack its branch on the other task's branch, or check that branch out. Never leave it implicit.
@@ -220,7 +225,7 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
 
 - `- [ ] ` then segments joined by ` · `: the link `[[<prefix>-briefs/T<n>]]`, the ID `T<n>`, then
   `<keyword> <value>` segments.
-- `needs T<n>[@pr-ready|@merged], ...`; `worker W<n>` (optional); `repo <path>`; `tier haiku|sonnet|opus`;
+- `needs T<n>[@pr-ready|@merged|@verified], ...`; `worker W<n>` (optional); `repo <path>`; `tier haiku|sonnet|opus`;
   `effort low|medium|high|xhigh|max` (every task);
   `advisor <model>` (a model alias such as `opus`; omit for none); `kind <name>` (a free label, optional);
   `gate cmd:<command>|pr|manual` (a command may not contain ` · `);
@@ -240,9 +245,9 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
   for more than about ten minutes. Leave it out otherwise: small tasks pay about 2.8k tokens per request
   for nothing. The segment only takes effect when the person's `[workers] code_mode` is `"task"`
   (`code on`) or `true` (`code off`).
-- **Verify.** Use `verify` for a check that only makes sense after the PR is merged. It is not a gate: it
-  runs after the merge, and a failure blocks the task without undoing anything. The run waits on it
-  before it reports the plan complete.
+- **Verify.** Use `verify` for a check that only makes sense after the PR is merged. `verify` alone is not a gate;
+  only a `@verified` edge on it gates dependents. It runs after the merge, and a failure blocks the task
+  without undoing anything. The run waits on it before it reports the plan complete.
 - The runner adds `status`, `attempts`, `owner`, `pr`, `term`, `started`, `head`, `verified`, `merged` (when
   the PR merged) and `merge_sha` (its merge commit), and ticks the box.
   Each agent is a sub-agent of the coordinator (`hc run --parent`), so the trail runs

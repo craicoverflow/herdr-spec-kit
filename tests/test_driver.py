@@ -675,6 +675,49 @@ class TickCase(WatchCase):
 
 
 
+class DispatchEvent(TickCase):
+    """`dispatch` logs the needs edges it judged met, before it starts or messages a worker."""
+
+    FIRST = ("repo . · tier haiku · effort low · gate cmd:true · verify cmd:true · status done"
+             " · merged 2026-12-11T10:00:00Z")
+    SECOND = "needs T1@verified · repo . · tier haiku · effort low · gate cmd:true · status pending"
+
+    def dispatching(self):
+        return [{k: v for k, v in e.items() if k != "time"} for e in self.events()
+                if e.get("event") == "dispatching"]
+
+    def record(self, met):
+        return {"event": "dispatching", "task": "T2", "by": "dispatch",
+                "needs": [{"id": "T1", "edge": "verified", "met": met}]}
+
+    def test_the_line_is_written_before_the_branch_and_the_worker(self):
+        import subprocess
+        repo = os.path.dirname(self.plans)
+        tracked = os.path.join(repo, "tracked.txt")
+        write(tracked, "a\n")
+        git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com",
+               "-c", "commit.gpgsign=false"]
+        for args in (["init", "-q", "-b", "main"], ["add", "tracked.txt"], ["commit", "-qm", "a"]):
+            subprocess.run(git + args, check=True)
+        write(tracked, "b\n")
+        self.tasksfile([self.FIRST, self.SECOND])
+        code, out, err = self.e.hsk("dispatch", self.tasks, "T2")
+        self.assertEqual((code, out["event"]), (0, "blocked"), err)
+        self.assertEqual(self.dispatching(), [self.record(False)])
+        self.assertEqual(self.hc_runs(), [])
+        with open(self.hc_state) as f:
+            self.assertFalse(json.load(f).get("sent"))
+
+    def test_a_tick_logs_the_met_edge_before_its_step_line(self):
+        self.tasksfile([self.FIRST + " · verified 2026-12-11T10:00:00Z", self.SECOND])
+        self.hc(rules=[{"on": "run", "status": "working"}])
+        out = self.tick()
+        self.assertEqual((out["step"], out["task"]), ("dispatch", "T2"))
+        self.assertEqual(self.dispatching(), [self.record(True)])
+        kinds = [e.get("event") if e.get("event") == "dispatching" else e.get("step") for e in self.events()]
+        self.assertLess(kinds.index("dispatching"), kinds.index("dispatch"))
+
+
 class Tick(TickCase):
     def test_a_ready_task_starts_with_no_parent_and_owner_tick(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
