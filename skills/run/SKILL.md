@@ -44,8 +44,11 @@ Each pass starts with `tasks next <file>`. Act on `state`:
 - `wait`: for each `verify_pending` entry whose task has `merged` (`tasks get <file> T<n>`; on
   `pr: null`, ask the person), run `tasks verify <file> T<n>` in the background. Exit 5:
   `tasks set <file> T<n> status=blocked`, give the person the log path, never read it. When they say it
-  is fixed, `tasks verify` again; on a pass, `status=done`. Otherwise start `hsk watch <file>` in the
-  background and end your turn (see PRs).
+  is fixed, `tasks verify` again; on a pass, `status=done`. After any verify passes, run `tasks next`
+  again, so a held dependent is dispatched: `wait` also holds `@verified` dependents until the
+  predecessor's verify passes (untested with the Cursor `agent` and `codex` adapters; only the
+  `claude` row is verified). Otherwise start `hsk watch <file>` in the background and end your turn
+  (see PRs).
 - `complete`: `hsk cost <prefix> --freeze --phase run --text` and show its output (`<prefix>` is the
   tasks file's name without `-tasks.md`). Report tasks done, `attempts` per task and PR URLs. If
   `unaccepted` is not empty, ask whether the person accepts those tasks; on an explicit yes,

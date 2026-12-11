@@ -96,9 +96,10 @@ again first and never bypasses branch rules. With `after_merge main_ci`, the tas
 merge commit's CI passes.
 
 A task line may carry `verify cmd:<command>`: a check that runs after the task's PR is merged, not before.
-It is not a gate. When the run waits on merges it also checks each such PR, runs `tasks.py verify` once
-merged, and records `verified`. A failing check blocks the task and names its log; nothing is rolled back.
-The run is not complete until every `verify` has passed.
+Plain `verify` is not a gate: only a `needs T<n>@verified` edge on that task's `verify` gates its dependents,
+which then wait until the PR has merged and the check has passed. When the run waits on merges it also checks
+each such PR, runs `tasks.py verify` once merged, and records `verified`. A failing check blocks the task and
+names its log; nothing is rolled back. The run is not complete until every `verify` has passed.
 
 ### The hsk command
 

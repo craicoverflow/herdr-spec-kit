@@ -220,6 +220,8 @@ rate limit waits at least its retry time. A forge error skips that task for one 
 
 **`events.jsonl`.** Every autonomous transition (by `watch`, `pr-rule` or `fix`) is one JSON line in
 the run's ledger folder: `time`, `task`, `by`, the new `status` or `stage`, what it `was`, and `why`.
+`hsk dispatch` also appends a `dispatching` line before it starts a worker: the task's `needs` edges, each
+with `met`, plus `escalate` on an escalation.
 
 ## hsk pr-rule
 
@@ -278,7 +280,7 @@ The approved task line is the merge authority: `merge never|ask|auto`, omitted m
 `effective_after_merge` is `main_ci` when either the line's `after_merge` or `[merge] after_merge` says so.
 
 `tasks next` lists PRs with a merge step still ahead in `merge_watch` (`why`: `merge`, `needs` for a
-`@merged` dependent, `after_merge`, `verify`, or `main_ci`) and returns `wait` while any remain, so the
+`@merged` or `@verified` dependent, `after_merge`, `verify`, or `main_ci`) and returns `wait` while any remain, so the
 coordinator keeps `hsk watch` running.
 
 ## ready
@@ -328,7 +330,8 @@ same `[checks] require`:
 - no checks after `[timing] no_checks` from the merge: the task blocks with `no_checks`
   (`stage: main_ci`).
 
-There is no event for the merge itself. Until `main_passed`, a `needs T<n>@merged` dependent waits.
+There is no event for the merge itself. Until `main_passed`, a `needs T<n>@merged` or `@verified` dependent waits;
+a `@verified` one then also waits for the predecessor's `verify` to pass.
 After a fix on `main`, `tasks set <file> T<n> status=done` puts the task back under the watcher.
 
 ## Gate-log tails
