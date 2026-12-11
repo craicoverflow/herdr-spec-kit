@@ -17,6 +17,10 @@ A task line may carry `merge never|ask|auto` (the planner's merge policy for its
 (what to wait for once merged). Runner keys `merged` (a time, `set ... merged=now`) and `merge_sha` (the merge
 commit, 7 to 40 hex characters) record a merge. A recorded `merged` satisfies `needs T<n>@merged` for good;
 `next --merged T4,T7` also counts those IDs as merged and records `merged=now` on any that lack it.
+pr.toml's `[merge] policy` can only tighten the line's `merge` (`effective_merge`; omitted means never), and
+`after_merge` is main_ci if either says so; `get` shows both as `effective_merge` and `effective_after_merge`.
+`next` stays in `wait` (never `complete`) while an unmerged PR still has a merge or post-merge step ahead, listed
+in `merge_watch` as {id, pr, why}.
 
 `board` prints one text line per task, read-only: `T<n>  <status>  <tier:effort>  $<cost>  ctx <pct>%  <waiting on>`.
 Cost is the task's ledger dollars plus, for the running task, its status-line session cost
@@ -69,7 +73,7 @@ SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
 KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "carry", "clear", "code", "merge", "after_merge", "merged", "merge_sha")
 RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "verified", "merged", "merge_sha")
-MERGE_POLICIES = ("never", "ask", "auto")
+MERGE_POLICIES = ("never", "ask", "auto")  # strictest wins: min index
 AFTER_MERGE = ("none", "main_ci")
 TRIAGE_CLASSES = ("brief", "environment", "flaky", "capability")
 STATUSES = ("pending", "running", "waiting", "done", "accepted", "blocked")
@@ -295,6 +299,7 @@ class TasksFile:
         group = self.group(t)
         # The live agent of a group is the one the latest earlier member ran on.
         earlier = [x for x in group if x.n < t.n and x.get("term")]
+        eff_merge, eff_after = merge_settings(self, t)
         return {
             "id": t.id,
             "n": t.n,
@@ -334,6 +339,8 @@ class TasksFile:
             "code": t.get("code") or None,
             "merge": t.get("merge"),
             "after_merge": t.get("after_merge"),
+            "effective_merge": eff_merge,
+            "effective_after_merge": eff_after,
             "merged": t.get("merged") or None,
             "merge_sha": t.get("merge_sha") or None,
             "elapsed_seconds": int((now_utc() - st).total_seconds()) if st else None,
@@ -411,6 +418,49 @@ def fail_grammar(tf):
     return 2
 
 
+def effective_merge(task_merge, toml_policy=None):
+    """Who may merge: the task line's `merge` (omitted means never); pr.toml's `[merge] policy` only tightens."""
+    base = task_merge or "never"
+    if toml_policy is None:
+        return base
+    return MERGE_POLICIES[min(MERGE_POLICIES.index(base), MERGE_POLICIES.index(toml_policy))]
+
+
+def merge_settings(tf, t):
+    """(effective merge, effective after_merge) for task t: main_ci if the task line or pr.toml says so."""
+    merge = pr_toml(tf, t)[0]["merge"]
+    after = "main_ci" if "main_ci" in (t.get("after_merge"), merge["after_merge"]) else "none"
+    return effective_merge(t.get("merge"), merge["policy"]), after
+
+
+def merge_watch(tf, tasks):
+    """PRs with a merge or post-merge step still ahead: [{id, pr, why}]. why is merge (the policy lets the
+    coordinator merge), needs (a `needs T<n>@merged` dependent), after_merge (main_ci), verify, or main_ci
+    (merged by the kit, `merge_sha` set, waiting for main's CI before `merged`)."""
+    needed = {i for t in tasks for i, k in t.needs() if k == "merged"}
+    res = []
+    for t in tasks:
+        pr = t.get("pr")
+        if not pr or t.get("merged"):
+            continue
+        why = None
+        if t.get("merge_sha"):
+            why = "main_ci"
+        else:
+            eff_merge, eff_after = merge_settings(tf, t)
+            if eff_merge in ("ask", "auto"):
+                why = "merge"
+            elif t.id in needed:
+                why = "needs"
+            elif eff_after == "main_ci":
+                why = "after_merge"
+            elif t.get("verify"):
+                why = "verify"
+        if why:
+            res.append({"id": t.id, "pr": pr, "why": why})
+    return res
+
+
 def verify_pr(tf, t):
     """The task's own PR, else the PR of the last task of its worker group, else None."""
     return t.get("pr") or tf.group(t)[-1].get("pr") or None
@@ -457,6 +507,7 @@ def cmd_next(tf, merged):
 
     verify_pending = [{"id": t.id, "pr": verify_pr(tf, t)} for t in tasks
                       if status[t.id] in PASSED and t.get("verify") and not t.get("verified")]
+    watching = merge_watch(tf, tasks)
     running, blocked, waiting = ids("running"), ids("blocked"), ids("waiting")
     task = None
     if running:
@@ -465,7 +516,7 @@ def cmd_next(tf, merged):
         state = "blocked"
     elif ready is not None:
         state, task = "ready", ready
-    elif pending or waiting or verify_pending:
+    elif pending or waiting or verify_pending or watching:
         state = "wait"
     else:
         state = "complete"
@@ -478,6 +529,7 @@ def cmd_next(tf, merged):
         "unaccepted": ids("done"),
         "merge_pending": merge_pending,
         "verify_pending": verify_pending,
+        "merge_watch": watching,
         "pending": len(pending),
     })
     return 0

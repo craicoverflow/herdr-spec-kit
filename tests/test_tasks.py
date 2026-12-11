@@ -1749,6 +1749,112 @@ class MergeKeys(unittest.TestCase):
             self.assertTrue(any(msg in e for e in errors), errors)
 
 
+class MergePolicy(unittest.TestCase):
+    """Merge authority comes from the task line; pr.toml's [merge] policy only tightens it. `next` waits
+    while an unmerged PR has a merge or post-merge step ahead."""
+
+    BASE = "repo . · tier haiku · gate pr · "
+    PR = "https://x/1"
+
+    def setUp(self):
+        self.cfg = tempfile.mkdtemp(prefix="merge-cfg-")
+        self.addCleanup(shutil.rmtree, self.cfg)
+        self.env = dict(os.environ, XDG_CONFIG_HOME=self.cfg)
+
+    def toml(self, text):
+        gates = os.path.join(self.cfg, "herdr-spec-kit", "gates")
+        os.makedirs(gates, exist_ok=True)
+        with open(os.path.join(gates, "pr.toml"), "w") as f:
+            f.write(text)
+
+    def effective(self, seg):
+        fx = Fixture(self, line(1, self.BASE + seg + "status pending"))
+        code, task, err = run("get", fx.path, "T1", env=self.env)
+        self.assertEqual(code, 0, err)
+        return task["effective_merge"], task["effective_after_merge"]
+
+    def test_effective_merge_function(self):
+        sys.path.insert(0, os.path.dirname(SCRIPT))
+        import tasks
+        self.assertEqual(tasks.effective_merge(None, "auto"), "never")
+        self.assertEqual(tasks.effective_merge("auto"), "auto")
+        self.assertEqual(tasks.effective_merge("auto", "ask"), "ask")
+        self.assertEqual(tasks.effective_merge("auto", "never"), "never")
+        self.assertEqual(tasks.effective_merge("ask", "auto"), "ask")
+
+    def test_omitted_line_is_never_even_when_pr_toml_says_auto(self):
+        self.toml('[merge]\npolicy = "auto"\n')
+        self.assertEqual(self.effective("")[0], "never")
+
+    def test_auto_line_without_pr_toml_is_auto(self):
+        self.assertEqual(self.effective("merge auto · "), ("auto", "none"))
+
+    def test_pr_toml_clamps_an_auto_line(self):
+        for policy in ("ask", "never"):
+            self.toml('[merge]\npolicy = "%s"\n' % policy)
+            self.assertEqual(self.effective("merge auto · ")[0], policy)
+
+    def test_after_merge_main_ci_from_either_side(self):
+        self.assertEqual(self.effective("after_merge main_ci · ")[1], "main_ci")
+        self.toml('[merge]\nafter_merge = "main_ci"\n')
+        self.assertEqual(self.effective("after_merge none · ")[1], "main_ci")
+
+    def next_state(self, fx):
+        code, out, err = run("next", fx.path, env=self.env)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def assert_waits_until_merged(self, body, why, toml=None):
+        if toml:
+            self.toml(toml)
+        fx = Fixture(self, body)
+        out = self.next_state(fx)
+        self.assertEqual(out["state"], "wait", out)
+        self.assertEqual(out["merge_watch"], [{"id": "T1", "pr": self.PR, "why": why}])
+        run("set", fx.path, "T1", "merged=now")
+        out = self.next_state(fx)
+        if out["state"] == "ready":  # a needs T1@merged dependent is free now
+            run("set", fx.path, out["task"]["id"], "status=done")
+            out = self.next_state(fx)
+        self.assertEqual((out["state"], out["merge_watch"]), ("complete", []))
+
+    def done(self, seg=""):
+        return line(1, self.BASE + seg + "status done · pr " + self.PR, checked=True)
+
+    def test_next_waits_for_merge_ask_or_auto(self):
+        self.assert_waits_until_merged(self.done("merge ask · "), "merge")
+        self.assert_waits_until_merged(self.done("merge auto · "), "merge")
+
+    def test_next_completes_with_merge_never_and_nothing_else(self):
+        fx = Fixture(self, self.done("merge auto · "))
+        self.toml('[merge]\npolicy = "never"\n')
+        out = self.next_state(fx)
+        self.assertEqual((out["state"], out["merge_watch"]), ("complete", []))
+
+    def test_next_waits_for_a_needs_merged_dependent(self):
+        body = self.done() + line(2, "needs T1@merged · " + self.BASE + "status pending")
+        self.assert_waits_until_merged(body, "needs")
+
+    def test_next_waits_for_after_merge_main_ci(self):
+        self.assert_waits_until_merged(self.done("after_merge main_ci · "), "after_merge")
+        self.assert_waits_until_merged(self.done(), "after_merge", toml='[merge]\nafter_merge = "main_ci"\n')
+
+    def test_next_waits_for_a_verify_segment(self):
+        fx = Fixture(self, line(1, self.BASE + "verify cmd:true · status done · pr " + self.PR, checked=True))
+        out = self.next_state(fx)
+        self.assertEqual((out["state"], out["merge_watch"]), ("wait", [{"id": "T1", "pr": self.PR, "why": "verify"}]))
+        run("set", fx.path, "T1", "merged=now", "verified=now")
+        self.assertEqual(self.next_state(fx)["state"], "complete")
+
+    def test_next_waits_for_main_ci_after_a_kit_merge(self):
+        fx = Fixture(self, self.done())
+        run("set", fx.path, "T1", "merge_sha=abc1234")
+        out = self.next_state(fx)
+        self.assertEqual((out["state"], out["merge_watch"]), ("wait", [{"id": "T1", "pr": self.PR, "why": "main_ci"}]))
+        run("set", fx.path, "T1", "merged=now")
+        self.assertEqual(self.next_state(fx)["state"], "complete")
+
+
 class Board(unittest.TestCase):
     SESSION ="99999999-2222-3333-4444-555555555555"
 
