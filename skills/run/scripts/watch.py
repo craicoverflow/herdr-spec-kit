@@ -6,13 +6,13 @@ Watched: tasks with a `pr` whose status is `waiting`, or `done` without `merged`
 (`forges.forge_for`); any other PR is left to the person.
 
 Sidecar `plans/<prefix>-handoffs/.T<n>.watch.json` (written atomically): `head_sha`, `head_seen_at`,
-`merge_seen_at`, `stage` (checks, pr_rule, fix_needed, done, merged), `fix_rounds`, `extra_fix_rounds`,
-`handled_shas` (also `conflict:<sha>` and `ask:<sha>`), `handled_comments`, `rerun_shas`, `ready_notified_sha`,
-`no_checks_alerted_sha`, `on_merged_sha`, `summary`, `polled_at`, `cost_recorded_attempt` (the number of
-`attempts` when a cost line was last written: one line per attempt), `expect_new_head` (the kit pushed:
-take the next head SHA without an event; set by `mark_kit_push`), plus `pending_events` (events found but
-not yet printed, each with the once-only mark to set when it is) and `stage_event` (the event a pr_rule or
-fix_needed stage repeats).
+`merge_seen_at`, `stage` (checks, pr_rule, fix_needed, done, queued, merged), `fix_rounds`,
+`extra_fix_rounds`, `handled_shas` (also `conflict:<sha>`, `ask:<sha>` and `dequeued:<sha>`), `handled_comments`,
+`rerun_shas`, `ready_notified_sha`, `no_checks_alerted_sha`, `on_merged_sha`, `summary`, `polled_at`,
+`cost_recorded_attempt` (the number of `attempts` when a cost line was last written: one line per attempt),
+`expect_new_head` (the kit pushed: take the next head SHA without an event; set by `mark_kit_push`), plus
+`pending_events` (events found but not yet printed, each with the once-only mark to set when it is) and
+`stage_event` (the event a pr_rule or fix_needed stage repeats).
 
 Outcomes, checked before the checks on every poll: MERGED records `merged` and `merge_sha` on the task
 (a still-waiting task becomes done) and stops watching it; CLOSED blocks; a head SHA the kit did not push
@@ -30,6 +30,10 @@ overrides the forge's rules. With `[checks] on_fail = "ask"`, every `checks_fail
 Ready: a `done` task's PR whose checks pass on the current head and whose approval is satisfied (pr.toml's
 `[approval] require`: "forge" waits for `approved`, "none" does not) emits `ready` with the task's
 `effective_merge`, once per head SHA (`ready_notified_sha`), for every policy; the PR stays watched for `merged`.
+
+Merge queue: after `hsk merge` enqueues a PR (stage `queued`), the summary carries its queue entry (state,
+position, eta) and a `RemovedFromMergeQueueEvent` after the last push emits `dequeued`, once per head SHA,
+setting the stage to `fix_needed`. A merge from the queue is recorded as `merged` like any other.
 
 Delivery: a once-only mark (`handled_shas`, `no_checks_alerted_sha`, ...) means "the event reached the
 caller", so it is set only for the event actually printed. Other events found in the same poll wait in
@@ -55,7 +59,8 @@ PASS_CONCLUSIONS = ("SUCCESS", "NEUTRAL", "SKIPPED")
 FAIL_CONCLUSIONS = ("FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED", "STALE")
 FAIL_STATES = ("FAILURE", "ERROR")
 FLOOR, MAX_CEILING = 30.0, 900.0
-STAGE_TIMING = {"done": "approval", "queue": "queue", "main_ci": "main_ci"}  # any other stage: "checks"
+# Stage -> its [timing] key; any other stage: "checks".
+STAGE_TIMING = {"done": "approval", "queue": "queue", "queued": "queue", "main_ci": "main_ci"}
 LIST_MARKS = ("handled_shas", "handled_comments", "rerun_shas")
 REPEATED = ("pr_rule", "fix_needed")
 REVIEW_WORDS = {"REVIEW_REQUIRED": "review required", "APPROVED": "approved",
@@ -384,6 +389,14 @@ class Watch:
         review = REVIEW_WORDS.get(snap.get("review_decision") or "")
         if review:
             parts.append(review)
+        queue = snap.get("queue")
+        if queue:
+            words = "queue %s" % (queue.get("state") or "?").lower()
+            if queue.get("position") is not None:
+                words += " position %s" % queue["position"]
+            if queue.get("estimated_time_to_merge") is not None:
+                words += " eta %s" % duration_text(int(queue["estimated_time_to_merge"]))
+            parts.append(words)
         parts.append("polled %sZ" % tasks.now_utc().strftime("%H:%M"))
         return ": ".join(parts[:2]) + "".join(", " + p for p in parts[2:])
 
@@ -424,6 +437,8 @@ class Watch:
                 found = self.guard(t, snap, sha, w["stage_event"], {}, settings)
         elif t.get("status") == "waiting" and stage == "checks":
             found = self.decide(t, w, snap, sha, ev, settings)
+        elif t.get("status") == "done" and stage == "queued":
+            found = self.queued(t, w, snap, sha)
         elif t.get("status") == "done":
             found = self.ready(t, w, snap, sha, ev, settings)
         write_sidecar(self.tf, t, w)
@@ -555,6 +570,18 @@ class Watch:
         self.log(t, event="ready", sha=sha, effective_merge=policy)
         return ({"event": "ready", "task": t.id, "pr": t.get("pr"), "sha": sha, "effective_merge": policy},
                 {"ready_notified_sha": sha})
+
+    def queued(self, t, w, snap, sha):
+        """A PR hsk merge enqueued: `dequeued` once per head SHA when it left the queue after its last push
+        without a merge; the stage becomes fix_needed."""
+        tag = "dequeued:%s" % sha
+        if not snap.get("dequeued") or tag in (w.get("handled_shas") or []):
+            return None
+        event = {"event": "dequeued", "task": t.id, "pr": t.get("pr")}
+        self.log(t, event="dequeued", stage="fix_needed", was="queued", sha=sha)
+        w["stage"] = "fix_needed"
+        w["stage_event"] = dict(event, sha=sha)
+        return event, {"handled_shas": tag}
 
     def guard(self, t, snap, sha, event, mark, settings):
         """The fix event, or `ask` in its place (once per head SHA: after that, nothing until the person

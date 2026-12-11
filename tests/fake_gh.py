@@ -273,7 +273,7 @@ def merge(s, args):
         return 1, "", "Head branch was modified. Review and try the merge again."
     s.setdefault("merges", []).append({"url": url, "method": method[0] if method else None, "sha": sha,
                                        "delete_branch": "--delete-branch" in args})
-    p.update(state="MERGED", mergedAt="2026-12-11T00:00:00Z", mergeCommit={"oid": "m" * 40}, mergeQueueEntry=None)
+    p.update(state="MERGED", mergedAt="2026-12-11T00:00:00Z", mergeCommit={"oid": "e" * 40}, mergeQueueEntry=None)
     return 0, "", ""
 
 
