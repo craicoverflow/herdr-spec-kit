@@ -41,14 +41,17 @@ class Env:
         test.addCleanup(shutil.rmtree, self.root)
         self.state = os.path.join(self.root, "state")
         self.claude = os.path.join(self.root, "claude")
+        self.worktrees = os.path.join(self.root, "worktrees")
         self.bin = os.path.join(self.root, "bin")
         self.conf = os.path.join(self.root, "config.toml")
         self.project = os.path.join(self.claude, "projects", "-slug")
         os.makedirs(self.project)
         os.makedirs(self.bin)
         write(os.path.join(self.bin, "claude"), "#!/bin/sh\nexit 0\n", 0o755)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("HSK", "HC_", "CLAUDE", "ANTHROPIC"))}
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(("HSK", "HC_", "HERDR_", "CLAUDE", "ANTHROPIC"))}
         self.env.update(XDG_STATE_HOME=self.state, CLAUDE_CONFIG_DIR=self.claude, HSK_CONFIG=self.conf,
+                        HSK_WORKTREES=self.worktrees,
                         PATH=self.bin + os.pathsep + os.environ.get("PATH", ""),
                         CLAUDE_CODE_SESSION_ID=COORD)
 

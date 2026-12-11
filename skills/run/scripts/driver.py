@@ -209,7 +209,7 @@ def pr_rule_running(tf, t):
 
 
 def pr_rule_collect(path, tid, got):
-    """End the pr.md agent, put the repo back and record its result."""
+    """End the pr.md agent and record its result; keep the task's Herdr worktree until `merged`."""
     tf, t = hsk.load(path, tid)
     w = watch.read_sidecar(tf, t)
     term = t.get("term") or w.get("term")
@@ -220,7 +220,8 @@ def pr_rule_collect(path, tid, got):
     if term:
         hsk.hcio.end(term)
     hsk.tset(path, tid, term="")
-    hsk.restore(path, tid)
+    if not tasks.task_worktree(tf, t):
+        hsk.restore(path, tid)
     return settle(path, tid, got, head_before)
 
 
@@ -716,7 +717,9 @@ def end_fix_agent(path, tid):
     if t.get("term"):
         hsk.hcio.end(t.get("term"))
     hsk.tset(path, tid, term="")
-    return hsk.restore(path, tid)
+    if not tasks.task_worktree(tf, t):
+        return hsk.restore(path, tid)
+    return {"restored": None}
 
 
 def settle_fix(path, tid):
@@ -855,7 +858,10 @@ def task_over_budget(path, tid, cfg, ev):
     hsk.tset(path, tid, status="blocked", term="", owner="", started="")
     log(hsk.run_key(tf), tid, by="budget", status="blocked", was=t.get("status"), why="over_budget")
     ev = dict(ev, status="blocked", stopped=True)
-    ev.update(hsk.restore(path, tid))
+    if not t.get("pr") or not tasks.task_worktree(tf, t):
+        ev.update(hsk.restore(path, tid))
+    else:
+        ev["restored"] = None
     ev["say"] += "; its worker was ended and the task blocked ([run] stop_task_over_budget)"
     return ev
 
