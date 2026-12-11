@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1187,6 +1188,75 @@ class Verify(unittest.TestCase):
         self.assertEqual((code, out["exit"]), (5, 124))
 
 
+class TasksLock(unittest.TestCase):
+    """Writes take plans/.<prefix>.tasks.lock and re-read the file, so concurrent writers both land."""
+
+    def popen(self, *args):
+        return subprocess.Popen([sys.executable, SCRIPT] + list(args), stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, encoding="utf-8")
+
+    def test_set_during_verify_keeps_both(self):
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · verify cmd:echo go; sleep 1 · status done", checked=True)
+                     + line(2, "repo . · tier haiku · gate pr · status pending"))
+        v = self.popen("verify", fx.path, "T1")
+        # Wait until verify has read the file and started its command, so `set` lands mid-run.
+        log = os.path.join(fx.plans, "x-handoffs", "T1-verify.log")
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            if os.path.isfile(log) and os.path.getsize(log) > 0:
+                break
+            time.sleep(0.05)
+        code, _, err = run("set", fx.path, "T1", "pr=https://x/pull/1", "attempts=+haiku")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(v.wait(30), 0, v.stderr.read())
+        v.stdout.close()
+        v.stderr.close()
+        _, t, _ = run("get", fx.path, "T1")
+        self.assertEqual(t["pr"], "https://x/pull/1")
+        self.assertEqual(t["attempts"], ["haiku"])
+        self.assertIsNotNone(t["verified"])
+        self.assertTrue(fx.text().endswith("status pending\n"))
+
+    def test_different_tasks_at_once(self):
+        body = "".join(line(n, "repo . · tier haiku · gate pr · status pending") for n in range(1, 9))
+        fx = Fixture(self, body)
+        procs = [self.popen("set", fx.path, "T%d" % n, "pr=https://x/pull/%d" % n) for n in range(1, 9)]
+        for p in procs:
+            self.assertEqual(p.wait(30), 0, p.stderr.read())
+            p.stdout.close()
+            p.stderr.close()
+        for n in range(1, 9):
+            _, t, _ = run("get", fx.path, "T%d" % n)
+            self.assertEqual(t["pr"], "https://x/pull/%d" % n)
+
+    def test_lock_file_beside_tasks_file(self):
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · status pending"), prefix="demo")
+        lock = os.path.join(fx.plans, ".demo.tasks.lock")
+        self.assertFalse(os.path.exists(lock))
+        self.assertEqual(run("set", fx.path, "T1", "pr=https://x/pull/1")[0], 0)
+        self.assertTrue(os.path.isfile(lock))
+
+    def test_tf_and_t_see_merged_line(self):
+        sys.path.insert(0, os.path.dirname(SCRIPT))
+        try:
+            import tasks
+        finally:
+            sys.path.pop(0)
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · status pending"))
+        tf = tasks.TasksFile(fx.path)
+        t = tf.task("T1")
+        self.assertEqual(run("set", fx.path, "T1", "pr=https://x/pull/1")[0], 0)
+        with open(fx.path, encoding="utf-8", newline="") as f:
+            text = f.read()
+        with open(fx.path, "w", encoding="utf-8", newline="") as f:
+            f.write("<!-- note -->\n" + text)
+        tf.update("T1", lambda ln: ln.put("verified", "2026-12-11T00:00:00Z"))
+        self.assertEqual(t.get("pr"), "https://x/pull/1")
+        self.assertEqual(t.get("verified"), "2026-12-11T00:00:00Z")
+        self.assertEqual(tf.raw[t.index], t.render())
+        self.assertTrue(fx.text().startswith("<!-- note -->\n---"))
+
+
 class Cost(unittest.TestCase):
     SESSION = "11111111-2222-3333-4444-555555555555"
 
@@ -1202,7 +1272,7 @@ class Cost(unittest.TestCase):
         self.state = os.path.join(self.fx.root, "state")
         os.makedirs(os.path.join(self.cfg, "projects", "-some-slug"))
         self.conf = os.path.join(self.fx.root, "config.toml")
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC", "CLAUDE_CODE_USE"))}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC", "CLAUDE_CODE_USE", "HSK"))}
         self.env.update(CLAUDE_CONFIG_DIR=self.cfg, XDG_STATE_HOME=self.state, HSK_CONFIG=self.conf)
         self.ledger = os.path.join(self.state, "herdr-spec-kit", "ledger.jsonl")
 

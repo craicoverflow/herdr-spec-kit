@@ -46,6 +46,7 @@ JSON goes to stdout, errors to stderr. Exit codes: 0 ok, 1 usage error or unknow
 
 import argparse
 import datetime
+import fcntl
 import glob
 import json
 import math
@@ -332,18 +333,60 @@ class TasksFile:
             "handoff_exists": os.path.isfile(handoff),
         }
 
-    def write_line(self, t):
-        self.raw[t.index] = t.render()
-        fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=".tasks-", suffix=".tmp")
+    def lock_path(self):
+        return os.path.join(self.dir, ".%s.tasks.lock" % self.prefix)
+
+    def update(self, tid, fn):
+        """Run fn(line) on the task's line as it is on disk now, and write the file, all under an
+        exclusive lock on plans/.<prefix>.tasks.lock: a write made meanwhile by another process (a
+        long verify, the coordinator) is kept, not overwritten from the copy read at start. Then
+        refresh self.raw and the task lines so callers holding tf and its tasks see the result."""
+        fd = os.open(self.lock_path(), os.O_RDWR | os.O_CREAT, 0o644)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-                f.write("\n".join(self.raw))
-            shutil.copymode(self.path, tmp)
-            os.replace(tmp, self.path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-            raise
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                with open(self.path, encoding="utf-8", newline="") as f:
+                    raw = f.read().split("\n")
+            except OSError as e:
+                raise Usage("cannot read %s: %s" % (self.path, e.strerror))
+            fresh = {}
+            for i, l in enumerate(raw):
+                if CHECKBOX_RE.match(l):
+                    ln = TaskLine(i, l)
+                    if ln.id is not None and ln.id not in fresh:
+                        fresh[ln.id] = ln
+            if tid not in fresh:
+                raise Usage("unknown task %s in %s" % (tid, self.path))
+            target = fresh[tid]
+            fn(target)
+            raw[target.index] = target.render()
+            tmp_fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=".tasks-", suffix=".tmp")
+            try:
+                with os.fdopen(tmp_fd, "w", encoding="utf-8", newline="") as f:
+                    f.write("\n".join(raw))
+                shutil.copymode(self.path, tmp)
+                os.replace(tmp, self.path)
+            except BaseException:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+                raise
+        finally:
+            os.close(fd)  # releases the lock
+        self.raw = raw
+        for id_, ln in fresh.items():
+            t = self.by_id.get(id_)
+            if t is not None:
+                t.index, t.cr, t.checked, t.segments = ln.index, ln.cr, ln.checked, ln.segments
+        return self.by_id.get(tid, target)
+
+    def write_line(self, t):
+        """Write t's line as it is in memory (a copy, not a replay: prefer update)."""
+        segments, checked = list(t.segments), t.checked
+
+        def copy(ln):
+            ln.segments, ln.checked = segments, checked
+
+        self.update(t.id, copy)
 
 
 def emit(obj):
@@ -463,39 +506,43 @@ def cmd_set(tf, tid, pairs):
                 raise Usage("%s must be now or YYYY-MM-DDTHH:MM:SSZ" % key)
         changes.append((key, value))
 
-    if ("status", "accepted") in changes and t.get("status") not in PASSED:
-        raise Usage("only a done task can be accepted")
     given = {k for k, _ in changes}
     if ("status", "pending") in changes:
         # A pending task has no live attempt: drop the last one's owner, tab, term and start time.
         changes += [(k, "") for k in ("owner", "tab", "term", "started") if k not in given]
-    new_keys = [k for k, v in changes if v and v != "-" and t.find(k) is None]
-    # Existing segments change in place; new ones are appended in RUNNER_KEYS order.
-    for key in RUNNER_KEYS:
-        for k, v in changes:
-            if k != key:
-                continue
-            if k == "attempts" and v.startswith("+"):
-                old = t.get("attempts")
-                v = (old + ">" if old else "") + v[1:]
-            elif k == "attempts" and v == "-":
-                # Undo the last attempt, for a dispatch that never started (a trust dialog).
-                old = t.get("attempts")
-                v = ">".join(old.split(">")[:-1]) if old else ""
-            if k in new_keys:
-                t.segments.append("%s %s" % (k, v))
-                new_keys.remove(k)
-            else:
-                t.put(k, v)
-    t.checked = t.get("status") in PASSED
-    if ("status", "done") in changes:
-        # Record the commit the task passed at: where a later killed attempt is reset to.
-        sha = head_of_branch(tf, t)
-        if sha:
-            t.put("head", sha)
+
+    def apply(t):
+        # Replayed on the line as it is on disk under the lock, so `+` appends to the latest attempts.
+        if ("status", "accepted") in changes and t.get("status") not in PASSED:
+            raise Usage("only a done task can be accepted")
+        new_keys = [k for k, v in changes if v and v != "-" and t.find(k) is None]
+        # Existing segments change in place; new ones are appended in RUNNER_KEYS order.
+        for key in RUNNER_KEYS:
+            for k, v in changes:
+                if k != key:
+                    continue
+                if k == "attempts" and v.startswith("+"):
+                    old = t.get("attempts")
+                    v = (old + ">" if old else "") + v[1:]
+                elif k == "attempts" and v == "-":
+                    # Undo the last attempt, for a dispatch that never started (a trust dialog).
+                    old = t.get("attempts")
+                    v = ">".join(old.split(">")[:-1]) if old else ""
+                if k in new_keys:
+                    t.segments.append("%s %s" % (k, v))
+                    new_keys.remove(k)
+                else:
+                    t.put(k, v)
+        t.checked = t.get("status") in PASSED
+        if ("status", "done") in changes:
+            # Record the commit the task passed at: where a later killed attempt is reset to.
+            sha = head_of_branch(tf, t)
+            if sha:
+                t.put("head", sha)
+
+    t = tf.update(tid, apply)
     if t.get("status") == "running":
         os.makedirs(os.path.dirname(tf.handoff_path(t)), exist_ok=True)
-    tf.write_line(t)
     # Only what changed: the whole task object is `get`.
     keys = [k for k in RUNNER_KEYS if k in given] + (["head"] if ("status", "done") in changes and t.get("head") else [])
     keys += [k for k in ("owner", "tab", "term", "started") if ("status", "pending") in changes and k not in keys]
@@ -1427,8 +1474,8 @@ def cmd_verify(tf, tid, timeout):
         print("tasks.py: verify failed for %s (exit %d); log: %s" % (tid, code, log), file=sys.stderr)
         emit({"passed": False, "exit": code, "log": log})
         return 5
-    t.put("verified", now_utc().strftime(TIME_FMT))
-    tf.write_line(t)
+    stamp = now_utc().strftime(TIME_FMT)
+    t = tf.update(tid, lambda ln: ln.put("verified", stamp))
     out = tf.obj(t)
     out.update({"passed": True, "exit": 0, "log": log})
     emit(out)
