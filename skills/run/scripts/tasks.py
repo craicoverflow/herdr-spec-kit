@@ -17,6 +17,10 @@ A task line may carry `merge never|ask|auto` (the planner's merge policy for its
 (what to wait for once merged). Runner keys `merged` (a time, `set ... merged=now`) and `merge_sha` (the merge
 commit, 7 to 40 hex characters) record a merge. A recorded `merged` satisfies `needs T<n>@merged` for good;
 `next --merged T4,T7` also counts those IDs as merged and records `merged=now` on any that lack it.
+pr.toml's `[merge] policy` can only tighten the line's `merge` (`effective_merge`; omitted means never), and
+`after_merge` is main_ci if either says so; `get` shows both as `effective_merge` and `effective_after_merge`.
+`next` stays in `wait` (never `complete`) while an unmerged PR still has a merge or post-merge step ahead, listed
+in `merge_watch` as {id, pr, why}.
 
 `board` prints one text line per task, read-only: `T<n>  <status>  <tier:effort>  $<cost>  ctx <pct>%  <waiting on>`.
 Cost is the task's ledger dollars plus, for the running task, its status-line session cost
@@ -69,7 +73,7 @@ SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
 KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "carry", "clear", "code", "merge", "after_merge", "merged", "merge_sha")
 RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "verified", "merged", "merge_sha")
-MERGE_POLICIES = ("never", "ask", "auto")
+MERGE_POLICIES = ("never", "ask", "auto")  # strictest wins: min index
 AFTER_MERGE = ("none", "main_ci")
 TRIAGE_CLASSES = ("brief", "environment", "flaky", "capability")
 STATUSES = ("pending", "running", "waiting", "done", "accepted", "blocked")
@@ -295,6 +299,7 @@ class TasksFile:
         group = self.group(t)
         # The live agent of a group is the one the latest earlier member ran on.
         earlier = [x for x in group if x.n < t.n and x.get("term")]
+        eff_merge, eff_after = merge_settings(self, t)
         return {
             "id": t.id,
             "n": t.n,
@@ -334,6 +339,8 @@ class TasksFile:
             "code": t.get("code") or None,
             "merge": t.get("merge"),
             "after_merge": t.get("after_merge"),
+            "effective_merge": eff_merge,
+            "effective_after_merge": eff_after,
             "merged": t.get("merged") or None,
             "merge_sha": t.get("merge_sha") or None,
             "elapsed_seconds": int((now_utc() - st).total_seconds()) if st else None,
@@ -411,6 +418,49 @@ def fail_grammar(tf):
     return 2
 
 
+def effective_merge(task_merge, toml_policy=None):
+    """Who may merge: the task line's `merge` (omitted means never); pr.toml's `[merge] policy` only tightens."""
+    base = task_merge or "never"
+    if toml_policy is None:
+        return base
+    return MERGE_POLICIES[min(MERGE_POLICIES.index(base), MERGE_POLICIES.index(toml_policy))]
+
+
+def merge_settings(tf, t):
+    """(effective merge, effective after_merge) for task t: main_ci if the task line or pr.toml says so."""
+    merge = pr_toml(tf, t)[0]["merge"]
+    after = "main_ci" if "main_ci" in (t.get("after_merge"), merge["after_merge"]) else "none"
+    return effective_merge(t.get("merge"), merge["policy"]), after
+
+
+def merge_watch(tf, tasks):
+    """PRs with a merge or post-merge step still ahead: [{id, pr, why}]. why is merge (the policy lets the
+    coordinator merge), needs (a `needs T<n>@merged` dependent), after_merge (main_ci), verify, or main_ci
+    (merged by the kit, `merge_sha` set, waiting for main's CI before `merged`)."""
+    needed = {i for t in tasks for i, k in t.needs() if k == "merged"}
+    res = []
+    for t in tasks:
+        pr = t.get("pr")
+        if not pr or t.get("merged"):
+            continue
+        why = None
+        if t.get("merge_sha"):
+            why = "main_ci"
+        else:
+            eff_merge, eff_after = merge_settings(tf, t)
+            if eff_merge in ("ask", "auto"):
+                why = "merge"
+            elif t.id in needed:
+                why = "needs"
+            elif eff_after == "main_ci":
+                why = "after_merge"
+            elif t.get("verify"):
+                why = "verify"
+        if why:
+            res.append({"id": t.id, "pr": pr, "why": why})
+    return res
+
+
 def verify_pr(tf, t):
     """The task's own PR, else the PR of the last task of its worker group, else None."""
     return t.get("pr") or tf.group(t)[-1].get("pr") or None
@@ -457,6 +507,7 @@ def cmd_next(tf, merged):
 
     verify_pending = [{"id": t.id, "pr": verify_pr(tf, t)} for t in tasks
                       if status[t.id] in PASSED and t.get("verify") and not t.get("verified")]
+    watching = merge_watch(tf, tasks)
     running, blocked, waiting = ids("running"), ids("blocked"), ids("waiting")
     task = None
     if running:
@@ -465,7 +516,7 @@ def cmd_next(tf, merged):
         state = "blocked"
     elif ready is not None:
         state, task = "ready", ready
-    elif pending or waiting or verify_pending:
+    elif pending or waiting or verify_pending or watching:
         state = "wait"
     else:
         state = "complete"
@@ -478,6 +529,7 @@ def cmd_next(tf, merged):
         "unaccepted": ids("done"),
         "merge_pending": merge_pending,
         "verify_pending": verify_pending,
+        "merge_watch": watching,
         "pending": len(pending),
     })
     return 0
@@ -1451,41 +1503,183 @@ def folder_key(repo_abs):
     return repo_abs.lstrip(os.sep)
 
 
-def cmd_gate_rule(tf, tid, gate_file):
-    """Say which `pr` gate rule file applies: session, folder, machine, else none. Prints the path,
-    never the rule text, and never invents a rule."""
-    if tf.errors:
-        return fail_grammar(tf)
-    t = tf.task(tid)
+def gate_rule(tf, t, gate_file=None, toml=False):
+    """Which `pr` gate file applies to task t: `pr.md`, or with toml `pr.toml`. Session (--gate-file, else
+    gate_override, each only when its suffix fits), then the nearest folder, then the machine, else none.
+    A named session file that is missing is reported as missing, never a reason to fall back to a weaker
+    rule."""
+    name = "pr.toml" if toml else "pr.md"
     base = os.path.join(config_dir(), "gates")
-    session = gate_file or tf.frontmatter("gate_override")
-    if session:
-        p = os.path.expanduser(session)
+    fits = [p for p in (gate_file, tf.frontmatter("gate_override")) if p and p.endswith(".toml") == toml]
+    if fits:
+        p = os.path.expanduser(fits[0])
         if not os.path.isabs(p):
             p = os.path.join(tf.dir, p)
         p = os.path.normpath(p)
         if not os.path.isfile(p):
-            # A named override that is not there is an error, not a reason to fall back to a weaker rule.
-            emit({"source": "session", "path": None, "missing": p})
-            return 0
-        emit({"source": "session", "path": p})
-        return 0
+            return {"source": "session", "path": None, "missing": p}
+        return {"source": "session", "path": p}
     repo = tf.repo_abs(t.get("repo"))
     if repo:
         key = folder_key(repo)
         folders = os.path.join(base, "folders")
         while key and key != ".":
-            p = os.path.join(folders, key, "pr.md")
+            p = os.path.join(folders, key, name)
             if os.path.isfile(p):
-                emit({"source": "folder", "path": p})
-                return 0
+                return {"source": "folder", "path": p}
             key = os.path.dirname(key)
-    p = os.path.join(base, "pr.md")
+    p = os.path.join(base, name)
     if os.path.isfile(p):
-        emit({"source": "machine", "path": p})
-    else:
-        emit({"source": "none", "path": None})
+        return {"source": "machine", "path": p}
+    return {"source": "none", "path": None}
+
+
+def cmd_gate_rule(tf, tid, gate_file, toml=False):
+    """Say which `pr` gate rule file (or with toml, which `pr.toml`) applies. Prints the path, never the
+    file's text, and never invents a rule."""
+    if tf.errors:
+        return fail_grammar(tf)
+    emit(gate_rule(tf, tf.task(tid), gate_file, toml))
     return 0
+
+
+DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+DURATION_RE = re.compile(r"^(\d+)([smhd])$")
+
+
+def parse_duration(value):
+    """Seconds in a duration such as "5m", "15m", "1h" or "1d"."""
+    m = DURATION_RE.match(value) if isinstance(value, str) else None
+    if not m:
+        raise Usage("bad duration %r (for example \"15m\", \"4h\" or \"1d\")" % (value,))
+    return int(m.group(1)) * DURATION_UNITS[m.group(2)]
+
+
+# pr.toml: per section, key -> (kind, allowed values or None, default). Durations default as text and load
+# as seconds. Kit defaults name no CI vendor or host: [ci."<host>"] tables come only from the person.
+PR_TOML = {
+    "checks": {
+        "require": ("require", ("all", "required", "none"), "all"),
+        "on_fail": ("choice", ("fix", "ask"), "fix"),
+        "max_fix_rounds": ("count", None, 2),
+        "rerun_failed_actions": ("bool", None, False),
+    },
+    "approval": {
+        "require": ("choice", ("forge", "none"), "forge"),
+        "feedback": ("choice", ("humans", "all", "none"), "humans"),
+        "bots": ("strings", None, []),
+        "cleared_by_push": ("bool", None, None),
+    },
+    "merge": {
+        "policy": ("choice", MERGE_POLICIES, None),
+        "method": ("choice", ("squash", "merge", "rebase", "queue"), "squash"),
+        "delete_branch": ("bool", None, False),
+        "when": ("string", None, None),
+        "after_merge": ("choice", AFTER_MERGE, "none"),
+        "on_verify_fail": ("choice", ("block", "revert_pr"), "block"),
+    },
+    "timing": {
+        "no_checks": ("duration", None, "15m"),
+        "checks": ("duration", None, "15m"),
+        "approval": ("duration", None, "4h"),
+        "queue": ("duration", None, "30m"),
+        "main_ci": ("duration", None, "30m"),
+    },
+    "hooks": {
+        "on_merged": ("string", None, None),
+    },
+}
+PR_TOML_CI = {k: ("string", None, None) for k in ("mcp", "hint", "log", "rerun")}
+
+
+def read_toml(path):
+    """A TOML file parsed, the way kitconfig.load reads config.toml; Usage when it cannot be read."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        raise Usage("cannot read %s: %s" % (path, e.strerror))
+    if not data.strip():
+        return {}
+    try:
+        import tomllib
+    except ImportError:
+        try:
+            import tomli as tomllib
+        except ImportError:
+            raise Usage("reading %s needs Python 3.11+ or the tomli package" % path)
+    try:
+        return tomllib.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        raise Usage("cannot read %s: %s" % (path, e))
+
+
+def pr_toml_section(table, spec, where, path):
+    if not isinstance(table, dict):
+        raise Usage("%s: %s must be a table" % (path, where))
+    for k in table:
+        if k not in spec:
+            raise Usage("%s: %s %s is not a pr.toml key (known: %s)" % (path, where, k, ", ".join(spec)))
+    out = {}
+    for k, (kind, allowed, default) in spec.items():
+        name = "%s %s" % (where, k)
+        if k not in table:
+            out[k] = parse_duration(default) if kind == "duration" else (list(default) if isinstance(default, list) else default)
+            continue
+        v = table[k]
+        if kind == "choice":
+            ok = isinstance(v, str) and v in allowed
+            want = "one of %s" % ", ".join('"%s"' % a for a in allowed)
+        elif kind == "require":
+            ok = (isinstance(v, str) and v in allowed) or (
+                isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v))
+            want = "one of %s, or a list of check names" % ", ".join('"%s"' % a for a in allowed)
+        elif kind == "count":
+            ok = isinstance(v, int) and not isinstance(v, bool) and v >= 0
+            want = "a whole number >= 0"
+        elif kind == "bool":
+            ok = isinstance(v, bool)
+            want = "true or false"
+        elif kind == "strings":
+            ok = isinstance(v, list) and all(isinstance(x, str) for x in v)
+            want = "a list of strings"
+        elif kind == "string":
+            ok = isinstance(v, str)
+            want = "a string"
+        else:  # duration
+            ok = isinstance(v, str) and bool(DURATION_RE.match(v))
+            want = 'a duration such as "15m", "4h" or "1d"'
+            if ok:
+                v = parse_duration(v)
+        if not ok:
+            raise Usage("%s: %s is %r; it must be %s" % (path, name, v, want))
+        out[k] = v
+    return out
+
+
+def pr_toml(tf, t, gate_file=None):
+    """(settings, source, path): the task's pr.toml validated, with a default for every key; with no file,
+    the defaults. Unknown keys and bad values raise Usage naming the key."""
+    if isinstance(t, str):
+        t = tf.task(t)
+    found = gate_rule(tf, t, gate_file, toml=True)
+    if found.get("missing"):
+        raise Usage("the session pr.toml %s does not exist" % found["missing"])
+    path = found["path"]
+    data = read_toml(path) if path else {}
+    where_file = path or "pr.toml"
+    for k in data:
+        if k not in PR_TOML and k != "ci":
+            raise Usage("%s: [%s] is not a pr.toml table (known: %s, ci)" % (where_file, k, ", ".join(PR_TOML)))
+    settings = {}
+    for section, spec in PR_TOML.items():
+        settings[section] = pr_toml_section(data.get(section, {}), spec, "[%s]" % section, where_file)
+    ci = data.get("ci", {})
+    if not isinstance(ci, dict):
+        raise Usage('%s: [ci] must hold [ci."<host>"] tables' % where_file)
+    settings["ci"] = {host: pr_toml_section(v, PR_TOML_CI, '[ci."%s"]' % host, where_file) for host, v in ci.items()}
+    order = ("checks", "approval", "merge", "timing", "ci", "hooks")
+    return {k: settings[k] for k in order}, found["source"], path
 
 
 def cmd_verify(tf, tid, timeout):
@@ -2049,6 +2243,7 @@ def main(argv=None):
     s.add_argument("file")
     s.add_argument("id")
     s.add_argument("--gate-file", default=None, help="session override for this run; wins over gate_override")
+    s.add_argument("--toml", action="store_true", help="the pr.toml PR policy file instead of the pr.md rule")
     s = sub.add_parser("verify", help="run a task's post-merge verify command, logging its output")
     s.add_argument("file")
     s.add_argument("id")
@@ -2087,7 +2282,7 @@ def main(argv=None):
         if a.cmd == "gate":
             return cmd_gate(tf, a.id, a.timeout)
         if a.cmd == "gate-rule":
-            return cmd_gate_rule(tf, a.id, a.gate_file)
+            return cmd_gate_rule(tf, a.id, a.gate_file, a.toml)
         if a.cmd == "verify":
             return cmd_verify(tf, a.id, a.timeout)
         if a.cmd == "reset":

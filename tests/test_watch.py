@@ -136,13 +136,6 @@ class Checks(WatchCase):
         self.assertEqual([f["name"] for f in watch.evaluate(both)["failed"]], ["a", "b"])
         self.assertEqual(watch.evaluate(both, require=["c"])["result"], "pending")
 
-    def test_duration(self):
-        self.assertEqual(watch.duration(None, "15m"), 900)
-        self.assertEqual(watch.duration("1h", "15m"), 3600)
-        self.assertEqual(watch.duration("90s", "15m"), 90)
-        with self.assertRaises(ValueError):
-            watch.duration("soon", "15m")
-
     # hsk watch.
 
     def test_no_active_pr_prints_none(self):
@@ -246,8 +239,8 @@ class Checks(WatchCase):
                       [(e.get("task"), e.get("status"), e.get("why")) for e in self.events()])
         self.assertEqual(self.watch("--once"), {"event": "none"})
 
-    def test_no_checks_timing_from_config(self):
-        self.e.config('[timing]\nno_checks = "5m"\n')
+    def test_no_checks_timing_from_machine_pr_toml(self):
+        write(os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.toml"), '[timing]\nno_checks = "5m"\n')
         self.tasksfile([waiting(1)])
         self.prs({1: []})
         old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=6))
@@ -475,6 +468,461 @@ class ApprovalGuard(WatchCase):
         self.assertIs(watch.cleared_by_push(None, Forge(watch.forges.ForgeError("x")), URL % 1), True)
         self.assertIs(watch.cleared_by_push({"cleared_by_push": False}, None, URL % 1), False)
         self.assertIs(watch.cleared_by_push({"cleared_by_push": True}, Forge(False), URL % 1), True)
+
+
+class PrToml(WatchCase):
+    """tasks.pr_toml: the per-repo PR policy, validated, with a default for every key."""
+
+    def setUp(self):
+        super().setUp()
+        self.tasksfile([waiting(1)])
+
+    def gates(self, *parts):
+        return os.path.join(self.xdg, "herdr-spec-kit", "gates", *parts)
+
+    def folder_toml(self, text):
+        import tasks
+        tf = tasks.TasksFile(self.tasks)
+        key = tasks.folder_key(tf.repo_abs(tf.task("T1").get("repo")))
+        p = self.gates("folders", key, "pr.toml")
+        write(p, text)
+        return p
+
+    def load(self, text=None, gate_file=None):
+        import tasks
+        if text is not None:
+            write(self.gates("pr.toml"), text)
+        old = os.environ.get("XDG_CONFIG_HOME")
+        os.environ["XDG_CONFIG_HOME"] = self.xdg
+        try:
+            tf = tasks.TasksFile(self.tasks)
+            return tasks.pr_toml(tf, tf.task("T1"), gate_file)
+        finally:
+            if old is None:
+                del os.environ["XDG_CONFIG_HOME"]
+            else:
+                os.environ["XDG_CONFIG_HOME"] = old
+
+    def test_defaults_with_no_file(self):
+        settings, source, path = self.load()
+        self.assertEqual((source, path), ("none", None))
+        self.assertEqual(settings, {
+            "checks": {"require": "all", "on_fail": "fix", "max_fix_rounds": 2, "rerun_failed_actions": False},
+            "approval": {"require": "forge", "feedback": "humans", "bots": [], "cleared_by_push": None},
+            "merge": {"policy": None, "method": "squash", "delete_branch": False, "when": None,
+                      "after_merge": "none", "on_verify_fail": "block"},
+            "timing": {"no_checks": 900, "checks": 900, "approval": 14400, "queue": 1800, "main_ci": 1800},
+            "ci": {},
+            "hooks": {"on_merged": None},
+        })
+
+    def test_values_are_read_and_others_default(self):
+        settings, source, path = self.load(
+            '[checks]\nrequire = ["build", "lint"]\nmax_fix_rounds = 0\n'
+            '[approval]\nbots = ["renovate"]\ncleared_by_push = false\n'
+            '[merge]\npolicy = "auto"\nmethod = "queue"\nwhen = "make ready"\n'
+            '[timing]\napproval = "1d"\n'
+            '[ci."ci.example.com"]\nmcp = "jenkins"\nhint = "logs at /job"\n'
+            '[hooks]\non_merged = "notify"\n')
+        self.assertEqual((source, path), ("machine", self.gates("pr.toml")))
+        self.assertEqual(settings["checks"]["require"], ["build", "lint"])
+        self.assertEqual(settings["checks"]["max_fix_rounds"], 0)
+        self.assertEqual(settings["checks"]["on_fail"], "fix")
+        self.assertEqual(settings["approval"]["bots"], ["renovate"])
+        self.assertIs(settings["approval"]["cleared_by_push"], False)
+        self.assertEqual((settings["merge"]["policy"], settings["merge"]["method"], settings["merge"]["when"]),
+                         ("auto", "queue", "make ready"))
+        self.assertEqual(settings["timing"]["approval"], 86400)
+        self.assertEqual(settings["timing"]["no_checks"], 900)
+        self.assertEqual(settings["ci"], {"ci.example.com": {"mcp": "jenkins", "hint": "logs at /job",
+                                                             "log": None, "rerun": None}})
+        self.assertEqual(settings["hooks"]["on_merged"], "notify")
+
+    def test_bad_values_raise_naming_the_key(self):
+        import tasks
+        cases = {
+            '[checks]\nrequire = "some"\n': "[checks] require",
+            '[checks]\nrequire = [1]\n': "[checks] require",
+            '[checks]\non_fail = "retry"\n': "[checks] on_fail",
+            '[checks]\nmax_fix_rounds = -1\n': "[checks] max_fix_rounds",
+            '[checks]\nmax_fix_rounds = true\n': "[checks] max_fix_rounds",
+            '[checks]\nrerun_failed_actions = "yes"\n': "[checks] rerun_failed_actions",
+            '[approval]\nrequire = "two"\n': "[approval] require",
+            '[approval]\nfeedback = "bots"\n': "[approval] feedback",
+            '[approval]\nbots = "renovate"\n': "[approval] bots",
+            '[approval]\ncleared_by_push = 1\n': "[approval] cleared_by_push",
+            '[merge]\npolicy = "always"\n': "[merge] policy",
+            '[merge]\nmethod = "fast-forward"\n': "[merge] method",
+            '[merge]\ndelete_branch = "no"\n': "[merge] delete_branch",
+            '[merge]\nwhen = 3\n': "[merge] when",
+            '[merge]\nafter_merge = "deploy"\n': "[merge] after_merge",
+            '[merge]\non_verify_fail = "ignore"\n': "[merge] on_verify_fail",
+            '[timing]\nno_checks = "soon"\n': "[timing] no_checks",
+            '[timing]\nqueue = 30\n': "[timing] queue",
+            '[timing]\nslow = "1h"\n': "[timing] slow",
+            '[ci."x"]\nmcp = 1\n': '[ci."x"] mcp',
+            '[ci."x"]\nurl = "y"\n': '[ci."x"] url',
+            'ci = "x"\n': "[ci]",
+            '[hooks]\non_merged = ["a"]\n': "[hooks] on_merged",
+            '[hooks]\non_open = "a"\n': "[hooks] on_open",
+            '[extra]\nx = 1\n': "[extra]",
+            'checks = 1\n': "[checks]",
+        }
+        for text, key in cases.items():
+            with self.subTest(text=text):
+                with self.assertRaises(tasks.Usage) as cm:
+                    self.load(text)
+                self.assertIn(key, str(cm.exception))
+
+    def test_unreadable_toml_raises(self):
+        import tasks
+        with self.assertRaises(tasks.Usage):
+            self.load("[checks\n")
+
+    def test_missing_session_file_raises_and_never_falls_back(self):
+        import tasks
+        write(self.gates("pr.toml"), "")
+        with self.assertRaises(tasks.Usage) as cm:
+            self.load(gate_file=os.path.join(self.e.root, "nope.toml"))
+        self.assertIn("nope.toml", str(cm.exception))
+
+    def test_folder_beats_machine(self):
+        write(self.gates("pr.toml"), '[checks]\nmax_fix_rounds = 5\n')
+        p = self.folder_toml('[checks]\nmax_fix_rounds = 1\n')
+        settings, source, path = self.load()
+        self.assertEqual((settings["checks"]["max_fix_rounds"], source, path), (1, "folder", p))
+
+    def test_parse_duration(self):
+        import tasks
+        self.assertEqual([tasks.parse_duration(d) for d in ("5m", "15m", "1h", "1d", "90s")],
+                         [300, 900, 3600, 86400, 90])
+        for bad in ("", "5", "m", "1w", "-5m", "1.5h", 5, None):
+            with self.subTest(bad=bad):
+                with self.assertRaises(tasks.Usage):
+                    tasks.parse_duration(bad)
+
+    def test_folder_no_checks_blocks_empty_rollup_after_five_minutes(self):
+        self.folder_toml('[timing]\nno_checks = "5m"\n')
+        self.prs({1: []})
+        four = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=4)
+        self.set_sidecar(1, head_seen_at=four.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        six = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=6)
+        self.set_sidecar(1, head_seen_at=six.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        out = self.watch("--once")
+        self.assertEqual(out["event"], "no_checks")
+        self.assertIn("5m", out["say"])
+        self.assertEqual(self.task(1).get("status"), "blocked")
+
+    def test_bad_pr_toml_stops_the_watch_naming_the_key(self):
+        self.folder_toml('[timing]\nno_checks = "soon"\n')
+        self.prs({1: []})
+        code, out, err = self.e.hsk("watch", self.tasks, "--once")
+        self.assertNotEqual(code, 0)
+        self.assertIn("[timing] no_checks", err)
+
+
+class ChecksPolicy(WatchCase):
+    """pr.toml's [checks] require and on_fail, [approval] cleared_by_push and [timing] stage ceilings."""
+
+    failing = ApprovalGuard.failing
+    agent_starts = ApprovalGuard.agent_starts
+
+    def setUp(self):
+        super().setUp()
+        self.e.env.update(HSK_POLL="0.01", HSK_START_SECONDS="0.3")
+        self.tasksfile([waiting(1)])
+        self.gates = os.path.join(self.xdg, "herdr-spec-kit", "gates")
+
+    def toml(self, text):
+        write(os.path.join(self.gates, "pr.toml"), text)
+
+    def seen(self, minutes):
+        at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)
+        self.set_sidecar(1, head_seen_at=at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def test_cleared_by_push_false_lets_an_approved_pr_fail_plainly(self):
+        self.toml('[approval]\ncleared_by_push = false\n')
+        self.failing()  # the forge says a push dismisses approvals
+        self.assertEqual(self.watch("--once")["event"], "checks_failed")
+
+    def test_cleared_by_push_true_asks_even_when_the_forge_keeps_approvals(self):
+        self.toml('[approval]\ncleared_by_push = true\n')
+        self.failing(rules={"branchProtectionRule": {"dismissesStaleReviews": False}, "rules": []})
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["kind"]), ("ask", "push_clears_approval"))
+
+    def test_on_fail_ask_asks_once_and_fix_needs_yes(self):
+        self.toml('[checks]\non_fail = "ask"\n')
+        self.failing(reviewDecision="REVIEW_REQUIRED")
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["kind"], out["task"], out["pr"]), ("ask", "checks_failed", "T1", URL % 1))
+        self.assertEqual([c["name"] for c in out["failed"]], ["build"])
+        self.assertIn("--yes", out["say"])
+        self.assertEqual(self.watch("--once")["event"], "pending")  # once per SHA
+        code, _, err = self.e.hsk("fix", self.tasks, "T1")
+        self.assertEqual(code, 1)
+        self.assertIn("on_fail", err)
+        self.assertEqual(self.hc_runs(), [])
+        self.agent_starts()
+        code, out, err = self.e.hsk("fix", self.tasks, "T1", "--yes")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["event"], "started")
+
+    def test_none_passes_an_empty_rollup(self):
+        self.toml('[checks]\nrequire = "none"\n')
+        self.prs({1: []})
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+        self.assertEqual(self.task(1).get("status"), "done")
+
+    def test_required_ignores_non_required_and_waits_for_required(self):
+        self.toml('[checks]\nrequire = "required"\n')
+        self.prs({1: [fake_gh.check_run("build", required=True),
+                      fake_gh.check_run("flaky", conclusion="FAILURE")]})
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+        self.tasksfile([waiting(1)])
+        self.set_sidecar(1, stage="checks", handled_shas=[])
+        self.prs({1: [fake_gh.check_run("flaky")]})
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assertEqual(self.task(1).get("status"), "waiting")
+        self.seen(20)
+        self.assertEqual(self.watch("--once")["event"], "no_checks")
+
+    def test_required_on_a_commit_rollup_selects_everything(self):
+        ctx = [{"type": "CheckRun", "name": "a", "status": "COMPLETED", "conclusion": "FAILURE", "required": None}]
+        self.assertEqual(watch.evaluate(ctx, "required")["result"], "failed")
+
+    def test_named_list_waits_for_a_missing_name_then_blocks(self):
+        self.toml('[checks]\nrequire = ["build", "e2e"]\n[timing]\nno_checks = "5m"\n')
+        self.prs({1: [fake_gh.check_run("build")]})
+        self.seen(4)
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assertIn("e2e", self.sidecar(1)["summary"])
+        self.seen(6)
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["missing"]), ("no_checks", ["e2e"]))
+        self.assertIn("e2e", out["say"])
+        self.assertEqual(self.task(1).get("status"), "blocked")
+
+    def test_all_with_an_empty_list_blocks(self):
+        self.toml('[checks]\nrequire = "all"\n')
+        self.prs({1: []})
+        self.seen(20)
+        self.assertEqual(self.watch("--once")["event"], "no_checks")
+
+    def test_timing_scales_the_ceiling(self):
+        import tasks
+        hour, five = watch.ceiling(tasks.parse_duration("1h")), watch.ceiling(tasks.parse_duration("5m"))
+        self.assertGreater(hour, five)
+        for c in (hour, five, watch.ceiling(1), watch.ceiling(86400)):
+            self.assertTrue(30 <= c <= 900, c)
+        self.assertEqual(watch.ceiling(3600, floor=3.0), watch.ceiling(3600) / 10)  # HSK_WATCH_POLL scales it
+        settings = {"timing": {"checks": 300, "approval": 3600, "queue": 1800, "main_ci": 1800}}
+        self.assertEqual(watch.stage_ceiling(settings, "checks"), watch.ceiling(300))
+        self.assertEqual(watch.stage_ceiling(settings, "done"), watch.ceiling(3600))
+
+
+class Ready(WatchCase):
+    """`ready`: a done task's PR with green checks on its head and approval satisfied, once per head SHA."""
+
+    def setUp(self):
+        super().setUp()
+        self.gates = os.path.join(self.xdg, "herdr-spec-kit", "gates")
+
+    def toml(self, text):
+        write(os.path.join(self.gates, "pr.toml"), text)
+
+    def records(self, *ns, **over):
+        rec = dict(contexts=self.green(), reviewDecision="APPROVED")
+        rec.update(over)
+        self.pr_records({n: rec for n in ns})
+
+    def ready(self, n, sha=SHA, policy="never"):
+        return {"event": "ready", "task": "T%d" % n, "pr": URL % n, "sha": sha, "effective_merge": policy}
+
+    def test_forge_waits_for_approval(self):
+        self.tasksfile([waiting(1, "done")])
+        self.records(1, reviewDecision="REVIEW_REQUIRED")
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assertNotIn("ready_notified_sha", self.sidecar(1))
+        self.records(1, reviewDecision=None, latestReviews=[fake_gh.review("ana"),
+                                                            fake_gh.review("bo", "CHANGES_REQUESTED")])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.records(1, reviewDecision=None, latestReviews=[fake_gh.review("ana")])
+        self.assertEqual(self.watch("--once"), self.ready(1))
+
+    def test_forge_is_the_default_and_none_skips_the_wait(self):
+        self.tasksfile([waiting(1, "done")])
+        self.records(1, reviewDecision=None)
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.toml('[approval]\nrequire = "none"\n')
+        self.assertEqual(self.watch("--once"), self.ready(1))
+
+    def test_red_or_pending_checks_are_not_ready(self):
+        self.tasksfile([waiting(1, "done")])
+        self.records(1, contexts=[fake_gh.check_run("build", "IN_PROGRESS", None)])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.records(1, contexts=[])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+
+    def test_never_notifies_once_per_sha_and_still_reports_merged(self):
+        self.tasksfile([waiting(1, "done")])
+        self.records(1)
+        self.assertEqual(self.watch("--once"), self.ready(1))
+        self.assertEqual(self.sidecar(1)["ready_notified_sha"], SHA)
+        self.assertIn(("T1", "ready", "never"),
+                      [(e.get("task"), e.get("event"), e.get("effective_merge")) for e in self.events()])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.records(1, state="MERGED", mergedAt=MERGED_AT, mergeCommit={"oid": MERGE_SHA})
+        self.assertEqual(self.watch("--once"),
+                         {"event": "merged", "task": "T1", "pr": URL % 1, "merge_sha": MERGE_SHA})
+
+    def test_a_new_head_gets_a_new_ready(self):
+        self.tasksfile([waiting(1, "done")])
+        self.records(1)
+        self.assertEqual(self.watch("--once"), self.ready(1))
+        import tasks
+        tf = tasks.TasksFile(self.tasks)
+        watch.mark_kit_push(tf, tf.task("T1"))
+        self.records(1, headRefOid=NEW_SHA)
+        self.assertEqual(self.watch("--once"), self.ready(1, NEW_SHA))
+        self.assertEqual(self.watch("--once")["event"], "pending")
+
+    def test_effective_merge_is_clamped_by_pr_toml(self):
+        self.tasksfile([waiting(1, "done") + " · merge auto", waiting(2, "done")])
+        self.toml('[merge]\npolicy = "ask"\n')
+        self.records(1)
+        self.assertEqual(self.watch("--once"), self.ready(1, policy="ask"))
+        self.toml('[merge]\npolicy = "auto"\n')
+        self.records(2)
+        self.assertEqual(self.watch("--once"), self.ready(2))  # omitted line: never, whatever pr.toml says
+
+    def test_two_prs_ready_in_one_poll_are_both_reported(self):
+        self.tasksfile([waiting(1, "done"), waiting(2, "done")])
+        self.records(1, 2)
+        first = self.watch("--once")
+        self.assertEqual(first, self.ready(1))
+        self.assertNotIn("ready_notified_sha", self.sidecar(2))
+        self.assertEqual(self.watch("--once"), self.ready(2))
+        self.assertEqual(self.sidecar(2)["ready_notified_sha"], SHA)
+        self.assertEqual(self.watch("--once")["event"], "pending")
+
+
+class MainCi(WatchCase):
+    """after_merge main_ci: `merged` waits for green checks on the merge commit."""
+
+    DEP = "needs T1@merged · repo . · tier haiku · gate pr · status pending"
+
+    def setUp(self):
+        super().setUp()
+        self.gates = os.path.join(self.xdg, "herdr-spec-kit", "gates")
+
+    def toml(self, text):
+        write(os.path.join(self.gates, "pr.toml"), text)
+
+    def merged_pr(self, commit=None):
+        state = {"prs": {URL % 1: fake_gh.pr(URL % 1, state="MERGED", mergedAt=MERGED_AT,
+                                             mergeCommit={"oid": MERGE_SHA}, contexts=self.green())}}
+        if commit is not None:
+            state["commits"] = {MERGE_SHA: commit}
+        write(self.gh_state, json.dumps(state))
+
+    def next_state(self):
+        return Merges.next_state(self)
+
+    def merge_seen(self, minutes):
+        at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)
+        self.set_sidecar(1, merge_seen_at=at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def assert_held(self):
+        t = self.task(1)
+        self.assertIsNone(t.get("merged"))
+        self.assertEqual(t.get("merge_sha"), MERGE_SHA)
+        w = self.sidecar(1)
+        self.assertEqual(w["stage"], "main_ci")
+        self.assertTrue(w["merge_seen_at"])
+
+    def test_merged_while_waiting_becomes_done_then_completes(self):
+        self.tasksfile([waiting(1) + " · after_merge main_ci"])
+        self.merged_pr([])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assert_held()
+        self.assertEqual(self.task(1).get("status"), "done")
+        self.assertEqual([(l["task"], l["result"]) for l in self.ledger()], [("T1", "pass")])
+        self.assertEqual(self.next_state()["state"], "wait")
+        self.merged_pr(self.green())
+        self.assertEqual(self.watch("--once"), {"event": "main_passed", "task": "T1", "sha": MERGE_SHA})
+        self.assertEqual(self.next_state()["state"], "complete")
+        self.assertEqual(len(self.ledger()), 1)  # no second cost line
+
+    def test_task_line_holds_merged_until_green(self):
+        self.tasksfile([waiting(1, "done") + " · after_merge main_ci", self.DEP])
+        self.merged_pr([fake_gh.check_run("build", "IN_PROGRESS", None)])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assert_held()
+        self.assertEqual(self.next_state()["state"], "wait")
+        self.assertEqual(self.watch("--once")["event"], "pending")  # still held, no second merge record
+        self.merged_pr(self.green())
+        self.assertEqual(self.watch("--once"), {"event": "main_passed", "task": "T1", "sha": MERGE_SHA})
+        t = self.task(1)
+        self.assertTrue(t.get("merged"))
+        self.assertEqual(self.sidecar(1)["stage"], "merged")
+        nxt = self.next_state()
+        self.assertEqual((nxt["state"], nxt["task"]["id"]), ("ready", "T2"))
+        self.assertEqual(self.watch("--once"), {"event": "none"})
+        self.assertIn(("T1", "merged", "main_ci"),
+                      [(e.get("task"), e.get("stage"), e.get("was")) for e in self.events()])
+
+    def test_empty_rollup_blocks_with_no_checks_after_the_timer(self):
+        self.toml('[timing]\nno_checks = "5m"\n')
+        self.tasksfile([waiting(1, "done") + " · after_merge main_ci"])
+        self.merged_pr([])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.merge_seen(4)
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.merge_seen(6)
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["task"], out["stage"], out["sha"]),
+                         ("no_checks", "T1", "main_ci", MERGE_SHA))
+        self.assertTrue(out["say"])
+        t = self.task(1)
+        self.assertEqual(t.get("status"), "blocked")
+        self.assertIsNone(t.get("merged"))
+
+    def test_require_none_passes_an_empty_rollup(self):
+        self.toml('[checks]\nrequire = "none"\n')
+        self.tasksfile([waiting(1, "done") + " · after_merge main_ci"])
+        self.merged_pr([])
+        self.assertEqual(self.watch("--once")["event"], "main_passed")
+        self.assertTrue(self.task(1).get("merged"))
+
+    def test_red_rollup_blocks_with_main_failed(self):
+        self.tasksfile([waiting(1, "done") + " · after_merge main_ci", self.DEP])
+        self.merged_pr([fake_gh.check_run("build", conclusion="FAILURE", url=FAIL_URL), fake_gh.status_context("ci/lint")])
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["task"], out["sha"]), ("main_failed", "T1", MERGE_SHA))
+        self.assertEqual(out["failed"], [{"name": "build", "url": FAIL_URL}])
+        t = self.task(1)
+        self.assertEqual(t.get("status"), "blocked")
+        self.assertIsNone(t.get("merged"))
+        self.assertNotEqual(self.next_state().get("state"), "ready")
+        self.assertIn(("T1", "blocked", "main_failed"),
+                      [(e.get("task"), e.get("status"), e.get("why")) for e in self.events()])
+
+    def test_pr_toml_after_merge_alone_holds_merged(self):
+        self.toml('[merge]\nafter_merge = "main_ci"\n')
+        self.tasksfile([waiting(1, "done"), self.DEP])
+        self.merged_pr([])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assert_held()
+        self.assertEqual(self.next_state()["state"], "wait")
+        self.merged_pr(self.green())
+        self.assertEqual(self.watch("--once")["event"], "main_passed")
+        self.assertEqual(self.next_state()["task"]["id"], "T2")
+        self.merged_pr([fake_gh.check_run("build", conclusion="FAILURE")])
+        self.tasksfile([waiting(1, "done"), self.DEP])
+        self.set_sidecar(1, stage="done")
+        self.assertEqual(self.watch("--once")["event"], "main_failed")
 
 
 if __name__ == "__main__":

@@ -4,12 +4,17 @@ event. Standard library only. hsk.py exposes each one as a subcommand.
     pr_rule   run the optional pr.md rule once, on a PR whose checks are already green
     fix       one worker pushes fix commits to the same PR after its checks (or pr.md turn) failed,
               within a round cap, and never on an approved PR a push would clear without --yes
+    merge     the only way the kit merges: refuses `never` and `ask` without --yes, re-checks the PR on the
+              forge (open, head = the watched green SHA, [checks], [approval], [merge] when), then enqueues
+              on a merge-queue branch or runs gh pr merge --<method> --match-head-commit <sha>
 
 The helpers (launch, restore, task-line writes) live in hsk.py; hsk.py registers itself as the module
 `hsk` before it imports this one, so both share one copy.
 """
 
 import os
+import shlex
+import subprocess
 import time
 
 import forges
@@ -22,7 +27,6 @@ PR_RULE_MESSAGE = ("CI checks on {pr} are already green; do not wait, poll, comm
                    "stdin), then end your turn.")
 
 
-MAX_FIX_ROUNDS = 2  # pr.toml sets it later
 RESUME_FRESH_SECONDS = 300
 FIX_MESSAGE = ("Follow {kit}/skills/build/SKILL.md. Fix round {round} of {allowed} on PR {pr}: {what}. Brief: {brief}. "
                "Handoff: {handoff}. Failure: {tail}. Fix the cause, then commit and push to {branch} only, the PR's "
@@ -265,12 +269,17 @@ def fix(path, tid, cfg, yes=False):
                 "why": "the PR is on %s, not the task's branch %s" % (snap.get("head_ref"), branch),
                 "say": "%s is on branch %s, not %s: the kit does not push to it. Fix it yourself."
                        % (pr, snap.get("head_ref"), branch)}
-    if not yes and watch.push_guarded(snap, forge, pr):
+    settings = tasks.pr_toml(tf, t)[0]
+    w = watch.read_sidecar(tf, t)
+    if (not yes and settings["checks"]["on_fail"] == "ask"
+            and (w.get("stage_event") or {}).get("event") != "pr_rule_failed"):
+        raise hsk.Fail('pr.toml says ask before a fix round (on_fail = "ask"); run hsk fix %s --yes only on the '
+                       "person's yes" % tid)
+    if not yes and watch.push_guarded(snap, forge, pr, settings["approval"]):
         raise hsk.Fail("%s is approved and a push clears the approval; run hsk fix %s --yes only on the person's yes"
                        % (pr, tid))
-    w = watch.read_sidecar(tf, t)
     rounds = int(w.get("fix_rounds") or 0)
-    allowed = MAX_FIX_ROUNDS + int(w.get("extra_fix_rounds") or 0)
+    allowed = settings["checks"]["max_fix_rounds"] + int(w.get("extra_fix_rounds") or 0)
     if rounds >= allowed and not yes:
         hsk.tset(path, tid, status="blocked")
         log(key, tid, by="fix", status="blocked", was=status, why="fix_round_cap", rounds=rounds)
@@ -349,6 +358,124 @@ def fix(path, tid, cfg, yes=False):
 
 def fixing(tf, t):
     return watch.read_sidecar(tf, t).get("stage") == "fixing"
+
+
+# hsk merge.
+
+WHEN_TIMEOUT = 60
+NOT_MERGEABLE_STAGES = ("queued", "fix_needed", "fixing", "pr_rule", "pr_rule_running", "merged")
+
+
+def refuse(key, tid, why, msg, **record):
+    """Log a refused merge, then exit 1 with its reason."""
+    log(key, tid, by="merge", event="merge_refused", why=why, **record)
+    raise hsk.Fail(msg)
+
+
+def green_sha(w):
+    """The head SHA hsk watch saw green: the one it sent `ready` for, or its head once checks passed."""
+    if w.get("ready_notified_sha"):
+        return w["ready_notified_sha"]
+    return w.get("head_sha") if w.get("stage") == "done" else None
+
+
+def run_when(cmd, cwd, values):
+    """pr.toml's `[merge] when`, its placeholders shell-quoted, in the task's repo, capped at 60 seconds.
+    Returns None when it exits 0, else a one-line reason."""
+    for k, v in values.items():
+        cmd = cmd.replace("{%s}" % k, shlex.quote(v or ""))
+    try:
+        p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=WHEN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "timed out after %ds" % WHEN_TIMEOUT
+    except OSError as e:
+        return str(e)
+    if p.returncode == 0:
+        return None
+    tail = (p.stderr or p.stdout or "").strip().splitlines()
+    return "exit %d%s" % (p.returncode, (": " + tail[-1][:200]) if tail else "")
+
+
+def merge(path, tid, yes=False):
+    """The only way the kit merges a PR: policy first, then every check again on the forge right before
+    the merge, then an enqueue (merge-queue branch) or a merge on the exact head SHA. Never --admin, never
+    --auto. Returns the event; a refusal raises hsk.Fail (exit 1) after logging it."""
+    tf, t = hsk.load(path, tid)
+    key = hsk.run_key(tf)
+    pr = t.get("pr")
+    if not pr:
+        raise hsk.Fail("%s has no pr" % tid)
+    settings = tasks.pr_toml(tf, t)[0]
+    policy = tasks.merge_settings(tf, t)[0]
+    if policy == "never":
+        refuse(key, tid, "policy_never", "%s's effective merge policy is never: the kit does not merge %s; the "
+               "person merges it" % (tid, pr), policy=policy)
+    if policy == "ask" and not yes:
+        refuse(key, tid, "ask_without_yes", "%s's effective merge policy is ask: the person must say yes, then run "
+               "hsk merge %s --yes" % (tid, tid), policy=policy)
+    if t.get("merged"):
+        refuse(key, tid, "already_merged", "%s is already merged" % pr)
+    if t.get("status") != "done":
+        refuse(key, tid, "not_done", "%s is %s, not done" % (tid, t.get("status")))
+    w = watch.read_sidecar(tf, t)
+    green = green_sha(w)
+    if not green:
+        refuse(key, tid, "not_green", "hsk watch has not seen %s green and ready; run hsk watch first" % pr)
+    if w.get("stage") in NOT_MERGEABLE_STAGES:
+        why = "already in the merge queue" if w["stage"] == "queued" else "its watch stage is %s" % w["stage"]
+        refuse(key, tid, "stage_" + w["stage"], "%s: %s" % (pr, why))
+    forge = forges.forge_for(pr)
+    if forge is None:
+        refuse(key, tid, "no_forge", "no forge adapter for %s" % pr)
+    try:
+        snap = forge.pr(pr)
+    except forges.ForgeError as e:
+        refuse(key, tid, "forge_error", "cannot read %s: %s" % (pr, e))
+    sha = snap.get("head_sha")
+    if snap.get("state") != "OPEN":
+        refuse(key, tid, "not_open", "%s is %s, not OPEN" % (pr, snap.get("state")), sha=sha)
+    if not sha or sha != green or sha != w.get("head_sha"):
+        refuse(key, tid, "head_moved", "%s's head is %s, not the green head %s hsk watch saw"
+               % (pr, (sha or "?")[:7], green[:7]), sha=sha, green_sha=green)
+    ev = watch.evaluate(snap.get("contexts"), settings["checks"]["require"])
+    if ev["result"] != "passed":
+        what = ", ".join(c.get("name") or "?" for c in ev["failed"]) if ev["failed"] else ev["result"]
+        refuse(key, tid, "checks_not_green", "%s's checks are not green on %s (%s)" % (pr, sha[:7], what), sha=sha)
+    if not watch.approval_satisfied(snap, settings["approval"]):
+        refuse(key, tid, "not_approved", "%s is not approved (review decision %s)"
+               % (pr, snap.get("review_decision") or "none"), sha=sha)
+    if snap.get("queue"):
+        refuse(key, tid, "already_queued", "%s is already in the merge queue" % pr, sha=sha)
+    when = settings["merge"]["when"]
+    if when:
+        repo = tf.repo_abs(t.get("repo"))
+        why = run_when(when, repo, {"pr": pr, "head_sha": sha, "task": tid, "repo": repo})
+        if why:
+            refuse(key, tid, "when_failed", "[merge] when refused the merge of %s: %s" % (pr, why), sha=sha)
+
+    method = settings["merge"]["method"]
+    if snap.get("queue_enabled") is True or method == "queue":
+        try:
+            entry = forge.enqueue(snap.get("id"))
+        except forges.ForgeError as e:
+            log(key, tid, by="merge", event="enqueue_failed", sha=sha, why=str(e))
+            raise hsk.Fail("cannot enqueue %s: %s" % (pr, e))
+        w = watch.read_sidecar(tf, t)
+        w["stage"] = "queued"
+        w.pop("stage_event", None)
+        watch.write_sidecar(tf, t, w)
+        log(key, tid, by="merge", event="enqueued", stage="queued", sha=sha, policy=policy,
+            position=(entry or {}).get("position"))
+        return {"event": "enqueued", "task": tid, "pr": pr, "sha": sha}
+    delete_branch = bool(settings["merge"]["delete_branch"])
+    try:
+        forge.merge(pr, method, sha, delete_branch)
+    except forges.ForgeError as e:
+        log(key, tid, by="merge", event="merge_failed", sha=sha, method=method, why=str(e))
+        raise hsk.Fail("cannot merge %s: %s" % (pr, e))
+    log(key, tid, by="merge", event="merge_requested", sha=sha, method=method, policy=policy,
+        delete_branch=delete_branch)
+    return {"event": "merge_requested", "task": tid, "pr": pr}
 
 
 def end_fix_agent(path, tid):

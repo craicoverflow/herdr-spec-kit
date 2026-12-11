@@ -13,6 +13,7 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk watch <tasks-file> [--once]                 poll waiting PRs (no tokens) until an event needs the coordinator
     hsk pr-rule <tasks-file> T<n>                   run the pr.md rule once, in a fresh agent, on a green PR
     hsk fix <tasks-file> T<n> [--yes]               one fix round on a PR whose checks or pr.md turn failed
+    hsk merge <tasks-file> T<n> [--yes]             re-check a ready PR on the forge, then merge or enqueue it
 
 Exit codes: 0 ok, 1 usage or a refused step, 2 bad config, 3 the agent or gate failed (see output).
 """
@@ -1011,6 +1012,11 @@ def cmd_fix(a, cfg):
     return 0
 
 
+def cmd_merge(a, cfg):
+    out(driver.merge(a.file, a.id, yes=a.yes))
+    return 0
+
+
 def cmd_triage(a, cfg):
     tf, t = load(a.file, a.id)
     if driver.fixing(tf, t):
@@ -1741,6 +1747,11 @@ def parser():
     s.add_argument("--yes", action="store_true",
                    help="the person said yes: push to an approved PR, or grant one round past the cap")
     s.set_defaults(fn=cmd_fix)
+    s = sub.add_parser("merge", help="merge a ready PR (or enqueue it) after re-checking it on the forge")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.add_argument("--yes", action="store_true", help="the person said yes to merging a PR whose policy is ask")
+    s.set_defaults(fn=cmd_merge)
     s = sub.add_parser("answer", help="send the person's answer (stdin) to a blocked task's agent; it runs again")
     s.add_argument("file")
     s.add_argument("id")

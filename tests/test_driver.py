@@ -275,5 +275,199 @@ class Fix(WatchCase):
         self.assertEqual(self.task(1).get("status"), "blocked")
 
 
+class Merge(WatchCase):
+    """hsk merge: refuses never and ask without --yes, re-checks the PR on the forge, then enqueues on a merge
+    queue or merges on the exact head SHA. No logged gh call ever carries --admin or --auto."""
+
+    def setUp(self):
+        super().setUp()
+        self.gates = os.path.join(self.xdg, "herdr-spec-kit", "gates")
+
+    def tearDown(self):
+        for call in self.gh_log():
+            argv = " ".join(call["argv"])
+            self.assertNotIn("--admin", argv)
+            self.assertNotIn("--auto", argv)
+        super().tearDown()
+
+    def toml(self, text):
+        write(os.path.join(self.gates, "pr.toml"), text)
+
+    def gh(self):
+        with open(self.gh_state) as f:
+            return json.load(f)
+
+    def gh_log(self):
+        return self.gh().get("log", [])
+
+    def merge_calls(self):
+        return [c["argv"] for c in self.gh_log() if c["argv"][:2] == ["pr", "merge"]]
+
+    def ready_pr(self, merge="auto", sidecar=True, **over):
+        """A done T1 whose PR is green and approved on SHA, as hsk watch left it after `ready`."""
+        line = waiting(1, "done") + (" · merge %s" % merge if merge else "")
+        self.tasksfile([line])
+        rec = dict(contexts=self.green(), reviewDecision="APPROVED", headRefName="p/T1", headRefOid=SHA)
+        rec.update(over)
+        self.pr_records({1: rec})
+        if sidecar:
+            self.set_sidecar(1, stage="done", head_sha=SHA, ready_notified_sha=SHA)
+
+    def merge(self, *extra):
+        return self.e.hsk("merge", self.tasks, "T1", *extra)
+
+    def refused(self, *extra, words=""):
+        code, out, err = self.merge(*extra)
+        self.assertEqual(code, 1, (out, err))
+        self.assertIn(words, err)
+        self.assertEqual(self.merge_calls(), [])
+        self.assertEqual(self.gh().get("enqueued", []), [])
+        self.assertEqual(self.gh().get("merges", []), [])
+        self.assertIn(("T1", "merge_refused"), [(e.get("task"), e.get("event")) for e in self.events()])
+        return err
+
+    def merged_ok(self, *extra):
+        code, out, err = self.merge(*extra)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, {"event": "merge_requested", "task": "T1", "pr": URL % 1})
+        return out
+
+    def test_never_refuses(self):
+        self.ready_pr(merge=None)
+        self.refused(words="never")
+        self.ready_pr(merge="never")
+        self.refused("--yes", words="never")
+
+    def test_pr_toml_policy_never_tightens_auto(self):
+        self.ready_pr(merge="auto")
+        self.toml('[merge]\npolicy = "never"\n')
+        self.refused("--yes", words="never")
+
+    def test_ask_refuses_without_yes_and_merges_with_it(self):
+        self.ready_pr(merge="ask")
+        self.refused(words="--yes")
+        self.merged_ok("--yes")
+        self.assertEqual(self.gh()["merges"], [{"url": URL % 1, "method": "squash", "sha": SHA,
+                                                "delete_branch": False}])
+
+    def test_squash_on_the_exact_head_sha_and_watch_records_merged(self):
+        self.ready_pr()
+        self.merged_ok()
+        self.assertEqual(self.merge_calls(), [["pr", "merge", URL % 1, "--squash", "--match-head-commit", SHA]])
+        self.assertIn(("T1", "merge_requested", SHA), [(e.get("task"), e.get("event"), e.get("sha"))
+                                                        for e in self.events()])
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["task"]), ("merged", "T1"))
+        self.assertTrue(self.task(1).get("merged"))
+
+    def test_method_and_delete_branch_from_pr_toml(self):
+        self.ready_pr()
+        self.toml('[merge]\nmethod = "rebase"\ndelete_branch = true\n')
+        self.merged_ok()
+        self.assertEqual(self.merge_calls(),
+                         [["pr", "merge", URL % 1, "--rebase", "--match-head-commit", SHA, "--delete-branch"]])
+
+    def test_refuses_when_the_head_moved(self):
+        self.ready_pr(headRefOid=NEW_SHA)
+        self.refused(words="head")
+
+    def test_refuses_without_a_watched_green_sha(self):
+        self.ready_pr(sidecar=False)
+        self.refused(words="green")
+        self.set_sidecar(1, stage="checks", head_sha=SHA)
+        self.refused(words="green")
+
+    def test_refuses_a_task_that_is_not_done(self):
+        self.ready_pr()
+        self.tasksfile([waiting(1) + " · merge auto"])
+        self.refused(words="not done")
+
+    def test_refuses_when_a_check_is_red(self):
+        self.ready_pr(contexts=[fake_gh.check_run("build", conclusion="FAILURE")])
+        self.refused(words="checks")
+
+    def test_refuses_when_checks_are_pending_or_missing(self):
+        self.ready_pr(contexts=[])
+        self.refused(words="checks")
+
+    def test_refuses_when_approval_is_missing(self):
+        self.ready_pr(reviewDecision="REVIEW_REQUIRED")
+        self.refused(words="approv")
+
+    def test_approval_none_skips_the_review(self):
+        self.ready_pr(reviewDecision=None)
+        self.toml('[approval]\nrequire = "none"\n')
+        self.merged_ok()
+
+    def test_refuses_a_closed_pr(self):
+        self.ready_pr(state="CLOSED")
+        self.refused(words="CLOSED")
+
+    def test_refuses_when_the_when_command_exits_1(self):
+        self.ready_pr()
+        self.toml('[merge]\nwhen = "exit 1"\n')
+        self.refused(words="when")
+
+    def test_when_gets_quoted_values_and_runs_in_the_repo(self):
+        self.ready_pr()
+        repo = os.path.join(self.e.root, "work")
+        self.toml("[merge]\nwhen = '''test {task} = T1 && test {head_sha} = %s && test {pr} = %s "
+                  "&& test \"$(pwd -P)\" = \"$(cd {repo} && pwd -P)\" && test \"$(cd {repo} && pwd -P)\" = "
+                  "\"$(cd %s && pwd -P)\"'''\n" % (SHA, URL % 1, repo))
+        self.merged_ok()
+
+    def test_enqueues_when_merge_queue_is_enabled(self):
+        self.ready_pr(isMergeQueueEnabled=True)
+        code, out, err = self.merge()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, {"event": "enqueued", "task": "T1", "pr": URL % 1, "sha": SHA})
+        self.assertEqual(self.gh()["enqueued"], ["PR_1"])
+        self.assertEqual(self.merge_calls(), [])
+        enqueue = [c for c in self.gh_log() if c.get("op") == "EnqueuePullRequest"]
+        self.assertEqual([c["vars"] for c in enqueue], [{"id": "PR_1"}])
+        self.assertEqual(self.sidecar(1)["stage"], "queued")
+        self.assertIn(("T1", "enqueued"), [(e.get("task"), e.get("event")) for e in self.events()])
+        # Already queued: a second hsk merge does not enqueue again.
+        code, _, err = self.merge()
+        self.assertEqual(code, 1)
+        self.assertIn("queue", err)
+        self.assertEqual(self.gh()["enqueued"], ["PR_1"])
+
+    def test_enqueues_with_method_queue_when_the_flag_is_unreadable(self):
+        self.ready_pr(isMergeQueueEnabled="FORBIDDEN")
+        self.toml('[merge]\nmethod = "queue"\n')
+        code, out, err = self.merge()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["event"], "enqueued")
+        self.assertEqual(self.gh()["enqueued"], ["PR_1"])
+        self.assertEqual(self.merge_calls(), [])
+
+    def test_a_failed_merge_is_logged_and_exits_1(self):
+        self.ready_pr(merge_error="Pull request is not mergeable: required status checks are expected.")
+        code, out, err = self.merge()
+        self.assertEqual(code, 1, (out, err))
+        self.assertIn("not mergeable", err)
+        self.assertIn(("T1", "merge_failed"), [(e.get("task"), e.get("event")) for e in self.events()])
+
+    def test_watch_tracks_the_queue_and_reports_dequeued_once(self):
+        self.ready_pr(isMergeQueueEnabled=True)
+        self.assertEqual(self.merge()[0], 0)
+        out = self.watch("--once")
+        self.assertEqual(out["event"], "pending")
+        self.assertIn("queue queued", out["tasks"][0]["summary"])
+        self.assertIn("position 1", out["tasks"][0]["summary"])
+        s = self.gh()
+        s["prs"][URL % 1].update(mergeQueueEntry=None, timeline=["PullRequestCommit", "RemovedFromMergeQueueEvent"])
+        write(self.gh_state, json.dumps(s))
+        self.assertEqual(self.watch("--once"), {"event": "dequeued", "task": "T1", "pr": URL % 1})
+        w = self.sidecar(1)
+        self.assertEqual(w["stage"], "fix_needed")
+        self.assertIn(("T1", "dequeued"), [(e.get("task"), e.get("event")) for e in self.events()])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        # A dequeued PR is not merged again until it is green on a new head.
+        code, _, _ = self.merge()
+        self.assertEqual(code, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

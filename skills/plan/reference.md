@@ -225,7 +225,13 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
   `advisor <model>` (a model alias such as `opus`; omit for none); `kind <name>` (a free label, optional);
   `gate cmd:<command>|pr|manual` (a command may not contain ` · `);
   `verify cmd:<command>` (optional, `cmd:` only, no ` · ` in the command); `carry` or `clear` (optional flags, no value: force context carry-over or a fresh context at a group hand-over);
-  `code on|off` (optional, Code Mode below); `status pending`.
+  `code on|off` (optional, Code Mode below); `merge never|ask|auto` (optional, Merge below);
+  `after_merge none|main_ci` (optional, Merge below); `status pending`.
+- **Merge.** The approved line is the merge authority: `merge` says whether the run may merge the task's
+  PR (`auto`), may merge it on the person's yes (`ask`), or leaves it to the person (`never`). Omitted
+  means `never`. Write `ask` or `auto` only when the spec or a matching profile's `## Plan` rule says so.
+  The person's `pr.toml` can only tighten it. Write `after_merge main_ci` when the task is not finished
+  until the merge commit's CI on the default branch passes; omitted means `none`.
 - **Code Mode.** Write `code on` on a task that changes many files (about 10 or more) in the same way, a
   rename or a signature change across callers, say. Workers write files with their Write and Edit tools
   (the build skill), and on such a change Claude Code's Code Mode halved cost and wall time in the spike
