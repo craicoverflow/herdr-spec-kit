@@ -12,7 +12,9 @@ Sidecar `plans/<prefix>-handoffs/.T<n>.watch.json` (written atomically): `head_s
 `cost_recorded_attempt` (the number of `attempts` when a cost line was last written: one line per attempt),
 `expect_new_head` (the kit pushed: take the next head SHA without an event; set by `mark_kit_push`), plus
 `pending_events` (events found but not yet printed, each with the once-only mark to set when it is) and
-`stage_event` (the event a pr_rule or fix_needed stage repeats).
+`stage_event` (the event a pr_rule or fix_needed stage repeats), `snap_key` and `main_ci_key` (hashes of the
+last PR snapshot and merge-commit rollup: a new one, or a task line change, restarts the run's idle clock in
+runs/<key>/drive.json).
 
 Outcomes, checked before the checks on every poll: MERGED records `merged` and `merge_sha` on the task
 (a still-waiting task becomes done) and stops watching it; with an effective `after_merge main_ci` (task line
@@ -303,7 +305,14 @@ class Watch:
         if code:
             raise tasks.Usage("tasks set %s failed" % tid)
         self.load()
+        ledger.note_change(self.key)
         return data
+
+    def note(self, w, field, value):
+        """Record a snapshot key in the sidecar; a new value restarts the run's idle clock."""
+        if w.get(field) != value:
+            w[field] = value
+            ledger.note_change(self.key)
 
     def log(self, t, **record):
         log_event(self.key, dict({"task": t.id, "by": "watch"}, **record))
@@ -430,6 +439,7 @@ class Watch:
         ev = evaluate(snap.get("contexts"), settings["checks"]["require"])
         w["summary"] = self.summary(snap, ev)
         w["polled_at"] = stamp()
+        self.note(w, "snap_key", self.snapshot_key(snap))
         found = self.outcome(t, w, snap, sha)
         stage = w["stage"]
         if found or t.get("status") not in ("waiting", "done"):
@@ -530,6 +540,7 @@ class Watch:
             self.pace_after(t, snap={"error": str(e)}, ceiling=top)
             return None
         self.pace_after(t, snap={"main_ci": sha, "contexts": contexts}, ceiling=top)
+        self.note(w, "main_ci_key", self.snapshot_key({"head_sha": sha, "contexts": contexts}))
         ev = evaluate(contexts, settings["checks"]["require"])
         if ev["result"] == "pending":
             if not ev["empty"] or w.get("no_checks_alerted_sha") == sha:

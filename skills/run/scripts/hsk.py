@@ -613,6 +613,9 @@ def dispatch(path, tid, cfg, escalate=False, context=None):
     """Start a task's attempt: a hand-over to the group's live agent (or a warm --resume when effort
     changes while carrying context), else a fresh agent. No /effort is ever sent: it saves the level as
     the person's default (V1, probe 1)."""
+    ev = driver.budget_gate(path, cfg)
+    if ev:
+        return dict(ev, task=tid)
     tf, t = load(path, tid)
     o = tf.obj(t)
     with open(o["brief"], encoding="utf-8") as f:
@@ -713,7 +716,9 @@ def cmd_dispatch(a, cfg):
 
 # ---------------------------------------------------------------- run: wait
 
-def budget_check(tf, t):
+def budget_check(tf, t, cfg):
+    """The per-task check: over_budget at each 3x of the brief's budget; with [run] stop_task_over_budget the
+    worker is ended and the task blocked. None when the brief has no budget."""
     budget = tasks.brief_budget(tf, t)
     if not budget:
         return None
@@ -734,9 +739,29 @@ def budget_check(tf, t):
         step = int(ratio // 3) * 3
         if ratio >= 3 and step > fired:
             write_text(marker, str(step))
-            return {"event": "over_budget", "task": t.id, "cost": round(live, 2), "budget": budget,
-                    "ratio": round(ratio, 1), "say": "%s at %g× budget ($%.2f of $%.2f)" % (t.id, round(ratio, 1), live, budget)}
+            ev = {"event": "over_budget", "task": t.id, "cost": round(live, 2), "budget": budget,
+                  "ratio": round(ratio, 1), "say": "%s at %g× budget ($%.2f of $%.2f)" % (t.id, round(ratio, 1), live, budget)}
+            return driver.task_over_budget(tf.path, t.id, cfg, ev)
         return None
+    return check
+
+
+# How often (seconds) a wait re-prices the run for its dollar cap: it reads every transcript of the run.
+CAP_EVERY = float(os.environ.get("HSK_CAP_EVERY") or 30)
+
+
+def wait_check(path, tf, t, cfg):
+    """hsk wait's check hook: the run's dollar cap (at most every CAP_EVERY seconds), then the task's own."""
+    task_check = budget_check(tf, t, cfg)
+    last = [0.0]
+
+    def check():
+        if time.time() - last[0] >= CAP_EVERY:
+            last[0] = time.time()
+            ev = driver.budget_gate(path, cfg)
+            if ev:
+                return dict(ev, task=t.id)
+        return task_check() if task_check else None
     return check
 
 
@@ -775,7 +800,7 @@ def cmd_wait(a, cfg):
             return {"event": "done"}
         nudge = ("No report received. Write your handoff and run python3 \"$HSK\" finish %s %s --status done|blocked "
                  "< <handoff file>, then end your turn." % (o["tasks"], t.id))
-    r = hcio.wait_report(term, deadline, w.get("turn", 0), report, nudge, budget_check(tf, t),
+    r = hcio.wait_report(term, deadline, w.get("turn", 0), report, nudge, wait_check(a.file, tf, t, cfg),
                          busy_key=o.get("session"))
     ev = r["event"]
     if ev == "blocked":
@@ -866,6 +891,9 @@ def fail_task(path, tid, cfg, result, gate=None):
 
 
 def triage(path, tid, cfg, result, gate=None):
+    ev = driver.budget_gate(path, cfg)
+    if ev:
+        return dict(ev, task=tid)
     tf, t = load(path, tid)
     o = tf.obj(t)
     tk = tokens(t)
@@ -1051,7 +1079,7 @@ def cmd_stop(a, cfg):
 
 
 def cmd_resume(a, cfg):
-    out(driver.resume(a.file, a.id))
+    out(driver.resume(a.file, a.id, cfg, a.add_budget))
     return 0
 
 
@@ -1789,6 +1817,8 @@ def parser():
                                       "an open PR, pending only with no PR")
     s.add_argument("file")
     s.add_argument("id", nargs="?")
+    s.add_argument("--add-budget", type=float, metavar="DOLLARS",
+                   help="raise the run's dollar cap by this much (only on the person's explicit yes)")
     s.set_defaults(fn=cmd_resume)
     s = sub.add_parser("pr-rule", help="run the pr.md rule once in a fresh agent, on a PR whose checks are green")
     s.add_argument("file")
