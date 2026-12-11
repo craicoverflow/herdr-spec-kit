@@ -13,6 +13,11 @@ valueless flags `carry` and `clear` (force context carry-over or a fresh context
 a launch flag ("task": on only for `code on`; true: on unless `code off`; false: never). Runner key `verified` (a time, `set ... verified=now`) records that the check passed;
 `next` lists done tasks with `verify` and no `verified` in `verify_pending` and returns `wait` while any remain.
 
+A task line may carry `merge never|ask|auto` (the planner's merge policy for its PR) and `after_merge none|main_ci`
+(what to wait for once merged). Runner keys `merged` (a time, `set ... merged=now`) and `merge_sha` (the merge
+commit, 7 to 40 hex characters) record a merge. A recorded `merged` satisfies `needs T<n>@merged` for good;
+`next --merged T4,T7` also counts those IDs as merged and records `merged=now` on any that lack it.
+
 `board` prints one text line per task, read-only: `T<n>  <status>  <tier:effort>  $<cost>  ctx <pct>%  <waiting on>`.
 Cost is the task's ledger dollars plus, for the running task, its status-line session cost
 ($XDG_STATE_HOME/herdr-spec-kit/sessions/<session>.json, following `/clear` to new sessions) minus the ledger
@@ -62,8 +67,10 @@ import time
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
-KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "carry", "clear", "code")
-RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "verified")
+KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "carry", "clear", "code", "merge", "after_merge", "merged", "merge_sha")
+RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "verified", "merged", "merge_sha")
+MERGE_POLICIES = ("never", "ask", "auto")
+AFTER_MERGE = ("none", "main_ci")
 TRIAGE_CLASSES = ("brief", "environment", "flaky", "capability")
 STATUSES = ("pending", "running", "waiting", "done", "accepted", "blocked")
 PASSED = ("done", "accepted")
@@ -73,6 +80,7 @@ TIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
 CHECKBOX_RE = re.compile(r"^- \[( |x)\] ")
 ID_RE = re.compile(r"^T(\d+)$")
+OID_RE = re.compile(r"^[0-9a-f]{7,40}$")
 WORKER_RE = re.compile(r"^W\d+$")
 NEED_RE = re.compile(r"^T(\d+)(?:@(pr-ready|merged))?$")
 LINK_RES = (re.compile(r"^\[\[.+-briefs/T(\d+)\]\]$"), re.compile(r"^\[\[.+-plan#Task (\d+)\]\]$"))
@@ -324,6 +332,10 @@ class TasksFile:
             "carry": t.find("carry") is not None,
             "clear": t.find("clear") is not None,
             "code": t.get("code") or None,
+            "merge": t.get("merge"),
+            "after_merge": t.get("after_merge"),
+            "merged": t.get("merged") or None,
+            "merge_sha": t.get("merge_sha") or None,
             "elapsed_seconds": int((now_utc() - st).total_seconds()) if st else None,
             "spec": self.doc_path("specs", "-spec.md"),
             "plan": self.doc_path("plans", "-plan.md"),
@@ -411,6 +423,11 @@ def cmd_next(tf, merged):
         return 3
     if tf.errors:
         return fail_grammar(tf)
+    # `--merged` is recorded for good, so a later `next` without the flag still sees the merge.
+    stamp = now_utc().strftime(TIME_FMT)
+    for mid in sorted(merged):
+        if mid in tf.by_id and not tf.by_id[mid].get("merged"):
+            tf.update(mid, lambda ln: ln.get("merged") or ln.put("merged", stamp))
     tasks = tf.tasks()
     status = {t.id: t.get("status") for t in tasks}
 
@@ -418,7 +435,9 @@ def cmd_next(tf, merged):
         return [t.id for t in tasks if status[t.id] == s]
 
     def met(nid, kind):
-        return nid in merged if kind == "merged" else status[nid] in PASSED
+        if kind == "merged":
+            return nid in merged or bool(tf.by_id[nid].get("merged"))
+        return status[nid] in PASSED
 
     pending = [t for t in tasks if status[t.id] == "pending"]
     merge_pending = []
@@ -499,7 +518,9 @@ def cmd_set(tf, tid, pairs):
             check_tiers(value[1:] if value.startswith("+") else value)
         elif key == "triage" and value and value not in TRIAGE_CLASSES:
             raise Usage("bad triage class %r (one of %s)" % (value, ", ".join(TRIAGE_CLASSES)))
-        elif key in ("started", "verified") and value:
+        elif key == "merge_sha" and value and not OID_RE.match(value):
+            raise Usage("merge_sha must be a commit id of 7 to 40 hex characters")
+        elif key in ("started", "verified", "merged") and value:
             if value == "now":
                 value = now_utc().strftime(TIME_FMT)
             elif parse_time(value) is None:
@@ -796,6 +817,12 @@ def lint(tf, plan=False):
         code = t.get("code")
         if code is not None and code not in ("on", "off"):
             err("bad code %r (on or off)" % code)
+        merge = t.get("merge")
+        if merge is not None and merge not in MERGE_POLICIES:
+            err("bad merge %r (%s)" % (merge, ", ".join(MERGE_POLICIES)))
+        after_merge = t.get("after_merge")
+        if after_merge is not None and after_merge not in AFTER_MERGE:
+            err("bad after_merge %r (%s)" % (after_merge, ", ".join(AFTER_MERGE)))
         if t.checked != (status in PASSED):
             err("box is %s but status is %s; tick the box if and only if status done or accepted"
                 % ("ticked" if t.checked else "unticked", status))
@@ -1852,7 +1879,8 @@ def board_lines(tf):
             if unmet:
                 waits[t.id] = ", ".join(unmet)
             else:
-                merged = [i for i, k in t.needs() if k == "merged" and tf.by_id[i].get("pr")]
+                merged = [i for i, k in t.needs() if k == "merged" and tf.by_id[i].get("pr")
+                          and not tf.by_id[i].get("merged")]
                 if merged:
                     waits[t.id] = "PR " + tf.by_id[merged[0]].get("pr")
         elif status[t.id] in PASSED and t.get("verify") and not t.get("verified"):

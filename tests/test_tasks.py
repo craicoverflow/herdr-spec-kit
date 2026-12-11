@@ -1608,8 +1608,106 @@ class Sizing(unittest.TestCase):
         self.assertEqual((out["kind"], out["advisor"], out["budget"]), ("refactor", "opus", 0.07))
 
 
+class MergeKeys(unittest.TestCase):
+    BASE = "repo . · tier haiku · gate pr · "
+
+    def fixture(self):
+        body = (
+            line(1, self.BASE + "status done · pr https://x/1", checked=True)
+            + line(2, "needs T1@merged · " + self.BASE + "status pending")
+        )
+        return Fixture(self, body)
+
+    def test_set_merged(self):
+        fx = self.fixture()
+        code, out, err = run("set", fx.path, "T1", "merged=now")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out["changed"]["merged"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        code, task, err = setget(fx.path, "T1", "merged=2026-12-11T10:00:00Z")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(task["merged"], "2026-12-11T10:00:00Z")
+        code, _, err = run("set", fx.path, "T1", "merged=yesterday")
+        self.assertEqual(code, 1)
+        self.assertIn("merged must be now or", err)
+        _, task, _ = setget(fx.path, "T1", "merged=")
+        self.assertIsNone(task["merged"])
+
+    def test_set_merge_sha(self):
+        fx = self.fixture()
+        for oid in ("abc1234", "a" * 40):
+            code, task, err = setget(fx.path, "T1", "merge_sha=" + oid)
+            self.assertEqual((code, task["merge_sha"]), (0, oid), err)
+        for bad in ("abc12", "g" * 7, "a" * 41):
+            code, _, err = run("set", fx.path, "T1", "merge_sha=" + bad)
+            self.assertEqual(code, 1, bad)
+            self.assertIn("merge_sha", err)
+        _, task, _ = setget(fx.path, "T1", "merge_sha=")
+        self.assertIsNone(task["merge_sha"])
+        # Runner keys are appended in RUNNER_KEYS order: merged before merge_sha.
+        run("set", fx.path, "T1", "merge_sha=abc1234", "merged=now")
+        ln = [x for x in fx.text().splitlines() if "· T1 ·" in x][0]
+        self.assertLess(ln.index("· merged "), ln.index("· merge_sha "))
+
+    def test_next_reads_recorded_merged(self):
+        fx = self.fixture()
+        _, out, _ = run("next", fx.path)
+        self.assertEqual(out["state"], "wait")
+        self.assertEqual(out["merge_pending"], [{"id": "T2", "needs": "T1", "pr": "https://x/1"}])
+        run("set", fx.path, "T1", "merged=now")
+        _, out, _ = run("next", fx.path)
+        self.assertEqual((out["state"], out["task"]["id"], out["merge_pending"]), ("ready", "T2", []))
+
+    def test_next_merged_flag_persists(self):
+        fx = self.fixture()
+        code, out, err = run("next", fx.path, "--merged", "T1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out["state"], out["task"]["id"]), ("ready", "T2"))
+        _, task, _ = run("get", fx.path, "T1")
+        self.assertRegex(task["merged"] or "", r"^\d{4}-")
+        # An existing merged time is kept.
+        run("set", fx.path, "T1", "merged=2026-12-11T10:00:00Z")
+        run("next", fx.path, "--merged", "T1")
+        _, task, _ = run("get", fx.path, "T1")
+        self.assertEqual(task["merged"], "2026-12-11T10:00:00Z")
+
+    def test_obj_fields(self):
+        fx = Fixture(self, line(1, self.BASE + "merge auto · after_merge main_ci · status pending"))
+        _, task, _ = run("get", fx.path, "T1")
+        self.assertEqual((task["merge"], task["after_merge"], task["merged"], task["merge_sha"]),
+                         ("auto", "main_ci", None, None))
+
+    def test_board_drops_pr_wait_once_merged(self):
+        fx = self.fixture()
+        env = dict(os.environ, XDG_STATE_HOME=os.path.join(fx.root, "state"),
+                   CLAUDE_CONFIG_DIR=os.path.join(fx.root, "c"))
+
+        def t2_line():
+            p = subprocess.run([sys.executable, SCRIPT, "board", fx.path],
+                               capture_output=True, text=True, env=env)
+            return [x for x in p.stdout.splitlines() if x.startswith("T2")][0]
+
+        self.assertIn("PR https://x/1", t2_line())
+        run("set", fx.path, "T1", "merged=now")
+        self.assertNotIn("PR", t2_line())
+
+    def test_lint(self):
+        def lint(seg):
+            fx = Fixture(self, line(1, self.BASE + seg + " · status pending"), status="draft", briefs=(1,))
+            code, out, _ = run("lint", fx.path)
+            return code, out["errors"]
+
+        for ok in ("merge never", "merge ask", "merge auto", "after_merge none", "after_merge main_ci",
+                   "merge auto · after_merge main_ci"):
+            self.assertEqual(lint(ok), (0, []), ok)
+        for bad, msg in (("merge sometimes", "bad merge"), ("after_merge later", "bad after_merge"),
+                         ("merge", "bad merge")):
+            code, errors = lint(bad)
+            self.assertEqual(code, 2, bad)
+            self.assertTrue(any(msg in e for e in errors), errors)
+
+
 class Board(unittest.TestCase):
-    SESSION = "99999999-2222-3333-4444-555555555555"
+    SESSION ="99999999-2222-3333-4444-555555555555"
 
     def setUp(self):
         body = (
