@@ -1,0 +1,3344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>herdr-spec-kit — Spec-driven skills &amp; zero-token task runner for Herdr</title>
+<meta name="description" content="Spec-driven development skills and a zero-token Python task runner for coding agents in Herdr. One coordinator session, lean sub-agents, strict gates, and a transcript-derived cost ledger.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #090d16;
+  --bg-elev: #0f1624;
+  --panel: #131c2e;
+  --panel-2: #19243a;
+  --panel-3: #202e49;
+  --term: #070a11;
+  --line: #25344f;
+  --line-strong: #374d73;
+  --fg: #f4f7fb;
+  --muted: #b3c2d8;
+  --dim: #94a7c2;
+  --amber: #fbbf24;
+  --amber-soft: rgba(251, 191, 36, 0.14);
+  --teal: #2dd4bf;
+  --teal-soft: rgba(45, 212, 191, 0.13);
+  --sky: #7dd3fc;
+  --sky-soft: rgba(125, 211, 252, 0.13);
+  --rose: #fda4af;
+  --rose-border: #fb7185;
+  --rose-soft: rgba(251, 113, 133, 0.13);
+  --display: 'Bricolage Grotesque', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --radius: 14px;
+  --radius-sm: 9px;
+  --maxw: 1220px;
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; color-scheme: dark; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.6;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+code, pre, kbd, .mono { font-family: var(--mono); }
+a { color: inherit; text-underline-offset: 3px; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+::selection { background: var(--amber); color: #090d16; }
+
+/* Accessible focus ring everywhere */
+:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 16px;
+  z-index: 200;
+  background: var(--amber);
+  color: #090d16;
+  font-weight: 700;
+  padding: 10px 16px;
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+  transition: top 0.18s ease;
+}
+.skip-link:focus { top: 14px; }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Blueprint ambient backdrop & routing signal */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background:
+    radial-gradient(900px 440px at 14% -6%, rgba(251, 191, 36, 0.09), transparent 65%),
+    radial-gradient(820px 480px at 88% 8%, rgba(45, 212, 191, 0.08), transparent 65%);
+}
+.backdrop svg {
+  width: 100%;
+  height: 100%;
+  opacity: 0.34;
+}
+.signal-path {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.signal-pulse {
+  fill: none;
+  stroke: url(#pulseGrad);
+  stroke-width: 1.6;
+  stroke-dasharray: 90 680;
+  animation: routePulse 14s linear infinite;
+}
+.signal-pulse.p2 {
+  stroke-dasharray: 70 820;
+  animation-duration: 19s;
+  animation-direction: reverse;
+}
+@keyframes routePulse {
+  from { stroke-dashoffset: 770; }
+  to { stroke-dashoffset: 0; }
+}
+body.motion-paused .signal-pulse,
+body.motion-paused .live-dot,
+body.motion-paused .edge-active {
+  animation-play-state: paused !important;
+}
+
+header, main, footer { position: relative; z-index: 1; }
+
+/* Header / Multiplexer Top Bar */
+header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: rgba(9, 13, 22, 0.86);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--line);
+}
+.topbar {
+  max-width: var(--maxw);
+  margin: 0 auto;
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  text-decoration: none;
+  font-family: var(--mono);
+  font-weight: 600;
+  font-size: 15px;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+.brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  border: 1px solid var(--line-strong);
+  display: grid;
+  place-items: center;
+  color: var(--amber);
+}
+.nav-links {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.nav-links a {
+  text-decoration: none;
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 7px 11px;
+  border-radius: 8px;
+  transition: color 0.16s, background 0.16s;
+}
+.nav-links a:hover {
+  color: var(--fg);
+  background: var(--panel);
+}
+.nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-decoration: none;
+  transition: border-color 0.16s, color 0.16s, background 0.16s;
+  white-space: nowrap;
+}
+.chip-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--fg);
+  background: var(--panel);
+}
+.chip-btn.primary {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #090d16;
+  font-family: var(--sans);
+  font-weight: 700;
+  font-size: 13px;
+}
+.chip-btn.primary:hover {
+  background: #fcd34d;
+  border-color: #fcd34d;
+}
+
+.menu-toggle {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--fg);
+}
+
+@media (max-width: 980px) {
+  .nav-links {
+    display: none;
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    flex-direction: column;
+    align-items: stretch;
+    background: var(--bg-elev);
+    border-bottom: 1px solid var(--line);
+    padding: 12px 20px 18px;
+    gap: 4px;
+    box-shadow: 0 24px 48px rgba(0, 0, 0, 0.55);
+  }
+  .nav-links.open { display: flex; }
+  .nav-links a { padding: 11px 12px; font-size: 15px; }
+  .nav-actions { margin-left: auto; }
+  .menu-toggle { display: inline-flex; }
+}
+@media (max-width: 520px) {
+  .topbar { padding: 10px 16px; gap: 10px; }
+  .motion-label { display: none; }
+}
+
+/* Section Layout & Typography */
+.wrap {
+  max-width: var(--maxw);
+  margin: 0 auto;
+  padding: 88px 24px;
+}
+.section-divider {
+  border-top: 1px solid var(--line);
+}
+.kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--amber);
+  background: var(--amber-soft);
+  border: 1px solid rgba(251, 191, 36, 0.3);
+  padding: 5px 11px;
+  border-radius: 999px;
+}
+.kicker.teal {
+  color: var(--teal);
+  background: var(--teal-soft);
+  border-color: rgba(45, 212, 191, 0.3);
+}
+.kicker.sky {
+  color: var(--sky);
+  background: var(--sky-soft);
+  border-color: rgba(125, 211, 252, 0.3);
+}
+h1, h2, h3 {
+  font-family: var(--display);
+  letter-spacing: -0.025em;
+  color: var(--fg);
+}
+h1 {
+  font-size: clamp(36px, 5.1vw, 64px);
+  line-height: 1.04;
+  font-weight: 800;
+  margin-top: 18px;
+}
+h2 {
+  font-size: clamp(28px, 3.8vw, 46px);
+  line-height: 1.1;
+  font-weight: 800;
+  margin-top: 14px;
+}
+.section-lead {
+  color: var(--muted);
+  font-size: clamp(16px, 1.35vw, 18px);
+  max-width: 720px;
+  margin-top: 14px;
+}
+.section-lead code, p code {
+  font-size: 0.9em;
+  color: var(--sky);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+
+@media (max-width: 680px) {
+  .wrap { padding: 60px 16px; }
+}
+
+/* Hero Section */
+.hero {
+  padding-top: 56px;
+  padding-bottom: 72px;
+  display: grid;
+  grid-template-columns: 1.02fr 1.08fr;
+  gap: 40px;
+  align-items: start;
+}
+@media (max-width: 1040px) {
+  .hero { grid-template-columns: 1fr; padding-top: 36px; }
+}
+
+.hero-stage-pill {
+  display: inline-block;
+  color: var(--teal);
+  border-bottom: 2px solid rgba(45, 212, 191, 0.55);
+  padding-bottom: 2px;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.hero-copy {
+  color: var(--muted);
+  font-size: 17.5px;
+  margin-top: 18px;
+  max-width: 570px;
+}
+
+/* Hero Command Switcher */
+.cmd-box {
+  margin-top: 26px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.cmd-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.cmd-tab-group {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cmd-tab {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  color: var(--muted);
+  border: 1px solid transparent;
+}
+.cmd-tab[aria-selected="true"] {
+  background: var(--panel-2);
+  color: var(--amber);
+  border-color: rgba(251, 191, 36, 0.35);
+}
+.cmd-body {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+}
+.cmd-code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--fg);
+  overflow-x: auto;
+  white-space: nowrap;
+  padding-bottom: 2px;
+}
+.cmd-note {
+  padding: 0 16px 12px;
+  font-size: 12.5px;
+  color: var(--dim);
+}
+.copy-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 8px 12px;
+  min-height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel-2);
+  color: var(--fg);
+  transition: background 0.16s, border-color 0.16s, color 0.16s;
+}
+.copy-btn:hover { background: var(--panel-3); border-color: var(--amber); }
+.copy-btn.copied {
+  border-color: var(--teal);
+  color: var(--teal);
+  background: var(--teal-soft);
+}
+
+.hero-cta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 22px;
+}
+.btn-lg {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 12px 20px;
+  border-radius: 10px;
+  font-weight: 700;
+  font-size: 14.5px;
+  text-decoration: none;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--fg);
+  transition: transform 0.16s, background 0.16s, border-color 0.16s;
+}
+.btn-lg:hover {
+  transform: translateY(-1px);
+  border-color: var(--amber);
+  background: var(--panel-2);
+}
+.btn-lg.amber {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #090d16;
+}
+.btn-lg.amber:hover {
+  background: #fcd34d;
+  border-color: #fcd34d;
+}
+
+.metric-strip {
+  margin-top: 28px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+@media (max-width: 600px) {
+  .metric-strip { grid-template-columns: repeat(2, 1fr); }
+}
+.metric-pill {
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 11px 12px;
+}
+.metric-pill strong {
+  display: block;
+  font-family: var(--mono);
+  font-size: 18px;
+  color: var(--fg);
+}
+.metric-pill span {
+  display: block;
+  font-size: 12px;
+  color: var(--dim);
+  line-height: 1.35;
+  margin-top: 2px;
+}
+
+/* Interactive Herdr Multiplexer Flight Deck */
+.deck {
+  background: var(--term);
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: 0 28px 80px -28px rgba(0, 0, 0, 0.85);
+}
+.deck-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.deck-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--teal);
+  box-shadow: 0 0 10px var(--teal);
+  animation: blink 2.2s ease-in-out infinite;
+}
+@keyframes blink { 50% { opacity: 0.35; } }
+
+.deck-controls {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.deck-phase-btn {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev);
+  color: var(--muted);
+  transition: 0.15s;
+}
+.deck-phase-btn:hover { color: var(--fg); border-color: var(--line-strong); }
+.deck-phase-btn.active {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
+.deck-grid {
+  display: grid;
+  grid-template-columns: 205px 1fr;
+  min-height: 360px;
+}
+@media (max-width: 640px) {
+  .deck-grid { grid-template-columns: 1fr; }
+}
+.deck-tree {
+  border-right: 1px solid var(--line);
+  background: rgba(15, 22, 36, 0.72);
+  padding: 14px 12px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+@media (max-width: 640px) {
+  .deck-tree { border-right: 0; border-bottom: 1px solid var(--line); }
+}
+.tree-caption {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--dim);
+  margin-bottom: 10px;
+}
+.tree-node {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  color: var(--muted);
+  margin-bottom: 4px;
+  font-size: 11.5px;
+}
+.tree-node.root {
+  background: var(--panel-2);
+  color: var(--fg);
+  font-weight: 600;
+}
+.tree-node.child { padding-left: 14px; }
+.node-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--line-strong);
+}
+.node-dot.working { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+.node-dot.done { background: var(--teal); }
+.node-dot.watch { background: var(--sky); }
+.tree-hint {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+  font-family: var(--sans);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--dim);
+}
+
+.deck-console {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.console-stream {
+  padding: 16px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.68;
+  min-height: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.t-line { word-break: break-word; }
+.t-user { color: var(--amber); font-weight: 500; }
+.t-relay { color: var(--fg); padding-left: 10px; border-left: 2px solid var(--line-strong); }
+.t-sys { color: var(--dim); }
+.t-ok { color: var(--teal); }
+.t-info { color: var(--sky); }
+.t-err { color: var(--rose); }
+
+.statusline-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  background: var(--bg-elev);
+  border-top: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.statusline-tag {
+  color: var(--dim);
+  font-size: 11px;
+}
+.statusline-val {
+  color: var(--teal);
+}
+
+/* Section 1: Five-Stage Workflow Stepper */
+.stage-tabs {
+  margin-top: 34px;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 10px;
+}
+@media (max-width: 960px) {
+  .stage-tabs { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 520px) {
+  .stage-tabs { grid-template-columns: 1fr; }
+}
+.stage-btn {
+  text-align: left;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px;
+  transition: border-color 0.18s, background 0.18s, transform 0.18s;
+  position: relative;
+}
+.stage-btn:hover {
+  border-color: var(--line-strong);
+  background: var(--panel);
+}
+.stage-btn[aria-selected="true"] {
+  border-color: var(--amber);
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.25);
+}
+.stage-num {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--amber);
+  font-weight: 600;
+}
+.stage-btn h3 {
+  font-size: 18px;
+  margin-top: 5px;
+}
+.stage-cmd {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.stage-panel {
+  margin-top: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 26px;
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 28px;
+  align-items: center;
+}
+@media (max-width: 860px) {
+  .stage-panel { grid-template-columns: 1fr; padding: 20px; }
+}
+.stage-panel h3 {
+  font-size: 23px;
+  margin-bottom: 10px;
+}
+.stage-panel p {
+  color: var(--muted);
+  font-size: 15.5px;
+}
+.stage-facts {
+  margin-top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.fact-badge {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.fact-badge strong { color: var(--fg); }
+.stage-io {
+  background: var(--term);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--muted);
+  overflow-x: auto;
+}
+.stage-io .io-head {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--dim);
+  margin-bottom: 8px;
+}
+
+/* Section 2: 8 Skills Bento Grid (No ls -l rows!) */
+.filter-bar {
+  margin-top: 28px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.filter-chip {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev);
+  color: var(--muted);
+  transition: 0.16s;
+}
+.filter-chip:hover { color: var(--fg); border-color: var(--line-strong); }
+.filter-chip[aria-pressed="true"] {
+  background: var(--teal-soft);
+  color: var(--teal);
+  border-color: rgba(45, 212, 191, 0.45);
+}
+
+.skills-grid {
+  margin-top: 20px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+}
+@media (max-width: 1060px) {
+  .skills-grid { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 580px) {
+  .skills-grid { grid-template-columns: 1fr; }
+}
+.skill-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px;
+  text-decoration: none;
+  transition: transform 0.18s, border-color 0.18s, background 0.18s;
+}
+.skill-card[hidden] { display: none; }
+.skill-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--teal);
+  background: var(--panel-2);
+}
+.skill-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.skill-step {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  color: var(--sky);
+}
+.skill-role-meta {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--dim);
+}
+.skill-name {
+  font-family: var(--mono);
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.skill-name span { color: var(--dim); font-weight: 400; font-size: 13px; }
+.skill-desc {
+  margin-top: 8px;
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.skill-foot {
+  margin-top: 16px;
+  padding-top: 11px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--teal);
+}
+
+/* Section 3: Interactive Escalation & Triage Ladder */
+.scenario-bar {
+  margin-top: 28px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.scenario-btn {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  padding: 8px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--bg-elev);
+  color: var(--muted);
+  transition: 0.16s;
+}
+.scenario-btn:hover { color: var(--fg); border-color: var(--line-strong); }
+.scenario-btn.active {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: rgba(251, 191, 36, 0.5);
+}
+
+.ladder-layout {
+  margin-top: 18px;
+  display: grid;
+  grid-template-columns: 0.95fr 1.15fr;
+  gap: 20px;
+  align-items: stretch;
+}
+@media (max-width: 900px) {
+  .ladder-layout { grid-template-columns: 1fr; }
+}
+.rungs-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.attempts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.attempt-pips {
+  display: inline-flex;
+  gap: 6px;
+}
+.pip {
+  width: 24px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line-strong);
+  transition: background 0.25s, border-color 0.25s;
+}
+.pip.used-fail { background: var(--rose-border); border-color: var(--rose-border); }
+.pip.used-run { background: var(--amber); border-color: var(--amber); }
+.pip.used-pass { background: var(--teal); border-color: var(--teal); }
+
+.rung {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 15px;
+  border-radius: 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 13px;
+  transition: border-color 0.25s, background 0.25s;
+}
+.rung-left { display: flex; align-items: center; gap: 11px; }
+.rung-ind {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--line-strong);
+  transition: 0.25s;
+}
+.rung-state { font-size: 12px; color: var(--dim); }
+.rung.is-running {
+  border-color: var(--amber);
+  background: rgba(251, 191, 36, 0.08);
+}
+.rung.is-running .rung-ind { background: var(--amber); box-shadow: 0 0 10px var(--amber); }
+.rung.is-running .rung-state { color: var(--amber); }
+.rung.is-failed {
+  border-color: var(--rose-border);
+  background: var(--rose-soft);
+}
+.rung.is-failed .rung-ind { background: var(--rose-border); }
+.rung.is-failed .rung-state { color: var(--rose); }
+.rung.is-passed {
+  border-color: var(--teal);
+  background: var(--teal-soft);
+}
+.rung.is-passed .rung-ind { background: var(--teal); box-shadow: 0 0 10px var(--teal); }
+.rung.is-passed .rung-state { color: var(--teal); }
+.rung.is-triage {
+  border-color: var(--sky);
+  background: var(--sky-soft);
+}
+.rung.is-triage .rung-ind { background: var(--sky); box-shadow: 0 0 10px var(--sky); }
+.rung.is-triage .rung-state { color: var(--sky); }
+
+.ladder-console {
+  background: var(--term);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 18px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.72;
+  min-height: 290px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Section 4: Serial DAG + Live tasks.py board */
+.dag-controls {
+  margin-top: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dag-btn-group {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dag-step-caption {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--amber);
+}
+.dag-split {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: 1.12fr 0.88fr;
+  gap: 18px;
+  align-items: stretch;
+}
+@media (max-width: 1020px) {
+  .dag-split { grid-template-columns: 1fr; }
+}
+.dag-canvas {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 18px;
+  overflow-x: auto;
+}
+.dag-canvas svg {
+  width: 100%;
+  min-width: 580px;
+  height: auto;
+  display: block;
+}
+.dag-edge {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 2;
+  transition: stroke 0.3s;
+}
+.dag-edge.edge-active {
+  stroke: var(--teal);
+  stroke-dasharray: 6 5;
+  animation: edgeFlow 1.1s linear infinite;
+}
+.dag-edge.edge-verified {
+  stroke: var(--sky);
+}
+@keyframes edgeFlow { to { stroke-dashoffset: -22; } }
+.dag-box {
+  fill: var(--term);
+  stroke: var(--line-strong);
+  stroke-width: 1.6;
+  rx: 10;
+  transition: stroke 0.25s, fill 0.25s;
+}
+.dag-node.st-running .dag-box { stroke: var(--amber); fill: rgba(251, 191, 36, 0.1); }
+.dag-node.st-waiting .dag-box { stroke: var(--sky); fill: rgba(125, 211, 252, 0.09); }
+.dag-node.st-done .dag-box { stroke: var(--teal); fill: rgba(45, 212, 191, 0.09); }
+.dag-node.st-verified .dag-box { stroke: var(--teal); stroke-width: 2.2; fill: rgba(45, 212, 191, 0.15); }
+
+.board-card {
+  background: var(--term);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.board-head {
+  padding: 10px 14px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.board-pre {
+  padding: 16px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.75;
+  color: var(--fg);
+  overflow-x: auto;
+  white-space: pre;
+  flex: 1;
+}
+
+/* Flagship New Section Part 1: Cost Ledger (hsk cost <prefix> --text) */
+.ledger-shell {
+  margin-top: 30px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  overflow: hidden;
+}
+.ledger-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.ledger-cmd-label {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--fg);
+}
+.ledger-cmd-label .prompt { color: var(--amber); }
+.ledger-modes {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mode-btn {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 6px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  transition: 0.15s;
+}
+.mode-btn:hover { color: var(--fg); border-color: var(--line-strong); }
+.mode-btn.active {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: rgba(251, 191, 36, 0.5);
+}
+
+.ledger-term-wrap {
+  background: var(--term);
+  border-bottom: 1px solid var(--line);
+  padding: 18px 20px;
+  overflow-x: auto;
+}
+.ledger-header-line {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  white-space: pre;
+  margin-bottom: 6px;
+}
+.ledger-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: max-content;
+}
+.ledger-line-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre;
+  padding: 3px 8px;
+  margin-left: -8px;
+  border-radius: 6px;
+  color: var(--muted);
+  border: 1px solid transparent;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.ledger-line-btn:hover,
+.ledger-line-btn[aria-pressed="true"] {
+  background: rgba(251, 191, 36, 0.1);
+  color: var(--fg);
+  border-color: rgba(251, 191, 36, 0.35);
+}
+.ledger-line-btn.unpriced-line {
+  color: var(--sky);
+}
+.ledger-line-btn.unpriced-line:hover,
+.ledger-line-btn.unpriced-line[aria-pressed="true"] {
+  background: rgba(125, 211, 252, 0.11);
+  border-color: rgba(125, 211, 252, 0.4);
+  color: var(--fg);
+}
+.ledger-json-pre {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--teal);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.ledger-visual {
+  padding: 20px;
+  display: grid;
+  grid-template-columns: 1.15fr 0.85fr;
+  gap: 22px;
+  align-items: start;
+}
+@media (max-width: 900px) {
+  .ledger-visual { grid-template-columns: 1fr; }
+}
+.share-stack-label {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.share-bar {
+  height: 14px;
+  border-radius: 999px;
+  background: var(--term);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+}
+.share-seg {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s;
+}
+.share-legend {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+@media (max-width: 600px) {
+  .share-legend { grid-template-columns: repeat(2, 1fr); }
+}
+.legend-item {
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  transition: 0.15s;
+}
+.legend-item:hover, .legend-item.active {
+  border-color: var(--amber);
+  background: var(--panel-2);
+}
+.legend-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--fg);
+  font-weight: 600;
+}
+.legend-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+}
+.legend-sub {
+  display: block;
+  margin-top: 3px;
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.role-inspector {
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+}
+.role-inspector h3 {
+  font-family: var(--mono);
+  font-size: 15px;
+  color: var(--amber);
+}
+.role-inspector p {
+  margin-top: 8px;
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.inspector-metrics {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.inspector-metrics span {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--fg);
+}
+
+/* Flagship New Section Part 2: Zero-Token Python Scripts Tabbed Explorer */
+.scripts-explorer {
+  margin-top: 30px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  overflow: hidden;
+}
+.script-tablist {
+  display: flex;
+  overflow-x: auto;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--line);
+  padding: 8px 10px 0;
+  gap: 4px;
+  -webkit-overflow-scrolling: touch;
+}
+.script-tab {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 10px 15px;
+  border-radius: 10px 10px 0 0;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  color: var(--muted);
+  white-space: nowrap;
+  position: relative;
+  transition: color 0.15s, background 0.15s;
+}
+.script-tab:hover {
+  color: var(--fg);
+  background: rgba(25, 36, 58, 0.55);
+}
+.script-tab[aria-selected="true"] {
+  background: var(--panel);
+  color: var(--teal);
+  border-color: var(--line);
+  font-weight: 600;
+}
+.script-tab[aria-selected="true"]::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--panel);
+}
+
+.script-panel {
+  padding: 24px;
+  display: grid;
+  grid-template-columns: 0.92fr 1.08fr;
+  gap: 24px;
+  align-items: start;
+}
+@media (max-width: 940px) {
+  .script-panel { grid-template-columns: 1fr; padding: 18px; }
+}
+.script-meta-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.script-path {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--sky);
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  padding: 4px 9px;
+  border-radius: 6px;
+}
+.zero-tok-pill {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--teal);
+  background: var(--teal-soft);
+  border: 1px solid rgba(45, 212, 191, 0.35);
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+.script-info h3 {
+  font-size: 24px;
+  margin-top: 12px;
+}
+.script-info p {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 15px;
+}
+.script-bullets {
+  margin-top: 14px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.script-bullets li {
+  font-size: 13.5px;
+  color: var(--muted);
+  padding-left: 18px;
+  position: relative;
+}
+.script-bullets li::before {
+  content: '▸';
+  position: absolute;
+  left: 0;
+  color: var(--teal);
+}
+
+.script-io-box {
+  background: var(--term);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.script-io-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 13px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.sample-presets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.preset-chip {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+}
+.preset-chip.active {
+  color: var(--teal);
+  border-color: rgba(45, 212, 191, 0.45);
+  background: var(--teal-soft);
+}
+.io-actions {
+  display: flex;
+  gap: 6px;
+}
+.mini-btn {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+}
+.mini-btn:hover { color: var(--fg); border-color: var(--line-strong); }
+
+.script-cmd-row {
+  padding: 13px 15px;
+  border-bottom: 1px dashed var(--line);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--fg);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.script-cmd-row::before {
+  content: '$ ';
+  color: var(--amber);
+  font-weight: 600;
+}
+.script-out-label {
+  padding: 10px 15px 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--dim);
+}
+.script-json-out {
+  padding: 6px 15px 16px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--teal);
+  min-height: 82px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.script-json-out.typing::after {
+  content: '▋';
+  color: var(--amber);
+  margin-left: 1px;
+}
+.script-extra-bar {
+  padding: 9px 15px;
+  background: rgba(25, 36, 58, 0.5);
+  border-top: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* Guardrails & Architecture Grid */
+.guard-grid {
+  margin-top: 32px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+@media (max-width: 960px) {
+  .guard-grid { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 620px) {
+  .guard-grid { grid-template-columns: 1fr; }
+}
+.guard-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 22px;
+}
+.guard-tag {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--amber);
+}
+.guard-card h3 {
+  font-size: 19px;
+  margin: 7px 0 8px;
+}
+.guard-card p {
+  font-size: 14.5px;
+  color: var(--muted);
+}
+
+/* Final CTA & Footer */
+.cta-banner {
+  background: linear-gradient(155deg, var(--panel) 0%, var(--bg-elev) 100%);
+  border: 1px solid var(--line-strong);
+  border-radius: 20px;
+  padding: 44px 32px;
+  text-align: center;
+}
+.cta-banner p {
+  color: var(--muted);
+  max-width: 620px;
+  margin: 12px auto 0;
+  font-size: 16px;
+}
+.cta-install {
+  max-width: 650px;
+  margin: 24px auto 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--term);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  padding: 12px 14px;
+  text-align: left;
+}
+@media (max-width: 560px) {
+  .cta-banner { padding: 30px 18px; }
+  .cta-install { flex-direction: column; align-items: stretch; }
+  .cta-install .copy-btn { justify-content: center; }
+}
+.prereq-note {
+  margin-top: 16px;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+footer {
+  border-top: 1px solid var(--line);
+  background: var(--bg-elev);
+}
+.foot-inner {
+  max-width: var(--maxw);
+  margin: 0 auto;
+  padding: 26px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 13.5px;
+  color: var(--dim);
+}
+.foot-links {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.foot-links a:hover { color: var(--fg); }
+
+/* Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+  .signal-pulse { display: none; }
+}
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<div id="live-status" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+<div class="backdrop" aria-hidden="true">
+  <svg viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+    <defs>
+      <linearGradient id="pulseGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#fbbf24" stop-opacity="0"/>
+        <stop offset="50%" stop-color="#fbbf24" stop-opacity="0.9"/>
+        <stop offset="100%" stop-color="#2dd4bf" stop-opacity="0"/>
+      </linearGradient>
+    </defs>
+    <path class="signal-path" d="M-40 180 H380 L450 250 H980 L1060 170 H1480"/>
+    <path class="signal-pulse" d="M-40 180 H380 L450 250 H980 L1060 170 H1480"/>
+    <path class="signal-path" d="M-40 620 H290 L360 540 H860 L950 630 H1480"/>
+    <path class="signal-pulse p2" d="M-40 620 H290 L360 540 H860 L950 630 H1480"/>
+  </svg>
+</div>
+
+<header>
+  <nav class="topbar" aria-label="Primary">
+    <a class="brand" href="#top">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <rect x="2" y="2" width="4" height="4" rx="1" stroke="currentColor" stroke-width="1.5"/>
+          <rect x="10" y="3" width="4" height="3.5" rx="1" stroke="#2dd4bf" stroke-width="1.4"/>
+          <rect x="10" y="9.5" width="4" height="3.5" rx="1" stroke="#2dd4bf" stroke-width="1.4"/>
+          <path d="M6 4H8V11.2H10M8 4.8H10" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+        </svg>
+      </span>
+      <span>herdr-spec-kit</span>
+    </a>
+
+    <div class="nav-links" id="nav-menu">
+      <a href="#workflow">Workflow</a>
+      <a href="#skills">Skills</a>
+      <a href="#escalation">Escalation</a>
+      <a href="#dag">Task Graph</a>
+      <a href="#ledger">Cost Ledger</a>
+      <a href="#scripts">Python Scripts</a>
+      <a href="https://herdr.dev" target="_blank" rel="noopener">Herdr ↗</a>
+    </div>
+
+    <div class="nav-actions">
+      <button type="button" class="chip-btn" id="motion-btn" aria-pressed="false" title="Pause or resume animations">
+        <span id="motion-icon" aria-hidden="true">❚❚</span>
+        <span class="motion-label" id="motion-text">Pause motion</span>
+      </button>
+      <a class="chip-btn primary" href="https://github.com/craicoverflow/herdr-spec-kit" target="_blank" rel="noopener">GitHub</a>
+      <button type="button" class="menu-toggle" id="menu-btn" aria-expanded="false" aria-controls="nav-menu" aria-label="Toggle navigation menu">
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M3 5.5H17M3 10H17M3 14.5H17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        </svg>
+      </button>
+    </div>
+  </nav>
+</header>
+
+<main id="main">
+  <!-- HERO -->
+  <section class="wrap hero" id="top" aria-labelledby="hero-heading">
+    <div>
+      <span class="kicker">Claude Code Plugin · Built for <a href="https://herdr.dev" target="_blank" rel="noopener">Herdr</a></span>
+      <h1 id="hero-heading">
+        One session to talk to.<br>
+        Sub-agents ship the <span class="hero-stage-pill" id="hero-word">reviewed spec</span>
+      </h1>
+      <p class="hero-copy">
+        An idea becomes a reviewed spec, the spec becomes a linted plan and stand-alone task briefs, and a lean Herdr-aware coordinator dispatches each task serially — as an <code>hc run --parent</code> sub-agent on the cheapest capable tier — until every gate and post-merge verify check passes.
+      </p>
+
+      <div class="cmd-box">
+        <div class="cmd-tabs">
+          <div class="cmd-tab-group" role="tablist" aria-label="Setup commands" id="hero-cmd-tablist">
+            <button type="button" role="tab" class="cmd-tab" id="htab-install" aria-selected="true" aria-controls="hpanel-cmd" tabindex="0" data-cmd="install">1. Install plugin</button>
+            <button type="button" role="tab" class="cmd-tab" id="htab-coord" aria-selected="false" aria-controls="hpanel-cmd" tabindex="-1" data-cmd="coord">2. Start lean coordinator</button>
+          </div>
+          <span class="mono" style="font-size:11px;color:var(--dim)" id="hero-cmd-tag">Claude Code marketplace</span>
+        </div>
+        <div class="cmd-body" id="hpanel-cmd" role="tabpanel" aria-labelledby="htab-install">
+          <code class="cmd-code" id="hero-cmd-text">/plugin install herdr-spec-kit --marketplace craicoverflow/herdr-spec-kit</code>
+          <button type="button" class="copy-btn" data-copy-target="hero-cmd-text">Copy</button>
+        </div>
+        <div class="cmd-note" id="hero-cmd-note">
+          Requires Herdr Core (<code>hc</code>) and <code>python3</code> (3.9+) on <code>PATH</code> (plus <code>herdr-app</code> unless <code>[layout] agent_tabs = false</code>).
+        </div>
+      </div>
+
+      <div class="hero-cta">
+        <a class="btn-lg amber" href="#ledger">Explore Cost Ledger &amp; Scripts ↓</a>
+        <a class="btn-lg" href="https://github.com/craicoverflow/herdr-spec-kit#readme" target="_blank" rel="noopener">Read the README</a>
+      </div>
+
+      <div class="metric-strip" aria-label="Measured token and retry figures">
+        <div class="metric-pill">
+          <strong>~13k</strong>
+          <span>tok/req lean Haiku coordinator (vs 41–55k)</span>
+        </div>
+        <div class="metric-pill">
+          <strong>~11k</strong>
+          <span>tok/req lean worker (down from 44.6k)</span>
+        </div>
+        <div class="metric-pill">
+          <strong>0 tok</strong>
+          <span><code>hsk watch</code> PR check polling</span>
+        </div>
+        <div class="metric-pill">
+          <strong>≤ 3</strong>
+          <span>worker attempts max per task</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Interactive Herdr Multiplexer Flight Deck -->
+    <div class="deck" aria-label="Interactive Herdr coordinator and sub-agent workspace">
+      <div class="deck-head">
+        <div class="deck-title">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span>herdr space · coordinator (haiku:low · 1h cache)</span>
+        </div>
+        <div class="deck-controls" role="group" aria-label="Replay phase">
+          <button type="button" class="deck-phase-btn active" data-deck-phase="0">1 · Spec</button>
+          <button type="button" class="deck-phase-btn" data-deck-phase="1">2 · Plan</button>
+          <button type="button" class="deck-phase-btn" data-deck-phase="2">3 · Run &amp; PR</button>
+        </div>
+      </div>
+      <div class="deck-grid">
+        <aside class="deck-tree" aria-label="Herdr agents list">
+          <div class="tree-caption">hc ls (agents tree)</div>
+          <div id="deck-tree-nodes"></div>
+          <p class="tree-hint">
+            Task workers start via <code>hc run --parent</code> with <code>--no-notify</code>: nested under your coordinator, never opening tabs or spaces.
+          </p>
+        </aside>
+        <div class="deck-console">
+          <div class="console-stream" id="deck-stream"></div>
+          <div class="statusline-bar">
+            <span class="statusline-tag">worker statusline.py</span>
+            <span class="statusline-val" id="deck-statusline">opus:medium · $0.42 · ctx 24% · cache warm</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 1: WORKFLOW -->
+  <section class="wrap section-divider" id="workflow" aria-labelledby="workflow-heading">
+    <span class="kicker teal">One Place To Talk</span>
+    <h2 id="workflow-heading">You answer one coordinator.<br>Every phase runs in fresh context.</h2>
+    <p class="section-lead">
+      Agents never message you directly and never answer questions on your behalf. Your coordinator relays questions and results word for word, sets <code>status: approved</code> only on your explicit yes, and tells you to <code>/clear</code> between phases.
+    </p>
+
+    <div class="stage-tabs" role="tablist" aria-label="Spec-kit lifecycle stages" id="stage-tablist"></div>
+    <div class="stage-panel" id="stage-tabpanel" role="tabpanel">
+      <div>
+        <h3 id="stage-title"></h3>
+        <p id="stage-desc"></p>
+        <div class="stage-facts" id="stage-facts"></div>
+      </div>
+      <div class="stage-io">
+        <div class="io-head" id="stage-io-head"></div>
+        <pre id="stage-io-body" style="white-space:pre-wrap;word-break:break-word"></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 2: SKILLS -->
+  <section class="wrap section-divider" id="skills" aria-labelledby="skills-heading">
+    <span class="kicker sky">Plugin Namespace</span>
+    <h2 id="skills-heading">Eight skills, right-sized by role.</h2>
+    <p class="section-lead">
+      Installed under <code>/herdr-spec-kit:&lt;skill&gt;</code> (for example, <code>/herdr-spec-kit:config</code> avoids colliding with Claude Code's built-in <code>/config</code>). Skills call each other by short name; mechanics live in Python scripts.
+    </p>
+
+    <div class="filter-bar" role="group" aria-label="Filter skills by phase">
+      <button type="button" class="filter-chip" data-filter="all" aria-pressed="true">All skills (8)</button>
+      <button type="button" class="filter-chip" data-filter="step1" aria-pressed="false">Step 1 · Spec &amp; Review</button>
+      <button type="button" class="filter-chip" data-filter="step2" aria-pressed="false">Step 2 · Plan</button>
+      <button type="button" class="filter-chip" data-filter="step3" aria-pressed="false">Step 3 · Run &amp; Build</button>
+      <button type="button" class="filter-chip" data-filter="any" aria-pressed="false">Any phase</button>
+    </div>
+
+    <div class="skills-grid" id="skills-grid"></div>
+  </section>
+
+  <!-- SECTION 3: ESCALATION & TRIAGE LADDER -->
+  <section class="wrap section-divider" id="escalation" aria-labelledby="escalation-heading">
+    <span class="kicker">Bounded Retry Ladder</span>
+    <h2 id="escalation-heading">Start on the cheapest tier.<br>Escalate only on a capability verdict.</h2>
+    <p class="section-lead">
+      When a gate fails, <code>hsk</code> ends the worker and resumes its session one effort level up (<code>claude --resume &lt;id&gt; --effort</code> — never <code>/effort</code>, which mutates <code>~/.claude/settings.json</code>) with a debugging protocol. A second failure launches a read-only Haiku triage agent: only <code>class: capability</code> resets the branch and moves up a model tier.
+    </p>
+
+    <div class="scenario-bar" role="group" aria-label="Failure triage scenarios">
+      <button type="button" class="scenario-btn active" data-scenario="capability">Scenario 1: capability → tier up</button>
+      <button type="button" class="scenario-btn" data-scenario="brief">Scenario 2: brief → stop &amp; ask person</button>
+      <button type="button" class="scenario-btn" data-scenario="flaky">Scenario 3: flaky → re-run cmd gate</button>
+    </div>
+
+    <div class="ladder-layout">
+      <div class="rungs-card">
+        <div class="attempts-header">
+          <span>Worker attempt budget (max 3)</span>
+          <span class="attempt-pips" id="attempt-pips" aria-label="Attempt indicators">
+            <i class="pip"></i><i class="pip"></i><i class="pip"></i>
+          </span>
+        </div>
+        <div class="rung" id="rung-haiku">
+          <div class="rung-left"><span class="rung-ind"></span><span>tier: haiku</span></div>
+          <span class="rung-state">idle</span>
+        </div>
+        <div class="rung" id="rung-triage">
+          <div class="rung-left"><span class="rung-ind"></span><span>triage (haiku · read-only)</span></div>
+          <span class="rung-state">standby</span>
+        </div>
+        <div class="rung" id="rung-sonnet">
+          <div class="rung-left"><span class="rung-ind"></span><span>tier: sonnet (+ advisor opus)</span></div>
+          <span class="rung-state">idle</span>
+        </div>
+        <div class="rung" id="rung-opus">
+          <div class="rung-left"><span class="rung-ind"></span><span>tier: opus</span></div>
+          <span class="rung-state">top tier</span>
+        </div>
+      </div>
+      <div class="ladder-console" id="ladder-log" aria-live="off"></div>
+    </div>
+  </section>
+
+  <!-- SECTION 4: SERIAL DAG & LIVE BOARD -->
+  <section class="wrap section-divider" id="dag" aria-labelledby="dag-heading">
+    <span class="kicker teal">Serial Dispatch &amp; Post-Merge Verify</span>
+    <h2 id="dag-heading">Worker groups, zero-token PR watch, and <code>@verified</code> edges.</h2>
+    <p class="section-lead">
+      Tasks that ship as one PR share a worker group (<code>worker W1</code>), carrying warm context while usage stays under 55% (and under 65k tokens on Haiku). On a <code>pr</code> gate the worker pushes and ends immediately; <code>hsk watch</code> polls checks at zero token cost, enforces <code>merge never|ask|auto</code>, and holds <code>needs T2@verified</code> dependents until the PR merges and <code>verify cmd:…</code> passes.
+    </p>
+
+    <div class="dag-controls">
+      <div class="dag-btn-group">
+        <button type="button" class="chip-btn" id="dag-prev-btn">← Prev step</button>
+        <button type="button" class="chip-btn" id="dag-next-btn">Next step →</button>
+        <button type="button" class="chip-btn" id="dag-replay-btn">↻ Replay run</button>
+      </div>
+      <div class="dag-step-caption" id="dag-caption">Step 1/7 · Dispatch T1 on worker group W1 (worktree created)</div>
+    </div>
+
+    <div class="dag-split">
+      <div class="dag-canvas">
+        <svg viewBox="0 0 680 230" role="img" aria-label="Task dependency graph showing worker group W1 (T1 to T2), T3 depending on T1, and T4 waiting on T2@verified">
+          <title>Serial task execution graph with @verified post-merge dependency edge</title>
+          <rect x="16" y="16" width="386" height="94" rx="12" fill="rgba(251,191,36,0.04)" stroke="#25344f" stroke-dasharray="4 4"/>
+          <text x="28" y="34" fill="#94a7c2" font-family="IBM Plex Mono, monospace" font-size="10.5">worker W1 · shared Herdr worktree &amp; PR #87</text>
+
+          <path id="de-12" class="dag-edge" d="M182 70 H232"/>
+          <path id="de-13" class="dag-edge" d="M105 98 C105 155, 175 172, 232 172"/>
+          <path id="de-24" class="dag-edge" d="M388 70 C445 70, 445 120, 500 120"/>
+          <path id="de-34" class="dag-edge" d="M388 172 C445 172, 445 132, 500 132"/>
+
+          <rect x="404" y="64" width="76" height="19" rx="5" fill="#0f1624" stroke="#25344f"/>
+          <text x="410" y="77" fill="#7dd3fc" font-family="IBM Plex Mono, monospace" font-size="10.5">@verified</text>
+
+          <g class="dag-node" id="dn-T1">
+            <rect class="dag-box" x="28" y="44" width="154" height="54"/>
+            <text x="40" y="66" fill="#f4f7fb" font-family="IBM Plex Mono, monospace" font-size="12.5" font-weight="600">T1 · haiku:low</text>
+            <text x="40" y="85" fill="#94a7c2" font-family="IBM Plex Mono, monospace" font-size="11" id="ds-T1">pending</text>
+          </g>
+          <g class="dag-node" id="dn-T2">
+            <rect class="dag-box" x="232" y="44" width="156" height="54"/>
+            <text x="244" y="66" fill="#f4f7fb" font-family="IBM Plex Mono, monospace" font-size="12.5" font-weight="600">T2 · sonnet:med</text>
+            <text x="244" y="85" fill="#94a7c2" font-family="IBM Plex Mono, monospace" font-size="11" id="ds-T2">pending · gate pr</text>
+          </g>
+          <g class="dag-node" id="dn-T3">
+            <rect class="dag-box" x="232" y="145" width="156" height="54"/>
+            <text x="244" y="167" fill="#f4f7fb" font-family="IBM Plex Mono, monospace" font-size="12.5" font-weight="600">T3 · haiku:low</text>
+            <text x="244" y="186" fill="#94a7c2" font-family="IBM Plex Mono, monospace" font-size="11" id="ds-T3">needs T1</text>
+          </g>
+          <g class="dag-node" id="dn-T4">
+            <rect class="dag-box" x="500" y="98" width="160" height="56"/>
+            <text x="512" y="120" fill="#f4f7fb" font-family="IBM Plex Mono, monospace" font-size="12.5" font-weight="600">T4 · sonnet:high</text>
+            <text x="512" y="139" fill="#94a7c2" font-family="IBM Plex Mono, monospace" font-size="11" id="ds-T4">needs T2@verified</text>
+          </g>
+        </svg>
+      </div>
+
+      <div class="board-card">
+        <div class="board-head">
+          <span>tasks.py board plans/API-142-tasks.md --watch</span>
+          <span>read-only · 0 tokens</span>
+        </div>
+        <pre class="board-pre" id="board-pre" tabindex="0" aria-label="tasks.py board live output"></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- NEW FLAGSHIP SECTION (1): WHOLE-SESSION COST LEDGER -->
+  <section class="wrap section-divider" id="ledger" aria-labelledby="ledger-heading">
+    <span class="kicker">Whole-Session Cost Telemetry</span>
+    <h2 id="ledger-heading">Every request priced from transcripts.<br>Unpriced CLIs never masquerade as $0.</h2>
+    <p class="section-lead">
+      <code>ledger.py</code> registers every launched agent and coordinator time window in <code>runs/&lt;key&gt;/sessions.jsonl</code>, reads Claude Code transcripts (including <code>/clear</code> chains and subagents) de-duplicated by <code>requestId</code>, splits <code>1h</code> and <code>5m</code> cache writes, flags waits over 5 minutes that outlive a 5-minute cache, freezes <code>cost.json</code> before 30-day transcript cleanup, and lists external CLIs (such as <code>agy</code> → Google) separately.
+    </p>
+
+    <div class="ledger-shell">
+      <div class="ledger-toolbar">
+        <div class="ledger-cmd-label">
+          <span class="prompt">$</span> <span id="ledger-cmd-display">python3 skills/run/scripts/hsk.py cost API-142 --text</span>
+        </div>
+        <div class="ledger-modes" role="group" aria-label="Cost ledger view mode">
+          <button type="button" class="mode-btn active" data-billing="api">--text (API key)</button>
+          <button type="button" class="mode-btn" data-billing="subscription">--text (Subscription)</button>
+          <button type="button" class="mode-btn" data-billing="json">Compact JSON</button>
+          <button type="button" class="mode-btn" id="ledger-replay-btn">↻ Animate</button>
+        </div>
+      </div>
+
+      <div class="ledger-term-wrap" id="ledger-term-wrap">
+        <div class="ledger-header-line" id="ledger-head-line"></div>
+        <div class="ledger-rows" id="ledger-rows" role="group" aria-label="Per-role cost ledger output lines"></div>
+        <pre class="ledger-json-pre" id="ledger-json-view" hidden tabindex="0"></pre>
+      </div>
+
+      <div class="ledger-visual">
+        <div>
+          <div class="share-stack-label">
+            <span>Role share of priced run total (<strong id="ledger-total-pill">$2.44</strong>)</span>
+            <span>Click any role row or card to inspect</span>
+          </div>
+          <div class="share-bar" id="ledger-share-bar" aria-hidden="true"></div>
+          <div class="share-legend" id="ledger-legend"></div>
+        </div>
+
+        <div class="role-inspector" id="role-inspector" aria-live="polite">
+          <h3 id="insp-title">worker · 32% share ($0.79)</h3>
+          <p id="insp-desc">Ran 4 tasks across 61 requests with a 94% prompt cache hit rate. Because workers default to a 5-minute cache TTL (1.25× write vs 2× for 1h), the one 5.5-minute wait lost its warm cache and rewrote 41,230 tokens afterwards.</p>
+          <div class="inspector-metrics" id="insp-metrics"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- NEW FLAGSHIP SECTION (2): ZERO-TOKEN PYTHON SCRIPTS EXPLORER -->
+  <section class="wrap section-divider" id="scripts" aria-labelledby="scripts-heading">
+    <span class="kicker sky">Zero-Token Mechanics</span>
+    <h2 id="scripts-heading">Seven standard-library Python scripts.<br>One line of compact JSON out.</h2>
+    <p class="section-lead">
+      No model parses TOML config, edits task checkboxes by hand, or burns tokens polling CI. Every script runs on Python 3.9+ standard library only, takes exclusive locks or writes atomically, and emits single-line compact JSON (<code>separators=(",", ":")</code>).
+    </p>
+
+    <div class="scripts-explorer">
+      <div class="script-tablist" role="tablist" aria-label="Zero-token Python scripts" id="script-tablist"></div>
+
+      <div class="script-panel" id="script-tabpanel" role="tabpanel">
+        <div class="script-info">
+          <div class="script-meta-top">
+            <span class="script-path" id="sc-path"></span>
+            <span class="zero-tok-pill">stdlib only · 0 LLM tokens</span>
+          </div>
+          <h3 id="sc-title"></h3>
+          <p id="sc-summary"></p>
+          <ul class="script-bullets" id="sc-bullets"></ul>
+        </div>
+
+        <div class="script-io-box">
+          <div class="script-io-bar">
+            <div class="sample-presets" id="sc-presets" role="group" aria-label="Sample commands for selected script"></div>
+            <div class="io-actions">
+              <button type="button" class="mini-btn" id="sc-replay-btn">↻ Type out</button>
+              <button type="button" class="mini-btn" id="sc-copy-cmd">Copy cmd</button>
+            </div>
+          </div>
+          <div class="script-cmd-row" id="sc-cmd"></div>
+          <div class="script-out-label">
+            <span>stdout · 1-line compact JSON</span>
+            <span id="sc-exit">exit 0</span>
+          </div>
+          <div class="script-json-out" id="sc-json" tabindex="0" aria-label="Sample one-line compact JSON output"></div>
+          <div class="script-extra-bar" id="sc-extra"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ARCHITECTURE GUARDRAILS & HONEST STATUS -->
+  <section class="wrap section-divider" id="guardrails" aria-labelledby="guard-heading">
+    <span class="kicker teal">Engineered Constraints</span>
+    <h2 id="guard-heading">Built around measured probes, not prompt wishes.</h2>
+    <p class="section-lead">
+      Every flag and guardrail traces back to measured Claude Code &amp; Herdr Core probes in <code>docs/spike-results.md</code>.
+    </p>
+
+    <div class="guard-grid">
+      <article class="guard-card">
+        <span class="guard-tag">CLAUDE_CODE_PROMPT_CACHE_TTL</span>
+        <h3>Split 1h / 5m prompt caching</h3>
+        <p>Roles that wait on you (<code>coordinator</code>, <code>spec</code>, <code>idea</code>, <code>planner</code>) get <code>1h</code>; burst roles (<code>worker</code>, <code>triage</code>, reviewers) get <code>5m</code> (1.25× input vs 2×), behaving identically on subscriptions and API keys.</p>
+      </article>
+      <article class="guard-card">
+        <span class="guard-tag">[lean] + --tools</span>
+        <h3>Read-only by construction</h3>
+        <p>Connectors off, skill list capped, dynamic sections excluded. Reviewers and triage receive only <code>Bash,Read,Glob,Grep,ToolSearch</code> — no <code>Edit</code>, <code>Write</code>, <code>Agent</code>, or timers.</p>
+      </article>
+      <article class="guard-card">
+        <span class="guard-tag">pr.toml + hsk merge</span>
+        <h3>Explicit merge authority</h3>
+        <p>Authority lives on the approved task line (<code>merge never|ask|auto</code>, omitted = <code>never</code>); <code>pr.toml</code> can only tighten it. <code>hsk merge</code> re-verifies head SHA, checks, and approvals right before merging — never <code>--admin</code>.</p>
+      </article>
+      <article class="guard-card">
+        <span class="guard-tag">[[review.rounds]]</span>
+        <h3>Cross-model review rounds</h3>
+        <p>Up to two spec review rounds, optionally on different CLIs/model families (Claude, Cursor <code>agent</code>, <code>codex --no-daemon</code>, <code>agy</code>) so blind spots don't overlap. Disputed blockers are surfaced to you.</p>
+      </article>
+      <article class="guard-card">
+        <span class="guard-tag">profiles/*.md + Code Mode</span>
+        <h3>Domain profiles &amp; Code Mode</h3>
+        <p>Tag-matched markdown profiles inject <code>Spec</code>, <code>Review</code>, <code>Plan</code>, and <code>Build</code> rules. Opt-in <code>[workers] code_mode</code> halved cost and wall time on a 40-file edit spike.</p>
+      </article>
+      <article class="guard-card">
+        <span class="guard-tag">tests/ + docs/e2e-review-report.md</span>
+        <h3>Honest verification status</h3>
+        <p><code>tasks.py</code> and <code>hsk.py</code> are unit-tested against <code>tests/fake_hc.py</code> and checked against <code>hc</code> 0.1.18; pre-<code>hsk</code> live e2e runs exercised the retry ladder, <code>pr</code> gate, 2-round review, and <code>verify</code>.</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- FINAL CTA -->
+  <section class="wrap" aria-labelledby="cta-heading">
+    <div class="cta-banner">
+      <span class="kicker">Ready for Herdr</span>
+      <h2 id="cta-heading">Coordinate the run. Keep the ledger honest.</h2>
+      <p>Install the plugin in Claude Code, tune models and caps once with <code>/herdr-spec-kit:config</code>, and drive every task from a single session.</p>
+      <div class="cta-install">
+        <code class="cmd-code" id="cta-cmd-text">/plugin install herdr-spec-kit --marketplace craicoverflow/herdr-spec-kit</code>
+        <button type="button" class="copy-btn" data-copy-target="cta-cmd-text">Copy command</button>
+      </div>
+      <p class="prereq-note">
+        Prerequisites on <code>PATH</code>: <a href="https://herdr.dev" target="_blank" rel="noopener">Herdr Core (<code>hc</code>)</a>, <code>python3</code> 3.9+, and <code>herdr-app</code> (optional when <code>[layout] agent_tabs = false</code>).
+      </p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="foot-inner">
+    <span><strong>herdr-spec-kit</strong> · MIT License · by <a href="https://github.com/craicoverflow" target="_blank" rel="noopener">craicoverflow</a></span>
+    <div class="foot-links">
+      <a href="https://herdr.dev" target="_blank" rel="noopener">herdr.dev</a>
+      <a href="https://github.com/craicoverflow/herdr-spec-kit" target="_blank" rel="noopener">Repository</a>
+      <a href="https://github.com/craicoverflow/herdr-spec-kit/blob/main/README.md" target="_blank" rel="noopener">Documentation</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+(() => {
+  'use strict';
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const escHtml = str => String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const formatCode = str => escHtml(str).replace(/`([^`]+)`/g, '<code>$1</code>');
+
+  /* ---------- Motion preference & manual pause control ---------- */
+  const mqReduce = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let userPaused = false;
+  const isReduced = () => mqReduce.matches || userPaused;
+
+  const motionBtn = $('#motion-btn');
+  const motionIcon = $('#motion-icon');
+  const motionText = $('#motion-text');
+
+  function syncMotionUI() {
+    const paused = isReduced();
+    document.body.classList.toggle('motion-paused', paused);
+    motionBtn.setAttribute('aria-pressed', String(paused));
+    motionIcon.textContent = paused ? '▶' : '❚❚';
+    motionText.textContent = paused ? 'Resume motion' : 'Pause motion';
+  }
+
+  motionBtn.addEventListener('click', () => {
+    userPaused = !userPaused;
+    syncMotionUI();
+    announce(userPaused ? 'Animations paused' : 'Animations resumed');
+  });
+  mqReduce.addEventListener('change', syncMotionUI);
+  syncMotionUI();
+
+  function announce(msg) {
+    const el = $('#live-status');
+    if (el) el.textContent = msg;
+  }
+
+  /* ---------- Accessible mobile navigation ---------- */
+  const menuBtn = $('#menu-btn');
+  const navMenu = $('#nav-menu');
+
+  function closeMenu() {
+    navMenu.classList.remove('open');
+    menuBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  menuBtn.addEventListener('click', () => {
+    const open = navMenu.classList.toggle('open');
+    menuBtn.setAttribute('aria-expanded', String(open));
+  });
+  $$('a', navMenu).forEach(link => link.addEventListener('click', closeMenu));
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && navMenu.classList.contains('open')) {
+      closeMenu();
+      menuBtn.focus();
+    }
+  });
+
+  /* ---------- Clipboard helper with file:// fallback ---------- */
+  async function copyText(text, btn) {
+    let ok = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch (_) {
+      ok = false;
+    }
+    if (!ok) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+      ta.remove();
+    }
+    const prev = btn.dataset.origLabel || btn.textContent;
+    btn.dataset.origLabel = prev;
+    btn.textContent = ok ? 'Copied ✓' : 'Select text';
+    btn.classList.toggle('copied', ok);
+    announce(ok ? 'Command copied to clipboard' : 'Press Command+C to copy');
+    setTimeout(() => {
+      btn.textContent = prev;
+      btn.classList.remove('copied');
+    }, 1600);
+  }
+
+  $$('[data-copy-target]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = document.getElementById(btn.dataset.copyTarget);
+      if (target) copyText(target.textContent.trim(), btn);
+    });
+  });
+
+  /* ---------- Hero command switcher ---------- */
+  const HERO_CMD_KEYS = ['install', 'coord'];
+  const HERO_CMDS = {
+    install: {
+      tag: 'Claude Code marketplace',
+      cmd: '/plugin install herdr-spec-kit --marketplace craicoverflow/herdr-spec-kit',
+      note: 'Requires Herdr Core (`hc`) and `python3` (3.9+) on `PATH` (plus `herdr-app` unless `[layout] agent_tabs = false`).'
+    },
+    coord: {
+      tag: 'hsk coordinator (default ~13k tok/req)',
+      cmd: `CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude --tools Bash,Read,Write,Edit --model haiku --effort low --settings '{"disableClaudeAiConnectors":true}' --strict-mcp-config`,
+      note: 'Printed by `hsk coordinator` from your config: ~13k tokens/request instead of 41–55k for a default Haiku session.'
+    }
+  };
+
+  function selectHeroCmd(idx) {
+    const key = HERO_CMD_KEYS[idx];
+    const item = HERO_CMDS[key];
+    if (!item) return;
+    const tabs = $$('.cmd-tab');
+    tabs.forEach((t, i) => {
+      t.setAttribute('aria-selected', String(i === idx));
+      t.tabIndex = i === idx ? 0 : -1;
+    });
+    $('#hpanel-cmd').setAttribute('aria-labelledby', tabs[idx].id);
+    $('#hero-cmd-tag').textContent = item.tag;
+    $('#hero-cmd-text').textContent = item.cmd;
+    $('#hero-cmd-note').innerHTML = formatCode(item.note);
+  }
+
+  $$('.cmd-tab').forEach((tab, idx) => {
+    tab.addEventListener('click', () => selectHeroCmd(idx));
+  });
+
+  /* ---------- Hero subtle word cycle ---------- */
+  const heroWords = ['reviewed spec', 'linted tasks file', 'cheapest tier', 'verified PR'];
+  let heroWordIdx = 0;
+  const heroWordEl = $('#hero-word');
+  setInterval(() => {
+    if (isReduced()) return;
+    heroWordIdx = (heroWordIdx + 1) % heroWords.length;
+    heroWordEl.style.opacity = '0';
+    heroWordEl.style.transform = 'translateY(4px)';
+    setTimeout(() => {
+      heroWordEl.textContent = heroWords[heroWordIdx];
+      heroWordEl.style.opacity = '1';
+      heroWordEl.style.transform = 'none';
+    }, 180);
+  }, 3000);
+
+  /* ---------- Hero Interactive Herdr Multiplexer Flight Deck ---------- */
+  const DECK_PHASES = [
+    {
+      statusline: 'opus:medium · $0.42 · ctx 24% · cache warm',
+      tree: [
+        { label: 'coordinator (haiku:low)', root: true, dot: 'working' },
+        { label: '├─ spec-rate-limit (tab)', dot: 'working' },
+        { label: '└─ review-2-agy (pane)', dot: 'done' }
+      ],
+      lines: [
+        ['t-user', '> /herdr-spec-kit:interview add token-bucket rate limiting per API key'],
+        ['t-sys', 'hsk agent start --role spec --run rate-limit → opus:medium (1h cache)'],
+        ['t-relay', 'spec agent asks: "Should burst limits be shared per tenant or isolated per API key?"'],
+        ['t-user', '> isolated per API key, with 429 Retry-After headers'],
+        ['t-info', 'hsk review round 1 (claude sonnet:medium) → 1 blocker fixed'],
+        ['t-info', 'hsk review round 2 (agy gemini-2.5-pro) → 0 blockers, 1 suggestion'],
+        ['t-sys', 'coordinator: Approve specs/API-142-rate-limit-spec.md?'],
+        ['t-user', '> yes'],
+        ['t-ok', '✓ hsk approve spec → status: approved · cost frozen · type /clear next']
+      ]
+    },
+    {
+      statusline: 'sonnet:high · $0.46 · ctx 31% · cache warm',
+      tree: [
+        { label: 'coordinator (haiku:low)', root: true, dot: 'working' },
+        { label: '├─ plan-API-142 (tab)', dot: 'done' },
+        { label: '└─ review-1-plan (hc)', dot: 'done' }
+      ],
+      lines: [
+        ['t-user', '> /herdr-spec-kit:plan specs/API-142-rate-limit-spec.md'],
+        ['t-sys', 'hsk baseline --repo ./api -- pytest -q → exit 0 (clean clone outside repo)'],
+        ['t-sys', 'hsk size D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02'],
+        ['t-info', 'tasks.py lint plans/API-142-tasks.md --plan → ok:true, 4 tasks, review_required:true'],
+        ['t-info', 'plan-review checked Coverage table & task tiers → 0 blockers'],
+        ['t-relay', 'planner wrote API-142-plan.md, API-142-tasks.md & 4 stand-alone briefs. Approve?'],
+        ['t-user', '> yes'],
+        ['t-ok', '✓ hsk approve plan --tasks → status: approved · start lean `run` session']
+      ]
+    },
+    {
+      statusline: 'haiku:low · $0.02 · ctx 19% · cache warm',
+      tree: [
+        { label: 'coordinator (haiku:low)', root: true, dot: 'working' },
+        { label: '├─ t1-T1 (done · W1)', dot: 'done' },
+        { label: '├─ t2-T2 (PR #87 pushed)', dot: 'watch' },
+        { label: '└─ t3-T3 (haiku:low)', dot: 'working' }
+      ],
+      lines: [
+        ['t-user', '> /herdr-spec-kit:run plans/API-142-tasks.md'],
+        ['t-sys', 'tasks.py repos → 1 repo trusted by Claude Code · worktree ~/.herdr/worktrees/api/API-142-T1'],
+        ['t-ok', '✓ T1 (worker W1 · haiku:low) → finish --status done · gate cmd:pytest passed'],
+        ['t-info', 'hsk dispatch T2 → warm hand-over on W1 (ctx 19% < 55%) → PR #87 opened, worker ended'],
+        ['t-sys', 'hsk watch --once → 0 tokens · PR #87 checks 4/4 green · effective_merge: ask'],
+        ['t-user', '> yes, merge PR #87'],
+        ['t-ok', '✓ hsk merge T2 --yes → merged · tasks.py verify passed → T4 (needs T2@verified) unlocked']
+      ]
+    }
+  ];
+
+  let deckIdx = 0;
+  let deckGen = 0;
+
+  async function renderDeckPhase(idx, animate) {
+    deckIdx = idx;
+    const myGen = ++deckGen;
+    const phase = DECK_PHASES[idx];
+    $$('.deck-phase-btn').forEach((b, i) => b.classList.toggle('active', i === idx));
+    $('#deck-statusline').textContent = phase.statusline;
+
+    $('#deck-tree-nodes').innerHTML = phase.tree.map(n => `
+      <div class="tree-node ${n.root ? 'root' : 'child'}">
+        <span class="node-dot ${n.dot}" aria-hidden="true"></span>
+        <span>${n.label}</span>
+      </div>
+    `).join('');
+
+    const stream = $('#deck-stream');
+    stream.innerHTML = '';
+    for (const [cls, text] of phase.lines) {
+      if (myGen !== deckGen) return;
+      const row = document.createElement('div');
+      row.className = 't-line ' + cls;
+      row.textContent = text;
+      stream.appendChild(row);
+      if (animate && !isReduced()) {
+        await new Promise(r => setTimeout(r, 240));
+      }
+    }
+  }
+
+  $$('.deck-phase-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      renderDeckPhase(Number(btn.dataset.deckPhase), true);
+    });
+  });
+  renderDeckPhase(0, false);
+
+  setInterval(() => {
+    if (isReduced()) return;
+    renderDeckPhase((deckIdx + 1) % DECK_PHASES.length, true);
+  }, 7500);
+
+  /* ---------- WAI-ARIA Keyboard Helper for Tablists ---------- */
+  function wireTablistArrows(tablist, onSelect) {
+    tablist.addEventListener('keydown', e => {
+      const tabs = $$('[role="tab"]', tablist);
+      const cur = tabs.indexOf(document.activeElement);
+      if (cur === -1) return;
+      let next = -1;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (cur + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (cur - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = tabs.length - 1;
+      if (next !== -1) {
+        e.preventDefault();
+        tabs[next].focus();
+        onSelect(next);
+      }
+    });
+  }
+
+  wireTablistArrows($('#hero-cmd-tablist'), selectHeroCmd);
+
+  /* ---------- Section 1: Five-Stage Workflow Stepper ---------- */
+  const STAGES = [
+    {
+      num: '01',
+      name: 'Interview',
+      cmd: ':interview → :spec',
+      title: 'One question at a time, relayed verbatim',
+      desc: 'The front door hands your rough ask to the spec agent (default Opus at medium effort). It asks one question per turn via `hsk ask` in a quoted heredoc and ends its turn. Your coordinator shows the question word for word and forwards your exact reply via `hsk agent reply`.',
+      facts: [['Default model', 'opus:medium'], ['Prompt cache', '1h TTL'], ['Channel', 'hsk ask / reply']],
+      ioHead: 'Draft relay mechanics (.drafts/)',
+      ioBody: `spec agent  ──▶ hsk ask <<'HSK_END' (writes <key>-ask.md & ends turn)\ncoordinator ──▶ hsk agent wait (wakes once, relays verbatim to you)\nyou         ──▶ answer in your own coordinator session\ncoordinator ──▶ hsk agent reply --wait (sends your unedited words)`
+    },
+    {
+      num: '02',
+      name: 'Spec & Review',
+      cmd: ':spec · :review',
+      title: 'Up to two fresh-context review rounds',
+      desc: 'After drafting the spec and matching any domain `profiles/*.md` tags, the spec agent launches up to two fresh reviewers (`[[review.rounds]]` can assign a different CLI/model family per round). It marks every finding accept or reject before editing; disputed blockers are shown to you. `hsk approve spec` sets `status: approved` only on your explicit yes.',
+      facts: [['Max rounds', '2 (+ targeted check)'], ['Review tools', 'Bash,Read,Glob,Grep,ToolSearch'], ['Ledger', 'freeze phase=spec']],
+      ioHead: 'Approval & review log',
+      ioBody: `round 1: claude --model sonnet --effort medium  → 1 blocker accepted\nround 2: agy --model gemini-2.5-pro (blind to R1) → 0 blockers\nlogged : ~/.local/state/herdr-spec-kit/reviews/log.jsonl\napprove: hsk approve spec specs/API-142-rate-limit-spec.md`
+    },
+    {
+      num: '03',
+      name: 'Plan & Lint',
+      cmd: ':plan · tasks.py lint',
+      title: 'Thin plan, tasks contract, and stand-alone briefs',
+      desc: 'A read-only planner in its own Herdr tab (default Sonnet at high, or `[planner] argv` such as `agy`) records a clean-clone baseline if gates need a build, scores `D S V R N C` with `hsk size`, writes `plans/<prefix>-tasks.md` and one stand-alone brief per task, and lints with `tasks.py lint --plan` (skipping cold review on simple 1–2 task single-repo D≤1, R≤1 lint-clean plans).',
+      facts: [['Default model', 'sonnet:high (1h cache)'], ['Sizing rubric', 'D S V R N C → tier:effort'], ['Approval', 'explicit yes required']],
+      ioHead: 'Sample linted tasks-file line',
+      ioBody: `- [ ] [[API-142-briefs/T2]] · T2 · needs T1 · worker W1 · repo ./api · tier sonnet · effort medium · advisor opus · gate pr · merge ask · verify cmd:./scripts/smoke.sh · status pending`
+    },
+    {
+      num: '04',
+      name: 'Serial Run',
+      cmd: ':run · :build',
+      title: 'Ephemeral sub-agents in isolated Herdr worktrees',
+      desc: 'Before first dispatch, `tasks.py repos` checks Claude Code folder trust. Each task runs serially in `~/.herdr/worktrees/<repo>/<branch>` as an `hc run --parent --no-notify` child. Worker groups (`W1`) reuse the live agent while context stays under 55% (<65k tokens on Haiku), following `build`: thin slices, tests first, clean tree, ≤15-line handoff via `hsk finish`.',
+      facts: [['Worker cache', '5m TTL (1.25× write)'], ['Worker tools', '7 lean tools (~11k tok)'], ['Carry limit', '<55% ctx (<65k Haiku)']],
+      ioHead: 'Worker report marker contract',
+      ioBody: `worker      ──▶ python3 "$HSK" finish plans/API-142-tasks.md T1 --status done < T1.md\nhsk finish  ──▶ checks clean git tree & ≤15 lines → writes .T1.report\nhsk wait    ──▶ wakes coordinator once → hsk settle runs cmd gate`
+    },
+    {
+      num: '05',
+      name: 'Watch, Merge & Verify',
+      cmd: 'hsk watch · merge · verify',
+      title: 'Zero-token CI watching and post-merge verification',
+      desc: 'On a `pr` gate, the worker pushes, opens the PR, and terminates — no LLM ever waits on CI. `hsk watch` polls checks with exponential backoff (an empty check list never passes), guards approvals (`push_clears_approval`), triggers `gates/pr.md` or bounded `hsk fix` rounds, merges under `merge never|ask|auto` + `pr.toml`, waits for `after_merge main_ci`, and runs post-merge `verify cmd:…`.',
+      facts: [['CI polling cost', '0 tokens'], ['Empty checks', 'never passes'], ['Unknown verify', 'exit 75 / timeout blocks']],
+      ioHead: 'Post-push lifecycle',
+      ioBody: `worker push ──▶ terminal ended (0 idle tokens)\nhsk watch   ──▶ checks green + forge approved → {"event":"ready"}\nhsk merge   ──▶ re-checks head SHA & rules on forge → merge/enqueue\ntasks.py    ──▶ verify cmd:... exits 0 → records verified=now`
+    }
+  ];
+
+  const stageTablist = $('#stage-tablist');
+  STAGES.forEach((s, i) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.role = 'tab';
+    btn.className = 'stage-btn';
+    btn.id = `stage-tab-${i}`;
+    btn.setAttribute('aria-controls', 'stage-tabpanel');
+    btn.setAttribute('aria-selected', String(i === 0));
+    btn.tabIndex = i === 0 ? 0 : -1;
+    btn.innerHTML = `<span class="stage-num">STAGE ${s.num}</span><h3>${s.name}</h3><span class="stage-cmd">${s.cmd}</span>`;
+    btn.addEventListener('click', () => selectStage(i));
+    stageTablist.appendChild(btn);
+  });
+
+  function selectStage(idx) {
+    const s = STAGES[idx];
+    $$('.stage-btn', stageTablist).forEach((b, i) => {
+      b.setAttribute('aria-selected', String(i === idx));
+      b.tabIndex = i === idx ? 0 : -1;
+    });
+    $('#stage-tabpanel').setAttribute('aria-labelledby', `stage-tab-${idx}`);
+    $('#stage-title').textContent = s.title;
+    $('#stage-desc').innerHTML = formatCode(s.desc);
+    $('#stage-facts').innerHTML = s.facts.map(([k, v]) => `<span class="fact-badge">${escHtml(k)}: <strong>${escHtml(v)}</strong></span>`).join('');
+    $('#stage-io-head').textContent = s.ioHead;
+    $('#stage-io-body').textContent = s.ioBody;
+  }
+  wireTablistArrows(stageTablist, selectStage);
+  selectStage(0);
+
+  /* ---------- Section 2: 8 Skills Bento Grid ---------- */
+  const SKILLS = [
+    { name: 'interview', group: 'step1', step: 'Step 1', meta: 'front door', desc: 'Hands your ask to spec, whose spec agent interviews you one question at a time through your own session until intent is clear.' },
+    { name: 'spec', group: 'step1', step: 'Step 1', meta: 'opus:medium · 1h', desc: 'Dispatches one spec agent to interview you, write the spec, and run up to two review rounds. Approved only on your explicit yes.' },
+    { name: 'review', group: 'step1', step: 'Step 1 / 2', meta: 'read-only · 5m', desc: 'Fresh-context spec review, or plan review in plan mode (round 1 also checks task tier sizing). Blockers and suggestions; never edits.' },
+    { name: 'plan', group: 'step2', step: 'Step 2', meta: 'sonnet:high · 1h', desc: 'Writes a thin plan, linted tasks file, and one stand-alone brief per task (plus optional outside-repo test baseline). Dispatches no task.' },
+    { name: 'run', group: 'step3', step: 'Step 3', meta: 'coordinator', desc: 'Dispatches each task serially as an ephemeral sub-agent, runs gates and the retry/triage ladder, watches PRs, merges, and verifies.' },
+    { name: 'build', group: 'step3', step: 'Step 3', meta: 'worker contract', desc: 'What each task worker follows inside its worktree: thin slices, tests first, clean working tree, and a concise handoff note via hsk finish.' },
+    { name: 'idea-refine', group: 'any', step: 'Any phase', meta: 'MIT · agent-skills', desc: 'Refines a vague idea through divergent and convergent thinking (relayed via sub-agent on a Haiku coordinator). Adapted from Addy Osmani’s agent-skills.' },
+    { name: 'config', group: 'any', step: 'Any phase', meta: 'config.toml', desc: 'Edits local ~/.config/herdr-spec-kit/config.toml: tier models, planner/spec settings, reviewer argv, lean flags, and timeouts — guided or key = value.' }
+  ];
+
+  const skillsGrid = $('#skills-grid');
+  skillsGrid.innerHTML = SKILLS.map(s => `
+    <a class="skill-card" data-group="${s.group}" href="https://github.com/craicoverflow/herdr-spec-kit/blob/main/skills/${s.name}/SKILL.md" target="_blank" rel="noopener">
+      <div>
+        <div class="skill-top">
+          <span class="skill-step">${s.step}</span>
+          <span class="skill-role-meta">${s.meta}</span>
+        </div>
+        <div class="skill-name"><span>:</span>${s.name}</div>
+        <p class="skill-desc">${s.desc}</p>
+      </div>
+      <div class="skill-foot">
+        <span>skills/${s.name}/SKILL.md</span>
+        <span aria-hidden="true">↗</span>
+      </div>
+    </a>
+  `).join('');
+
+  $$('.filter-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      const f = chip.dataset.filter;
+      $$('.filter-chip').forEach(c => c.setAttribute('aria-pressed', String(c === chip)));
+      $$('.skill-card', skillsGrid).forEach(card => {
+        card.hidden = !(f === 'all' || card.dataset.group === f);
+      });
+    });
+  });
+
+  /* ---------- Section 3: Interactive Escalation Ladder ---------- */
+  const SCENARIOS = {
+    capability: [
+      { pips: ['used-run', '', ''], states: { haiku: ['is-running', 'attempt 1 · low'] }, cls: 't-sys', msg: 'hsk dispatch T4 → haiku:low (attempt 1/3)' },
+      { pips: ['used-fail', '', ''], states: { haiku: ['is-failed', 'gate exit 1'] }, cls: 't-err', msg: '✗ tasks.py gate T4 (cmd:pytest) failed · cost recorded' },
+      { pips: ['used-fail', 'used-run', ''], states: { haiku: ['is-running', 'attempt 2 · medium ↑'] }, cls: 't-info', msg: 'claude --resume 7c9e6679 --effort medium + 3-hypothesis debugging protocol' },
+      { pips: ['used-fail', 'used-fail', ''], states: { haiku: ['is-failed', 'gate exit 1'] }, cls: 't-err', msg: '✗ second gate failure on haiku:medium' },
+      { pips: ['used-fail', 'used-fail', ''], states: { haiku: ['is-failed', 'ended'], triage: ['is-triage', 'classifying…'] }, cls: 't-sys', msg: 'hsk triage → read-only haiku:medium inspects brief, handoff & gate tail' },
+      { pips: ['used-fail', 'used-fail', ''], states: { haiku: ['is-failed', 'ended'], triage: ['is-triage', 'class: capability'] }, cls: 't-user', msg: 'triage verdict: class: capability → tasks.py reset (failed diff saved on backup branch)' },
+      { pips: ['used-fail', 'used-fail', 'used-run'], states: { haiku: ['is-failed', 'escalated'], triage: ['', 'done'], sonnet: ['is-running', 'attempt 3 · +advisor opus'] }, cls: 't-info', msg: 'escalate tier → sonnet:medium with advisorModel="opus" (attempt 3/3)' },
+      { pips: ['used-fail', 'used-fail', 'used-pass'], states: { haiku: ['is-failed', 'escalated'], triage: ['', 'done'], sonnet: ['is-passed', 'gate passed ✓'] }, cls: 't-ok', msg: '✓ T4 gate passed · status=done · 3/3 worker attempts used' }
+    ],
+    brief: [
+      { pips: ['used-run', '', ''], states: { haiku: ['is-running', 'attempt 1 · low'] }, cls: 't-sys', msg: 'hsk dispatch T2 → haiku:low (attempt 1/3)' },
+      { pips: ['used-fail', '', ''], states: { haiku: ['is-failed', 'gate exit 1'] }, cls: 't-err', msg: '✗ cmd gate failed: expected header X-RateLimit-Reset vs Retry-After' },
+      { pips: ['used-fail', 'used-run', ''], states: { haiku: ['is-running', 'attempt 2 · medium ↑'] }, cls: 't-info', msg: 'claude --resume --effort medium + debugging protocol' },
+      { pips: ['used-fail', 'used-fail', ''], states: { haiku: ['is-failed', 'gate exit 1'] }, cls: 't-err', msg: '✗ failed again: brief acceptance criteria contradict existing fixture' },
+      { pips: ['used-fail', 'used-fail', ''], states: { haiku: ['is-failed', 'held'], triage: ['is-triage', 'class: brief'] }, cls: 't-user', msg: 'triage verdict: class: brief (not a model capability gap — do NOT burn Sonnet/Opus)' },
+      { pips: ['used-fail', 'used-fail', ''], states: { haiku: ['is-failed', 'blocked'], triage: ['is-triage', 'saved T2-triage.md'] }, cls: 't-err', msg: '⏸ status=blocked · attempt 3 spared · coordinator surfaces conflict to you' }
+    ],
+    flaky: [
+      { pips: ['used-run', '', ''], states: { haiku: ['is-running', 'attempt 1 · low'] }, cls: 't-sys', msg: 'hsk dispatch T3 → haiku:low (attempt 1/3)' },
+      { pips: ['used-fail', 'used-run', ''], states: { haiku: ['is-running', 'attempt 2 · medium ↑'] }, cls: 't-info', msg: 'attempt 1 timed out port bind → resumed at medium effort' },
+      { pips: ['used-fail', 'used-fail', ''], states: { haiku: ['is-failed', 'gate exit 1'], triage: ['is-triage', 'class: flaky'] }, cls: 't-user', msg: 'triage verdict: class: flaky on cmd gate (transient local port collision)' },
+      { pips: ['used-fail', 'used-fail', ''], states: { haiku: ['is-passed', 're-run passed ✓'], triage: ['', '0 extra worker'] }, cls: 't-ok', msg: '✓ tasks.py gate re-ran cmd at 0 tokens → passed · T3 marked done (2/3 attempts)' }
+    ]
+  };
+
+  let ladderGen = 0;
+  let currentScenario = 'capability';
+
+  function resetRungs() {
+    const defaults = { haiku: 'idle', triage: 'standby', sonnet: 'idle', opus: 'top tier' };
+    Object.entries(defaults).forEach(([k, label]) => {
+      const el = $(`#rung-${k}`);
+      el.className = 'rung';
+      $('.rung-state', el).textContent = label;
+    });
+    $$('#attempt-pips .pip').forEach(p => { p.className = 'pip'; });
+  }
+
+  async function playScenario(name, animate) {
+    currentScenario = name;
+    const myGen = ++ladderGen;
+    $$('.scenario-btn').forEach(b => b.classList.toggle('active', b.dataset.scenario === name));
+    const log = $('#ladder-log');
+    log.innerHTML = '';
+    resetRungs();
+
+    const steps = SCENARIOS[name];
+    for (const step of steps) {
+      if (myGen !== ladderGen) return;
+      const pips = $$('#attempt-pips .pip');
+      step.pips.forEach((c, idx) => { pips[idx].className = 'pip' + (c ? ' ' + c : ''); });
+      Object.entries(step.states).forEach(([rung, [cls, txt]]) => {
+        const el = $(`#rung-${rung}`);
+        el.className = 'rung' + (cls ? ' ' + cls : '');
+        $('.rung-state', el).textContent = txt;
+      });
+      const line = document.createElement('div');
+      line.className = 't-line ' + step.cls;
+      line.textContent = '› ' + step.msg;
+      log.appendChild(line);
+      if (animate && !isReduced()) {
+        await new Promise(r => setTimeout(r, 850));
+      }
+    }
+  }
+
+  $$('.scenario-btn').forEach(btn => {
+    btn.addEventListener('click', () => playScenario(btn.dataset.scenario, true));
+  });
+  playScenario('capability', false);
+
+  /* ---------- Section 4: Serial DAG & Live tasks.py board ---------- */
+  const DAG_FRAMES = [
+    {
+      caption: 'Step 1/7 · Dispatch T1 on worker group W1 (worktree created)',
+      nodes: { T1: ['st-running', 'running · ctx 14%'], T2: ['', 'pending · W1'], T3: ['', 'needs T1'], T4: ['', 'needs T2@verified'] },
+      edges: [],
+      board: [
+        'API-142  run total $1.59  5 roles  + 1 unpriced',
+        'T1  running  haiku:low      $0.01  ctx 14%',
+        'T2  pending  sonnet:medium  $-     ctx -%   T1',
+        'T3  pending  haiku:low      $-     ctx -%   T1',
+        'T4  pending  sonnet:high    $-     ctx -%   T2@verified'
+      ]
+    },
+    {
+      caption: 'Step 2/7 · T1 passes cmd gate; warm hand-over to T2 on live W1 agent (ctx 19% < 55%)',
+      nodes: { T1: ['st-done', 'done ✓ ($0.02)'], T2: ['st-running', 'running · warm carry'], T3: ['', 'ready next'], T4: ['', 'needs T2@verified'] },
+      edges: [['de-12', 'edge-active']],
+      board: [
+        'API-142  run total $1.68  5 roles  + 1 unpriced',
+        'T1  done     haiku:low      $0.02  ctx 19%',
+        'T2  running  sonnet:medium  $0.11  ctx 29%',
+        'T3  pending  haiku:low      $-     ctx -%',
+        'T4  pending  sonnet:high    $-     ctx -%   T2@verified'
+      ]
+    },
+    {
+      caption: 'Step 3/7 · T2 opens PR #87 & ends worker; T3 runs serially while hsk watch polls PR #87 at 0 tokens',
+      nodes: { T1: ['st-done', 'done ✓ ($0.02)'], T2: ['st-waiting', 'waiting · PR #87 CI'], T3: ['st-running', 'running · ctx 22%'], T4: ['', 'waiting T2@verified'] },
+      edges: [['de-12', 'edge-verified'], ['de-13', 'edge-active']],
+      board: [
+        'API-142  run total $1.94  5 roles  + 1 unpriced',
+        'T1  done     haiku:low      $0.02  ctx 19%',
+        'T2  waiting  sonnet:medium  $0.31  ctx 34%  PR #87: checks 2/4, review required, polled 14:06Z',
+        'T3  running  haiku:low      $0.02  ctx 22%',
+        'T4  pending  sonnet:high    $-     ctx -%   PR https://github.com/acme/api/pull/87'
+      ]
+    },
+    {
+      caption: 'Step 4/7 · T3 done; hsk watch sees PR #87 checks 4/4 & approved → asks person (merge ask)',
+      nodes: { T1: ['st-done', 'done ✓ ($0.02)'], T2: ['st-done', 'PR #87 ready · ask'], T3: ['st-done', 'done ✓ ($0.03)'], T4: ['', 'waiting T2 merge'] },
+      edges: [['de-12', 'edge-verified'], ['de-13', 'edge-verified']],
+      board: [
+        'API-142  run total $1.98  5 roles  + 1 unpriced  inbox: PR #87 is ready to merge (merge ask)',
+        'T1  done     haiku:low      $0.02  ctx 19%',
+        'T2  done     sonnet:medium  $0.31  ctx 34%  PR #87: checks 4/4, approved, polled 14:08Z',
+        'T3  done     haiku:low      $0.03  ctx 25%',
+        'T4  pending  sonnet:high    $-     ctx -%   PR https://github.com/acme/api/pull/87'
+      ]
+    },
+    {
+      caption: 'Step 5/7 · Person approves merge → hsk merge T2 --yes merges PR #87 & runs post-merge verify',
+      nodes: { T1: ['st-done', 'done ✓ ($0.02)'], T2: ['st-verified', 'merged + verified ✓'], T3: ['st-done', 'done ✓ ($0.03)'], T4: ['', 'unlocked!'] },
+      edges: [['de-12', 'edge-verified'], ['de-13', 'edge-verified'], ['de-24', 'edge-active'], ['de-34', 'edge-active']],
+      board: [
+        'API-142  run total $2.01  5 roles  + 1 unpriced',
+        'T1  done     haiku:low      $0.02  ctx 19%',
+        'T2  done     sonnet:medium  $0.31  ctx 34%',
+        'T3  done     haiku:low      $0.03  ctx 25%',
+        'T4  pending  sonnet:high    $-     ctx -%'
+      ]
+    },
+    {
+      caption: 'Step 6/7 · T2@verified satisfied → T4 dispatches serially on sonnet:high',
+      nodes: { T1: ['st-done', 'done ✓ ($0.02)'], T2: ['st-verified', 'merged + verified ✓'], T3: ['st-done', 'done ✓ ($0.03)'], T4: ['st-running', 'running · ctx 41%'] },
+      edges: [['de-12', 'edge-verified'], ['de-13', 'edge-verified'], ['de-24', 'edge-active'], ['de-34', 'edge-verified']],
+      board: [
+        'API-142  run total $2.36  6 roles  + 1 unpriced',
+        'T1  done     haiku:low      $0.02  ctx 19%',
+        'T2  done     sonnet:medium  $0.31  ctx 34%',
+        'T3  done     haiku:low      $0.03  ctx 25%',
+        'T4  running  sonnet:high    $0.38  ctx 41%'
+      ]
+    },
+    {
+      caption: 'Step 7/7 · T4 gate passes → tasks.py next returns {"state":"complete"} · ledger frozen',
+      nodes: { T1: ['st-done', 'done ✓ ($0.02)'], T2: ['st-verified', 'merged + verified ✓'], T3: ['st-done', 'done ✓ ($0.03)'], T4: ['st-done', 'done ✓ ($0.43)'] },
+      edges: [['de-12', 'edge-verified'], ['de-13', 'edge-verified'], ['de-24', 'edge-verified'], ['de-34', 'edge-verified']],
+      board: [
+        'API-142  run total $2.44  6 roles  + 1 unpriced',
+        'T1  done     haiku:low      $0.02  ctx 19%',
+        'T2  done     sonnet:medium  $0.31  ctx 34%',
+        'T3  done     haiku:low      $0.03  ctx 25%',
+        'T4  done     sonnet:high    $0.43  ctx 44%'
+      ]
+    }
+  ];
+
+  let dagIdx = 0;
+  function renderDagFrame(idx) {
+    dagIdx = (idx + DAG_FRAMES.length) % DAG_FRAMES.length;
+    const f = DAG_FRAMES[dagIdx];
+    $('#dag-caption').textContent = f.caption;
+    Object.entries(f.nodes).forEach(([id, [cls, sub]]) => {
+      $(`#dn-${id}`).setAttribute('class', 'dag-node' + (cls ? ' ' + cls : ''));
+      $(`#ds-${id}`).textContent = sub;
+    });
+    ['de-12', 'de-13', 'de-24', 'de-34'].forEach(eid => $(`#${eid}`).setAttribute('class', 'dag-edge'));
+    f.edges.forEach(([eid, cls]) => $(`#${eid}`).setAttribute('class', 'dag-edge ' + cls));
+    $('#board-pre').textContent = f.board.join('\n');
+  }
+
+  $('#dag-prev-btn').addEventListener('click', () => renderDagFrame(dagIdx - 1));
+  $('#dag-next-btn').addEventListener('click', () => renderDagFrame(dagIdx + 1));
+  $('#dag-replay-btn').addEventListener('click', () => renderDagFrame(0));
+  renderDagFrame(0);
+
+  setInterval(() => {
+    if (isReduced()) return;
+    renderDagFrame(dagIdx + 1);
+  }, 3800);
+
+  /* ---------- NEW SECTION (1): Cost Ledger (exact ledger.py text() formatting) ---------- */
+  const LEDGER_LABELS = {
+    api: 'at API list price',
+    subscription: 'notional, at API list price (subscription)'
+  };
+
+  const LEDGER_DATA = {
+    run: 'API-142',
+    dollars: 2.44,
+    minutes: 18.4,
+    unmeasured: 0,
+    roles: [
+      {
+        role: 'coordinator',
+        displayRole: 'coordinator',
+        color: '#94a7c2',
+        models: [],
+        dollars: 0.09,
+        share: 4,
+        requests: 14,
+        cache_hit: 90,
+        cache_write_1h: 18640,
+        cache_write_5m: 0,
+        long_waits: 1,
+        rewritten_after_wait: 1420,
+        longest_wait_s: 480,
+        explain: 'Your own lean Haiku session registered in time windows via CLAUDE_CODE_SESSION_ID. Because it runs with CLAUDE_CODE_PROMPT_CACHE_TTL=1h, its 8.0-minute wait while workers ran kept the prefix warm (only 1,420 new turn tokens written).'
+      },
+      {
+        role: 'spec',
+        displayRole: 'spec',
+        color: '#fbbf24',
+        models: ['opus:medium'],
+        dollars: 0.84,
+        share: 34,
+        requests: 19,
+        cache_hit: 88,
+        cache_write_1h: 46210,
+        cache_write_5m: 0,
+        long_waits: 1,
+        rewritten_after_wait: 2180,
+        longest_wait_s: 384,
+        explain: 'Interviewed you and drafted API-142-rate-limit-spec.md on Opus at medium effort. Gets a 1-hour prompt cache TTL by default because it waits on human interview answers and review rounds.'
+      },
+      {
+        role: 'spec-review',
+        displayRole: 'spec-review (reviewer)',
+        color: '#c084fc',
+        models: ['sonnet:medium'],
+        dollars: 0.22,
+        share: 9,
+        requests: 8,
+        rounds: [1],
+        cache_hit: 84,
+        cache_write_1h: 0,
+        cache_write_5m: 24180,
+        long_waits: 0,
+        rewritten_after_wait: 0,
+        longest_wait_s: 19,
+        explain: 'Fresh-context reviewer role (Round 1 ran on Claude Sonnet 5.5; Round 2 ran on agy and is listed unpriced below). Reviewers run autonomously without human waits, so they use cheaper 5m cache writes (1.25× vs 2×).'
+      },
+      {
+        role: 'planner',
+        displayRole: 'planner',
+        color: '#60a5fa',
+        models: ['sonnet:high'],
+        dollars: 0.46,
+        share: 19,
+        requests: 22,
+        cache_hit: 91,
+        cache_write_1h: 38900,
+        cache_write_5m: 0,
+        long_waits: 0,
+        rewritten_after_wait: 0,
+        longest_wait_s: 144,
+        explain: 'Read the repository read-only, ran an outside-repo test baseline, scored sizing cards, and wrote the plan, tasks file, and 4 briefs with a 91% cache hit rate and 1h cache TTL.'
+      },
+      {
+        role: 'worker',
+        displayRole: 'worker',
+        color: '#2dd4bf',
+        models: ['haiku:low'],
+        dollars: 0.79,
+        share: 32,
+        requests: 61,
+        tasks: ['T1', 'T2', 'T3', 'T4'],
+        cache_hit: 94,
+        cache_write_1h: 0,
+        cache_write_5m: 72450,
+        long_waits: 1,
+        rewritten_after_wait: 41230,
+        longest_wait_s: 330,
+        explain: 'Ran all 4 tasks across 61 requests at a 94% cache hit rate. Shows `waits over 5 min 1 (41230 written after), longest 5.5 min` — pinpointing where a pause outlived the 5m cache so you know when `[cache] worker = "1h"` would pay off.'
+      },
+      {
+        role: 'triage',
+        displayRole: 'triage',
+        color: '#fb7185',
+        models: ['haiku:medium'],
+        dollars: 0.04,
+        share: 2,
+        requests: 5,
+        tasks: ['T4'],
+        cache_hit: 79,
+        cache_write_1h: 0,
+        cache_write_5m: 14320,
+        long_waits: 0,
+        rewritten_after_wait: 0,
+        longest_wait_s: 11,
+        explain: 'Read-only Haiku failure classifier (`Bash,Read,Glob,Grep,ToolSearch` + `--disable-slash-commands`). Classified 1 failed task in 5 requests for $0.04 before permitting tier escalation.'
+      }
+    ],
+    unpriced: [
+      {
+        role: 'spec-review',
+        program: 'agy',
+        model: 'gemini-2.5-pro',
+        round: 2,
+        task: null,
+        billed_by: 'Google',
+        explain: 'Round 2 of `[[review.rounds]]` ran on the `agy` CLI for cross-family blind-spot coverage. `ledger.py` maps `BILLED_BY["agy"] = "Google"` and prints it on its own `+` line rather than polluting Claude dollar totals with a fake $0.00.'
+      },
+      {
+        role: 'plan-review',
+        program: 'agy',
+        model: 'gemini-2.5-flash',
+        round: null,
+        task: null,
+        billed_by: 'Google',
+        explain: 'Optional non-Claude plan reviewer run via `agy`. Because no Claude Code transcript exists for external CLIs, `hsk cost` attributes the program, model, and provider (`billed by Google`) explicitly.'
+      }
+    ]
+  };
+
+  function ledgerDuration(sec) {
+    return sec < 120 ? `${sec} s` : `${(sec / 60).toFixed(1)} min`;
+  }
+
+  /* Exact port of text(out) in skills/run/scripts/ledger.py */
+  function formatLedgerHeader(out, billing) {
+    return `${out.run}   $${out.dollars.toFixed(2)} ${LEDGER_LABELS[billing] || ''}   ${out.minutes} min of agent time`;
+  }
+
+  function formatLedgerRoleLine(r) {
+    const d = typeof r.dollars === 'number' ? `$${r.dollars.toFixed(2)}` : '$?';
+    const extra = [];
+    if (r.tasks && r.tasks.length) extra.push(`${r.tasks.length} tasks`);
+    if (r.rounds && r.rounds.length) extra.push(`${r.rounds.length} rounds`);
+    if (r.cache_hit !== null && r.cache_hit !== undefined) extra.push(`cache hit ${r.cache_hit}%`);
+    extra.push(`1h writes ${r.cache_write_1h}, 5m writes ${r.cache_write_5m}`);
+    if (r.longest_wait_s !== null && r.longest_wait_s !== undefined) {
+      extra.push(`waits over 5 min ${r.long_waits || 0} (${r.rewritten_after_wait || 0} written after), longest ${ledgerDuration(r.longest_wait_s)}`);
+    }
+    const roleCol = r.role.padEnd(12, ' ');
+    const modelCol = ((r.models && r.models.length) ? r.models.join(',') : '-').padEnd(14, ' ');
+    const dollarCol = d.padStart(7, ' ');
+    const shareCol = (r.share !== null && r.share !== undefined ? `${r.share}%` : '').padStart(4, ' ');
+    const reqCol = `${String(r.requests).padStart(5, ' ')} req`;
+    return `  ${roleCol} ${modelCol} ${dollarCol} ${shareCol} ${reqCol}   ${extra.join('   ')}`;
+  }
+
+  function formatLedgerUnpricedLine(u) {
+    const rnd = u.round ? ` round ${u.round}` : '';
+    return `  + ${u.role} on ${u.program} (${u.model || '?'})${rnd}, billed by ${u.billed_by}`;
+  }
+
+  function buildCompactLedgerJson(billing) {
+    const cleanRoles = LEDGER_DATA.roles.map(r => {
+      const o = {
+        role: r.role,
+        sessions: r.tasks ? r.tasks.length : 1,
+        requests: r.requests,
+        dollars: r.dollars,
+        cache_write_5m: r.cache_write_5m,
+        cache_write_1h: r.cache_write_1h,
+        minutes: Number((r.requests * 0.14).toFixed(1)),
+        long_waits: r.long_waits,
+        rewritten_after_wait: r.rewritten_after_wait,
+        longest_wait_s: r.longest_wait_s,
+        share: r.share,
+        cache_hit: r.cache_hit
+      };
+      if (r.models.length) o.models = r.models;
+      if (r.rounds) o.rounds = r.rounds;
+      if (r.tasks) o.tasks = r.tasks;
+      return o;
+    });
+    const cleanUnpriced = LEDGER_DATA.unpriced.map(({ role, program, model, round, task, billed_by }) => ({
+      role, program, model, round, task, billed_by
+    }));
+    return JSON.stringify({
+      billing: billing === 'subscription' ? 'subscription' : 'api',
+      dollars: LEDGER_DATA.dollars,
+      roles: cleanRoles,
+      unpriced: cleanUnpriced,
+      unmeasured: 0,
+      minutes: LEDGER_DATA.minutes,
+      run: LEDGER_DATA.run
+    });
+  }
+
+  let currentBilling = 'api';
+  let selectedLedgerIdx = 4; // default highlight: worker
+  let ledgerAnimGen = 0;
+
+  function inspectLedgerItem(idx) {
+    selectedLedgerIdx = idx;
+    const allButtons = $$('.ledger-line-btn', $('#ledger-rows'));
+    allButtons.forEach((b, i) => b.setAttribute('aria-pressed', String(i === idx)));
+    $$('.legend-item', $('#ledger-legend')).forEach((b, i) => b.classList.toggle('active', i === idx));
+
+    if (idx < LEDGER_DATA.roles.length) {
+      const r = LEDGER_DATA.roles[idx];
+      $('#insp-title').textContent = `${r.displayRole} · ${r.share}% share ($${r.dollars.toFixed(2)})`;
+      $('#insp-desc').innerHTML = formatCode(r.explain);
+      $('#insp-metrics').innerHTML = [
+        `model: ${r.models.join(',') || 'session window'}`,
+        `${r.requests} req`,
+        `cache hit: ${r.cache_hit}%`,
+        `TTL: ${r.cache_write_1h > 0 ? '1h' : '5m'}`,
+        `longest wait: ${ledgerDuration(r.longest_wait_s)}`
+      ].map(m => `<span>${m}</span>`).join('');
+    } else {
+      const u = LEDGER_DATA.unpriced[idx - LEDGER_DATA.roles.length];
+      $('#insp-title').textContent = `+ ${u.role} on ${u.program} · billed by ${u.billed_by}`;
+      $('#insp-desc').innerHTML = formatCode(u.explain);
+      $('#insp-metrics').innerHTML = [
+        `CLI: ${u.program}`,
+        `model: ${u.model}`,
+        u.round ? `round: ${u.round}` : 'plan review',
+        `provider: ${u.billed_by}`
+      ].map(m => `<span>${m}</span>`).join('');
+    }
+  }
+
+  async function renderLedger(mode, animate) {
+    currentBilling = mode;
+    const myGen = ++ledgerAnimGen;
+    $$('[data-billing]').forEach(b => b.classList.toggle('active', b.dataset.billing === mode));
+
+    const headEl = $('#ledger-head-line');
+    const rowsEl = $('#ledger-rows');
+    const jsonEl = $('#ledger-json-view');
+    const cmdEl = $('#ledger-cmd-display');
+
+    if (mode === 'json') {
+      cmdEl.textContent = 'python3 skills/run/scripts/hsk.py cost API-142';
+      headEl.hidden = true;
+      rowsEl.hidden = true;
+      jsonEl.hidden = false;
+      jsonEl.textContent = buildCompactLedgerJson('api');
+      return;
+    }
+
+    cmdEl.textContent = 'python3 skills/run/scripts/hsk.py cost API-142 --text';
+    headEl.hidden = false;
+    rowsEl.hidden = false;
+    jsonEl.hidden = true;
+
+    const shareBar = $('#ledger-share-bar');
+    const legend = $('#ledger-legend');
+
+    shareBar.innerHTML = LEDGER_DATA.roles.map(r =>
+      `<div class="share-seg" style="width:${animate && !isReduced() ? 0 : r.share}%;background:${r.color}"></div>`
+    ).join('');
+
+    legend.innerHTML = LEDGER_DATA.roles.map((r, i) => `
+      <button type="button" class="legend-item ${i === selectedLedgerIdx ? 'active' : ''}" data-lidx="${i}">
+        <span class="legend-top">
+          <span><i class="legend-swatch" style="background:${r.color}"></i>${r.role}</span>
+          <span>${r.share}%</span>
+        </span>
+        <span class="legend-sub">$${r.dollars.toFixed(2)} · hit ${r.cache_hit}%</span>
+      </button>
+    `).join('') + LEDGER_DATA.unpriced.map((u, j) => {
+      const idx = LEDGER_DATA.roles.length + j;
+      return `
+        <button type="button" class="legend-item ${idx === selectedLedgerIdx ? 'active' : ''}" data-lidx="${idx}">
+          <span class="legend-top">
+            <span><i class="legend-swatch" style="background:#7dd3fc"></i>+${u.program}</span>
+            <span>ext</span>
+          </span>
+          <span class="legend-sub">billed by ${u.billed_by}</span>
+        </button>
+      `;
+    }).join('');
+
+    $$('.legend-item', legend).forEach(btn => {
+      btn.addEventListener('click', () => inspectLedgerItem(Number(btn.dataset.lidx)));
+    });
+
+    rowsEl.innerHTML = '';
+    if (animate && !isReduced()) {
+      headEl.textContent = formatLedgerHeader({ ...LEDGER_DATA, dollars: 0, minutes: 0 }, mode);
+      const segs = $$('.share-seg', shareBar);
+      let runningDollars = 0;
+      for (let i = 0; i < LEDGER_DATA.roles.length; i++) {
+        if (myGen !== ledgerAnimGen) return;
+        const r = LEDGER_DATA.roles[i];
+        runningDollars += r.dollars;
+        headEl.textContent = formatLedgerHeader({
+          ...LEDGER_DATA,
+          dollars: runningDollars,
+          minutes: Number(((LEDGER_DATA.minutes * (i + 1)) / LEDGER_DATA.roles.length).toFixed(1))
+        }, mode);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ledger-line-btn';
+        btn.setAttribute('aria-pressed', String(i === selectedLedgerIdx));
+        btn.textContent = formatLedgerRoleLine(r);
+        btn.addEventListener('click', () => inspectLedgerItem(i));
+        rowsEl.appendChild(btn);
+        requestAnimationFrame(() => { if (segs[i]) segs[i].style.width = `${r.share}%`; });
+        await new Promise(res => setTimeout(res, 190));
+      }
+      headEl.textContent = formatLedgerHeader(LEDGER_DATA, mode);
+      for (let j = 0; j < LEDGER_DATA.unpriced.length; j++) {
+        if (myGen !== ledgerAnimGen) return;
+        const idx = LEDGER_DATA.roles.length + j;
+        const u = LEDGER_DATA.unpriced[j];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ledger-line-btn unpriced-line';
+        btn.setAttribute('aria-pressed', String(idx === selectedLedgerIdx));
+        btn.textContent = formatLedgerUnpricedLine(u);
+        btn.addEventListener('click', () => inspectLedgerItem(idx));
+        rowsEl.appendChild(btn);
+        await new Promise(res => setTimeout(res, 190));
+      }
+    } else {
+      headEl.textContent = formatLedgerHeader(LEDGER_DATA, mode);
+      LEDGER_DATA.roles.forEach((r, i) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ledger-line-btn';
+        btn.setAttribute('aria-pressed', String(i === selectedLedgerIdx));
+        btn.textContent = formatLedgerRoleLine(r);
+        btn.addEventListener('click', () => inspectLedgerItem(i));
+        rowsEl.appendChild(btn);
+      });
+      LEDGER_DATA.unpriced.forEach((u, j) => {
+        const idx = LEDGER_DATA.roles.length + j;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ledger-line-btn unpriced-line';
+        btn.setAttribute('aria-pressed', String(idx === selectedLedgerIdx));
+        btn.textContent = formatLedgerUnpricedLine(u);
+        btn.addEventListener('click', () => inspectLedgerItem(idx));
+        rowsEl.appendChild(btn);
+      });
+    }
+    inspectLedgerItem(selectedLedgerIdx);
+  }
+
+  $$('[data-billing]').forEach(btn => {
+    btn.addEventListener('click', () => renderLedger(btn.dataset.billing, btn.dataset.billing !== 'json'));
+  });
+  $('#ledger-replay-btn').addEventListener('click', () => {
+    renderLedger(currentBilling === 'json' ? 'api' : currentBilling, true);
+  });
+  renderLedger('api', false);
+
+  let ledgerAutoPlayed = false;
+  const ledgerObserver = new IntersectionObserver(entries => {
+    entries.forEach(entry => {
+      if (entry.isIntersecting && !ledgerAutoPlayed) {
+        ledgerAutoPlayed = true;
+        if (!isReduced() && currentBilling !== 'json') renderLedger(currentBilling, true);
+        ledgerObserver.disconnect();
+      }
+    });
+  }, { threshold: 0.25 });
+  ledgerObserver.observe($('#ledger'));
+
+  /* ---------- NEW SECTION (2): Zero-Token Python Scripts Tabbed Explorer ---------- */
+  const SCRIPTS = [
+    {
+      file: 'hsk.py',
+      path: 'skills/run/scripts/hsk.py',
+      title: 'CLI mechanics, lean argv builder & phase dispatcher',
+      summary: 'Holds the kit’s operational mechanics so no LLM follows a fragile prose recipe or parses config.toml. Builds role-specific lean argv flags, registers sessions, dispatches workers, runs the retry ladder, and freezes phase approvals.',
+      bullets: [
+        'Injects CLAUDE_CODE_PROMPT_CACHE_TTL (1h or 5m), role --tools lists, and experimental Code Mode flags.',
+        'Handles fresh worker starts, warm worker-group hand-overs (<55% ctx), and claude --resume --effort raises.',
+        'Exit codes: 0 ok, 1 usage/refused step, 2 bad config, 3 agent or gate failure (with compact JSON on stdout).'
+      ],
+      extra: 'Subcommands: dispatch · wait · settle · triage · watch · pr-rule · fix · merge · tick · agent · approve · size · cost · coordinator',
+      samples: [
+        {
+          label: 'dispatch',
+          cmd: 'python3 skills/run/scripts/hsk.py dispatch plans/API-142-tasks.md T1',
+          exit: 'exit 0',
+          json: '{"event":"started","term":"term_01j9x4k2m","attempt":"haiku:low","branch":"API-142/T1","session":"7c9e6679-7425-40de-944b-e07fc1f90ae7"}'
+        },
+        {
+          label: 'size rubric',
+          cmd: 'python3 skills/run/scripts/hsk.py size D1 S0 V1 R0 N0 C0',
+          exit: 'exit 0',
+          json: '{"card":"D1 S0 V1 R0 N0 C0 → sonnet:medium · advisor opus · budget $0.63","tier":"sonnet","effort":"medium","advisor":"opus","budget":0.63,"budget_source":"table","segments":"tier sonnet · effort medium · advisor opus","low_ok":false,"note":"advisor: the next figure up (high); say so in the brief"}'
+        }
+      ]
+    },
+    {
+      file: 'tasks.py',
+      path: 'skills/run/scripts/tasks.py',
+      title: 'Exclusive tasks-file parser, linter & worktree manager',
+      summary: 'The sole reader and writer of plans/<prefix>-tasks.md. Acquires an exclusive fcntl.flock lock on updates so concurrent verify checks and coordinator writes never clobber task lines.',
+      bullets: [
+        'Evaluates dependency edges (`needs T1`, `T2@merged`, `T2@verified`) and effective merge authority (`pr.toml` only tightens).',
+        'Lints `## Sizing` cards against the fixed rubric, checks Coverage tables, and skips Round 1 cold plan-review on simple 1–2 task lint-clean plans.',
+        'Creates isolated Herdr git worktrees (`~/.herdr/worktrees/<repo>/<branch>`) and renders the read-only `board`.'
+      ],
+      extra: 'Exit codes: 0 ok · 1 usage · 2 grammar/lint · 3 unapproved tasks file · 4 git refused · 5 gate/verify failed',
+      samples: [
+        {
+          label: 'lint --plan',
+          cmd: 'python3 skills/run/scripts/tasks.py lint plans/API-142-tasks.md --plan',
+          exit: 'exit 0',
+          json: '{"ok":true,"errors":[],"warnings":[],"review_required":true,"review_reason":"4 tasks"}'
+        },
+        {
+          label: 'next',
+          cmd: 'python3 skills/run/scripts/tasks.py next plans/API-142-tasks.md',
+          exit: 'exit 0',
+          json: '{"state":"wait","task":null,"running":[],"blocked":[],"waiting":["T2"],"unaccepted":["T1"],"merge_pending":[{"id":"T4","needs":"T2","pr":"https://github.com/acme/api/pull/87"}],"verify_pending":[],"merge_watch":[{"id":"T2","pr":"https://github.com/acme/api/pull/87","why":"merge"}],"pending":1,"inbox":null}'
+        }
+      ]
+    },
+    {
+      file: 'ledger.py',
+      path: 'skills/run/scripts/ledger.py',
+      title: 'Whole-session registry & transcript pricing engine',
+      summary: 'Tracks every launched session and coordinator window in runs/<key>/sessions.jsonl, prices Claude transcripts directly from disk (de-duplicated by requestId), and freezes figures before Claude Code’s 30-day transcript deletion.',
+      bullets: [
+        'Follows `/clear` session chains and subagent transcripts automatically; links draft short names to final spec prefixes.',
+        'Separates 5-minute and 1-hour prompt cache writes and computes waits >300s (`rewritten_after_wait`).',
+        'Maps non-Claude CLIs via `BILLED_BY` (`agy` → Google, `agent` → Cursor, `codex` → OpenAI) as unpriced entries.'
+      ],
+      extra: 'State files: $XDG_STATE_HOME/herdr-spec-kit/runs/<key>/sessions.jsonl · cost.json · ledger.jsonl',
+      samples: [
+        {
+          label: 'cost --freeze',
+          cmd: 'python3 skills/run/scripts/hsk.py cost API-142 --freeze --phase run',
+          exit: 'exit 0',
+          json: '{"billing":"api","dollars":2.44,"roles":[{"role":"coordinator","sessions":2,"requests":14,"dollars":0.09,"cache_write_5m":0,"cache_write_1h":18640,"minutes":2.1,"long_waits":1,"rewritten_after_wait":1420,"longest_wait_s":480,"share":4,"cache_hit":90},{"role":"worker","sessions":4,"requests":61,"dollars":0.79,"cache_write_5m":72450,"cache_write_1h":0,"minutes":8.6,"models":["haiku:low"],"tasks":["T1","T2","T3","T4"],"long_waits":1,"rewritten_after_wait":41230,"longest_wait_s":330,"share":32,"cache_hit":94}],"unpriced":[{"role":"spec-review","program":"agy","model":"gemini-2.5-pro","round":2,"task":null,"billed_by":"Google"}],"unmeasured":0,"minutes":18.4,"run":"API-142","frozen":"2026-12-12T14:10:05Z","ledger_lines":5}'
+        },
+        {
+          label: 'link draft',
+          cmd: 'python3 skills/run/scripts/hsk.py link rate-limit API-142',
+          exit: 'exit 0',
+          json: '{"ok":true,"linked":"rate-limit","to":"API-142"}'
+        }
+      ]
+    },
+    {
+      file: 'watch.py',
+      path: 'skills/run/scripts/watch.py',
+      title: 'Zero-token PR check, bot-review & merge-queue watcher',
+      summary: 'Polls waiting and unmerged PRs through forges.py (`gh`) without starting an agent or touching git checkouts. Persists atomic sidecars (`.T<n>.watch.json`) and returns on the first event that needs the coordinator.',
+      bullets: [
+        'Strict check rule: an empty or incomplete check rollup stays `pending` and never passes, blocking after `[timing] no_checks`.',
+        'Approval guard: if a fix push would dismiss an existing approval, emits `ask` (`push_clears_approval`) once per head SHA.',
+        'Tracks bot review timeouts, unresolved review threads (`feedback_found`), merge queues, and post-merge `main_ci` rollups.'
+      ],
+      extra: 'Backoff pace: 30s floor → stage ceiling (up to 15m) · resets on snapshot SHA change',
+      samples: [
+        {
+          label: 'watch --once (ready)',
+          cmd: 'python3 skills/run/scripts/hsk.py watch plans/API-142-tasks.md --once',
+          exit: 'exit 0',
+          json: '{"event":"ready","task":"T2","pr":"https://github.com/acme/api/pull/87","sha":"8f3c1a9b4e20","effective_merge":"ask"}'
+        },
+        {
+          label: 'approval guard',
+          cmd: 'python3 skills/run/scripts/hsk.py watch plans/API-142-tasks.md',
+          exit: 'exit 0',
+          json: '{"event":"ask","kind":"push_clears_approval","task":"T2","pr":"https://github.com/acme/api/pull/87","say":"PR #87 is approved and its checks failed. A fix push clears the approval. Ask the person; on their yes, run hsk fix T2 --yes."}'
+        }
+      ]
+    },
+    {
+      file: 'driver.py',
+      path: 'skills/run/scripts/driver.py',
+      title: 'Post-push actions, run dollar caps & stateless tick driver',
+      summary: 'Implements post-push PR transitions (`pr-rule`, `fix`, `merge`), run-level pause/stop/resume controls, `[run] max_run_dollars` budget gates, and single-step `hsk tick` execution.',
+      bullets: [
+        '`hsk merge` re-verifies PR state, exact green head SHA (`--match-head-commit`), checks, and approvals right before merging or enqueuing — never `--admin`.',
+        '`budget_gate` pauses the run, ends live agents, and writes an inbox alert if run-phase spend hits `[run] max_run_dollars`.',
+        '`hsk tick` takes one deterministic step under `.tick.lock` and exits — runnable inside Herdr or headless from `cron` / `systemd --user`.'
+      ],
+      extra: 'Exposed via hsk.py: pr-rule · fix · merge · pause · stop · resume · tick',
+      samples: [
+        {
+          label: 'tick step',
+          cmd: 'python3 skills/run/scripts/hsk.py tick plans/API-142-tasks.md',
+          exit: 'exit 0',
+          json: '{"state":"stepped","step":"merge","task":"T2","event":"merge_requested"}'
+        },
+        {
+          label: 'merge --yes',
+          cmd: 'python3 skills/run/scripts/hsk.py merge plans/API-142-tasks.md T2 --yes',
+          exit: 'exit 0',
+          json: '{"event":"enqueued","task":"T2","pr":"https://github.com/acme/api/pull/87","sha":"8f3c1a9b4e20"}'
+        }
+      ]
+    },
+    {
+      file: 'hcio.py',
+      path: 'skills/run/scripts/hcio.py',
+      title: 'Herdr Core (`hc`) & `herdr-app` terminal bridge',
+      summary: 'Wraps Herdr Core (`hc run`, `hc get`, `hc send`, `hc wait`, `hc kill`, `hc rm`) and `herdr-app` tabs/panes behind a single-wake loop that absorbs startup idle and non-final turns.',
+      bullets: [
+        'Spawns task workers with `hc run --bg --parent --keep --no-notify` (or `--no-parent --label hsk.run=<prefix>` when driven outside Herdr by `tick`).',
+        'Unsets `HC_TERMINAL_ID` when sending raw slash commands (`/clear`) so Claude Code executes them instead of wrapping `<hc from>`.',
+        'Honors PID-checked `$HSK_BUSY` markers during background review rounds and sends one nudge on a silent turn end.'
+      ],
+      extra: 'Modes: hc (child sub-agent) · tab (herdr-app tab.new) · pane (herdr-app pane.split)',
+      samples: [
+        {
+          label: 'hsk end (hcio.end)',
+          cmd: 'python3 skills/run/scripts/hsk.py end term_01j9x4k2m --tab tab_04',
+          exit: 'exit 0',
+          json: '{"ok":true,"ended":"term_01j9x4k2m"}'
+        },
+        {
+          label: 'hcio.start',
+          cmd: 'PYTHONPATH=skills/run/scripts python3 -c \'import hcio,json;print(json.dumps(hcio.start(["claude","--model","haiku"],"t1-T1",".",notify=False),separators=(",",":")))\'',
+          exit: 'exit 0',
+          json: '{"term":"term_01j9x4k2m"}'
+        }
+      ]
+    },
+    {
+      file: 'statusline.py',
+      path: 'skills/run/scripts/statusline.py',
+      title: 'Worker status-bar hook & atomic session telemetry writer',
+      summary: 'Configured via `--settings` (`statusLine`) on every worker. Reads Claude Code’s status JSON on stdin, prints the compact status bar, and atomically writes compact JSON to `sessions/<session_id>.json` for `tasks.py board` and context carry-over checks.',
+      bullets: [
+        'Renders `<model>:<effort> · $<cost> · ctx <n>% · cache warm|cold` plus `FAST` and Haiku `>80k` token warnings.',
+        'Prefers Claude Code 2.1.337+ native `prompt_cache.warm`, falling back to `cache_read_input_tokens > 0`.',
+        'Always exits 0 so malformed input or disk errors never disrupt a running worker session.'
+      ],
+      extra: 'Rendered bar: haiku:low · $0.02 · ctx 19% · cache warm',
+      samples: [
+        {
+          label: 'session JSON',
+          cmd: 'python3 skills/run/scripts/statusline.py < stdin.json >/dev/null && cat ~/.local/state/herdr-spec-kit/sessions/7c9e6679.json',
+          exit: 'exit 0',
+          json: '{"model":"haiku","effort":"low","cost":0.02,"context_pct":19,"context_tokens":38120,"cache":"warm","fast":false,"updated":"2026-12-12T14:09:12Z"}'
+        },
+        {
+          label: 'haiku >80k state',
+          cmd: 'python3 skills/run/scripts/statusline.py < haiku-84k.json >/dev/null && cat ~/.local/state/herdr-spec-kit/sessions/9a41b2c0.json',
+          exit: 'exit 0',
+          json: '{"model":"haiku","effort":"medium","cost":0.07,"context_pct":42,"context_tokens":84210,"cache":"warm","fast":false,"updated":"2026-12-12T14:11:03Z"}'
+        }
+      ]
+    }
+  ];
+
+  const scriptTablist = $('#script-tablist');
+  let activeScriptIdx = 0;
+  let activeSampleIdx = 0;
+  let typeGen = 0;
+
+  SCRIPTS.forEach((sc, i) => {
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.role = 'tab';
+    tab.className = 'script-tab';
+    tab.id = `script-tab-${i}`;
+    tab.setAttribute('aria-controls', 'script-tabpanel');
+    tab.setAttribute('aria-selected', String(i === 0));
+    tab.tabIndex = i === 0 ? 0 : -1;
+    tab.textContent = sc.file;
+    tab.addEventListener('click', () => selectScript(i, 0, true));
+    scriptTablist.appendChild(tab);
+  });
+
+  async function typeJsonOutput(text, animate) {
+    const myGen = ++typeGen;
+    const outEl = $('#sc-json');
+    if (!animate || isReduced()) {
+      outEl.classList.remove('typing');
+      outEl.textContent = text;
+      return;
+    }
+    outEl.textContent = '';
+    outEl.classList.add('typing');
+    const step = Math.max(2, Math.ceil(text.length / 65));
+    for (let i = 0; i < text.length; i += step) {
+      if (myGen !== typeGen) return;
+      outEl.textContent = text.slice(0, i + step);
+      await new Promise(r => setTimeout(r, 14));
+    }
+    if (myGen === typeGen) {
+      outEl.textContent = text;
+      outEl.classList.remove('typing');
+    }
+  }
+
+  function selectScript(sIdx, sampleIdx = 0, animate = true) {
+    activeScriptIdx = sIdx;
+    activeSampleIdx = sampleIdx;
+    const sc = SCRIPTS[sIdx];
+    const smp = sc.samples[sampleIdx];
+
+    $$('.script-tab', scriptTablist).forEach((t, i) => {
+      t.setAttribute('aria-selected', String(i === sIdx));
+      t.tabIndex = i === sIdx ? 0 : -1;
+    });
+    $('#script-tabpanel').setAttribute('aria-labelledby', `script-tab-${sIdx}`);
+
+    $('#sc-path').textContent = sc.path;
+    $('#sc-title').textContent = sc.title;
+    $('#sc-summary').innerHTML = formatCode(sc.summary);
+    $('#sc-bullets').innerHTML = sc.bullets.map(b => `<li>${formatCode(b)}</li>`).join('');
+    $('#sc-extra').textContent = sc.extra;
+
+    const presetsEl = $('#sc-presets');
+    presetsEl.innerHTML = sc.samples.map((item, idx) =>
+      `<button type="button" class="preset-chip ${idx === sampleIdx ? 'active' : ''}" data-sidx="${idx}">${item.label}</button>`
+    ).join('');
+    $$('.preset-chip', presetsEl).forEach(chip => {
+      chip.addEventListener('click', () => selectScript(activeScriptIdx, Number(chip.dataset.sidx), true));
+    });
+
+    $('#sc-cmd').textContent = smp.cmd;
+    $('#sc-exit').textContent = smp.exit;
+    typeJsonOutput(smp.json, animate);
+  }
+
+  wireTablistArrows(scriptTablist, idx => selectScript(idx, 0, true));
+  $('#sc-replay-btn').addEventListener('click', () => {
+    const smp = SCRIPTS[activeScriptIdx].samples[activeSampleIdx];
+    typeJsonOutput(smp.json, true);
+  });
+  $('#sc-copy-cmd').addEventListener('click', e => {
+    const smp = SCRIPTS[activeScriptIdx].samples[activeSampleIdx];
+    copyText(smp.cmd, e.currentTarget);
+  });
+
+  selectScript(0, 0, false);
+
+  let scriptAutoTyped = false;
+  const scriptObserver = new IntersectionObserver(entries => {
+    entries.forEach(entry => {
+      if (entry.isIntersecting && !scriptAutoTyped) {
+        scriptAutoTyped = true;
+        if (!isReduced()) {
+          typeJsonOutput(SCRIPTS[activeScriptIdx].samples[activeSampleIdx].json, true);
+        }
+        scriptObserver.disconnect();
+      }
+    });
+  }, { threshold: 0.25 });
+  scriptObserver.observe($('#scripts'));
+})();
+</script>
+</body>
+</html>
