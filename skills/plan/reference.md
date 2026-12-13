@@ -217,8 +217,8 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
 `started` and `head` segments. `owner` is the coordinator's terminal: it maps each task's agent to its owner.
 
 - [ ] [[<prefix>-briefs/T1]] · T1 · worker W1 · repo ../app · tier sonnet · effort low · kind api · gate cmd:pnpm test api · status pending
-- [ ] [[<prefix>-briefs/T2]] · T2 · needs T1 · worker W1 · repo ../app · tier sonnet · effort medium · advisor opus · gate pr · status pending
-- [ ] [[<prefix>-briefs/T3]] · T3 · needs T2 · repo ../web · tier haiku · effort medium · gate pr · status pending
+- [ ] [[<prefix>-briefs/T2]] · T2 · needs T1 · worker W1 · repo ../app · tier sonnet · effort medium · advisor opus · gate pr · merge ask · status pending
+- [ ] [[<prefix>-briefs/T3]] · T3 · needs T2 · repo ../web · tier haiku · effort medium · gate pr · merge never · status pending
 ````
 
 #### Line grammar
@@ -230,11 +230,13 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
   `advisor <model>` (a model alias such as `opus`; omit for none); `kind <name>` (a free label, optional);
   `gate cmd:<command>|pr|manual` (a command may not contain ` · `);
   `verify cmd:<command>` (optional, `cmd:` only, no ` · ` in the command); `carry` or `clear` (optional flags, no value: force context carry-over or a fresh context at a group hand-over);
-  `code on|off` (optional, Code Mode below); `merge never|ask|auto` (optional, Merge below);
+  `code on|off` (optional, Code Mode below); `merge never|ask|auto` (required on PR tasks by `lint --plan`, Merge below);
   `after_merge none|main_ci` (optional, Merge below); `status pending`.
 - **Merge.** The approved line is the merge authority: `merge` says whether the run may merge the task's
   PR (`auto`), may merge it on the person's yes (`ask`), or leaves it to the person (`never`). Omitted
-  means `never`. Write `ask` or `auto` only when the spec or a matching profile's `## Plan` rule says so.
+  means `never` when the run reads the line. The value is the person's answer to the planner's question:
+  the spec or a matching profile's `## Plan` rule only shapes the proposal. Every PR task (no `worker`, or
+  last of its group) carries an explicit value, and `tasks.py lint --plan` errors without one.
   The person's `pr.toml` can only tighten it. Write `after_merge main_ci` when the task is not finished
   until the merge commit's CI on the default branch passes; omitted means `none`.
 - **Code Mode.** Write `code on` on a task that changes many files (about 10 or more) in the same way, a
