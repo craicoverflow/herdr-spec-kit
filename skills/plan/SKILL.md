@@ -66,11 +66,24 @@ plans/<prefix>-handoffs/          (created by tasks.py when a task starts, fille
    `python3 <skill dir>/../run/scripts/tasks.py lint plans/<prefix>-tasks.md`, show the tasks lines,
    ask, and on an explicit yes set `status: approved` on the tasks file. Then go to step 7.
 3. **Write the brief** to `plans/.drafts/<prefix>-brief.md` with your Write tool: the absolute spec
-   path, the prefix, and the repos the spec touches (absolute paths, from the spec). Nothing else.
+   path, the prefix, and the repos the spec touches (absolute paths, from the spec). Nothing else,
+   with one exception: when the person gave an override, add the line `Overrides: <string>` as the
+   **last** line. Otherwise write no such line.
+   - The string is `key=value` pairs separated by spaces. `effort=<e>` sets the effort of the spec,
+     planner and idea agents. `<role>=<value>` sets one role: `spec`, `planner` or `idea`.
+   - A value is an effort (`low`, `medium`, `high`, `xhigh`, `max`), a model, or `<model>:<effort>`.
+     A per-role pair beats `effort=`.
+   - Examples: `effort=low`; `planner=sonnet:low spec=low`; `effort=low spec=opus`.
+   - The person gives it with the skill call (`/herdr-spec-kit:plan effort=low`) or in plain words
+     ("keep this cheap, low effort"). Turn plain words into the syntax.
+   - An override given at spec time is stored in the spec document, and `hsk` reads it from there.
+     Copy nothing and ask the person to repeat nothing. A line in this brief beats it.
 4. **Start the planner:** `hsk agent start --role planner --run <prefix> --brief <absolute brief path>`.
-   Add `--model` or `--effort` only when the person named one; otherwise `[planner]` in the config
-   decides. A model on another CLI (a Gemini model through `agy`, say) needs `[planner] argv` for
-   that CLI: if it is not set, offer to set it with `config` first. Then start
+   Add no model or effort flag for a person's override: `hsk` reads the brief's line itself, and
+   `[planner]` in the config decides the rest. An invalid string makes this command exit non-zero with
+   the reason: tell the person, as for any failure. An override that names a model on another CLI (a
+   Gemini model through `agy`, say) needs `[planner] argv` for that CLI: if it is not set, offer to
+   set it with `config` first. Then start
    `hsk agent wait <dispatch>` with your Bash tool's background option and end your turn. It wakes
    you once, with one `event`:
    - `done`: go to step 6.

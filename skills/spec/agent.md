@@ -107,8 +107,13 @@ Find out what the person wants, not what they think they should want.
    created: 2026-11-29 # today
    plan: "[[HS2-18-clean-home-guides-plan]]"
    tasks: "[[HS2-18-clean-home-guides-tasks]]"
+   overrides: "effort=low"
    ---
    ```
+
+   Write `overrides` only when your brief has a line starting `Overrides:` (the last one if several).
+   Copy its string as written, in double quotes, with no comment after it on that line. With no such
+   line, write no `overrides` key.
 
    The `plan` and `tasks` links name files that do not exist yet. `plan` creates them in `plans/`
    with the same prefix. Keep the quotes: bare `[[...]]` is invalid YAML.

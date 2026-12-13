@@ -42,10 +42,20 @@ Pick the short name (step 2) and follow `agent.md` yourself, asking the person d
    and `-`, such as `clean-home-guides`. It names the agent and its files in `specs/.drafts/`.
 3. **Write the brief** to `specs/.drafts/<short-name>-brief.md` with your Write tool:
    `Short name: <short-name>`; the person's request, unedited; the repos and files they named
-   (absolute paths). Nothing of your own.
+   (absolute paths). Nothing of your own, with one exception:
+   when the person gave an override, add the line `Overrides: <string>` as the **last** line, after
+   their request. Otherwise write no such line.
+   - The string is `key=value` pairs separated by spaces. `effort=<e>` sets the effort of the spec,
+     planner and idea agents. `<role>=<value>` sets one role: `spec`, `planner` or `idea`.
+   - A value is an effort (`low`, `medium`, `high`, `xhigh`, `max`), a model, or `<model>:<effort>`.
+     A per-role pair beats `effort=`.
+   - Examples: `effort=low`; `planner=sonnet:low spec=low`; `effort=low spec=opus`.
+   - The person gives it with the skill call (`/herdr-spec-kit:spec effort=low`) or in plain words
+     ("keep this cheap, low effort"). Turn plain words into the syntax.
 4. **Start the agent:** `hsk agent start --role spec --run <short-name> --brief <absolute brief path>`.
-   Add `--model <m>` or `--effort <e>` only when the person named one ("use sonnet for this spec"),
-   with no pushback; otherwise `[spec]` in the config decides. It prints `dispatch` (the dispatch
+   Add no model or effort flag for a person's override, and do not push back on it: `hsk` reads the
+   brief's line itself, and `[spec]` in the config decides the rest. An invalid string makes this
+   command exit non-zero with the reason: tell the person, as for any failure. It prints `dispatch` (the dispatch
    file, how you recover after a `/clear`). Then start `hsk agent wait <dispatch>` with your Bash
    tool's background option and end your turn. It wakes you once, with one `event`:
    - `ask`: show `text` as the relay rules say. Start no wait: the person sets the pace.

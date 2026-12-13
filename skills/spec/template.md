@@ -7,9 +7,10 @@ tags: []
 created:
 plan: "[[<name>-plan]]"
 tasks: "[[<name>-tasks]]"
+overrides: "<the brief's Overrides string>"
 ---
 
-<!-- A section that does not apply: one line, "n/a: <why>". Point to AGENTS.md rather than restating it. -->
+<!-- A section that does not apply: one line, "n/a: <why>". Point to AGENTS.md rather than restating it. Leave the `overrides` line out when the brief has no `Overrides:` line. -->
 
 # Spec: <title>
 
