@@ -489,6 +489,48 @@ class ToolsAndCache(unittest.TestCase):
         self.assertIn("tools", self.coordinator(code=2))
 
 
+class Overrides(unittest.TestCase):
+    """The brief's `Overrides:` string (kitconfig.parse_overrides)."""
+
+    def parse(self, text):
+        sys.path.insert(0, SCRIPTS)
+        import kitconfig
+        return kitconfig.parse_overrides(text)
+
+    def rejects(self, text):
+        sys.path.insert(0, SCRIPTS)
+        import kitconfig
+        with self.assertRaises(kitconfig.ConfigError) as c:
+            kitconfig.parse_overrides(text)
+        self.assertIn(text, str(c.exception))
+        self.assertNotIn("\n", str(c.exception))
+
+    def test_accepts(self):
+        unset = (None, None)
+        self.assertEqual(self.parse(""), {"spec": unset, "planner": unset, "idea": unset})
+        low = (None, "low")
+        self.assertEqual(self.parse("effort=low"), {"spec": low, "planner": low, "idea": low})
+        self.assertEqual(self.parse("planner=sonnet:low spec=low"),
+                         {"spec": low, "planner": ("sonnet", "low"), "idea": unset})
+        self.assertEqual(self.parse("effort=low spec=opus"),
+                         {"spec": ("opus", "low"), "planner": low, "idea": low})
+
+    def test_precedence(self):
+        self.assertEqual(self.parse("effort=low effort=high")["spec"], (None, "high"))
+        self.assertEqual(self.parse("spec=max effort=low")["spec"], (None, "max"))
+        self.assertEqual(self.parse("spec=opus spec=low")["spec"], (None, "low"))
+
+    def test_rejects(self):
+        self.rejects("foo=low")
+        self.rejects("triage=low")
+        self.rejects("spec=")
+        self.rejects("spec=:low")
+        self.rejects("spec=sonnet:")
+        self.rejects("spec=sonnet:fast")
+        self.rejects("effort=fast")
+        self.rejects("low")
+
+
 class Windows(unittest.TestCase):
     def setUp(self):
         self.e = Env(self)

@@ -122,6 +122,45 @@ class ConfigError(Exception):
     pass
 
 
+OVERRIDE_ROLES = ("spec", "planner", "idea")
+
+
+def parse_overrides(text):
+    """{role: (model, effort)} for OVERRIDE_ROLES from `key=value` pairs; None for what is not set.
+
+    `effort=<e>` sets every role's effort; `<role>=<effort>|<model>|<model>:<effort>` sets one role and
+    beats `effort=`. A repeated key: the last one wins."""
+    every, per = None, {}
+    for pair in text.split():
+        key, eq, value = pair.partition("=")
+        model, colon, effort = value.partition(":")
+        if not colon and model in EFFORTS:
+            model, effort = None, model
+        if not eq:
+            why = "not key=value"
+        elif key != "effort" and key not in OVERRIDE_ROLES:
+            why = "the key must be effort, %s" % " or ".join(OVERRIDE_ROLES)
+        elif key == "effort" and value not in EFFORTS:
+            why = "effort must be one of %s" % ", ".join(EFFORTS)
+        elif not value or model == "" or (colon and not effort):
+            why = "empty model or effort"
+        elif colon and effort not in EFFORTS:
+            why = "effort must be one of %s" % ", ".join(EFFORTS)
+        else:
+            why = None
+        if why:
+            raise ConfigError("bad override %s: %s" % (pair, why))
+        if key == "effort":
+            every = value
+        else:
+            per[key] = (model, effort or None)
+    out = {}
+    for role in OVERRIDE_ROLES:
+        model, effort = per.get(role, (None, None))
+        out[role] = (model, effort or every)
+    return out
+
+
 def config_path():
     if os.environ.get("HSK_CONFIG"):
         return os.path.expanduser(os.environ["HSK_CONFIG"])
