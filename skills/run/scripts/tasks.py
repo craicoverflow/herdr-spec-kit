@@ -178,6 +178,22 @@ class TaskLine:
         return out
 
 
+def frontmatter(lines, key):
+    """The value of a top-level `key: value` line in the lines' YAML header, or None. A quoted value
+    ends at its closing quote: a comment may follow it."""
+    if not lines or lines[0].rstrip("\r") != "---":
+        return None
+    for l in lines[1:]:
+        l = l.rstrip("\r")
+        if l == "---":
+            return None
+        if l.startswith(key + ":"):
+            value = l[len(key) + 1:].strip()
+            end = value.find(value[0], 1) if value[:1] in ("\"", "'") else -1
+            return (value[1:end] if end > 0 else value.strip("\"'")) or None
+    return None
+
+
 class TasksFile:
     def __init__(self, path):
         self.path = os.path.abspath(path)
@@ -217,15 +233,7 @@ class TasksFile:
 
     def frontmatter(self, key):
         """The value of a top-level `key: value` line in the YAML header, or None."""
-        if not self.raw or self.raw[0].rstrip("\r") != "---":
-            return None
-        for l in self.raw[1:]:
-            l = l.rstrip("\r")
-            if l == "---":
-                return None
-            if l.startswith(key + ":"):
-                return l[len(key) + 1:].strip().strip("\"'") or None
-        return None
+        return frontmatter(self.raw, key)
 
     def tasks(self):
         return sorted(self.by_id.values(), key=lambda t: t.n)

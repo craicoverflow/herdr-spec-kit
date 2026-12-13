@@ -1000,6 +1000,74 @@ class AgentOverrides(unittest.TestCase):
         self.assertEqual(self.e.registry("o"), [])
 
 
+class SpecOverrides(unittest.TestCase):
+    """The planner also reads `overrides:` from the spec document's frontmatter."""
+
+    setUp = Run.setUp
+    rules = Run.rules
+    state = Run.state
+    hsk = Run.hsk
+
+    def inputs(self, spec=None, brief=""):
+        """Write the config, the spec document (spec: its overrides line) and the brief."""
+        self.e.config('[planner]\nmodel = "sonnet"\neffort = "high"\n[layout]\nagent_tabs = false\n')
+        self.rules([{"on": "run", "status": "working"}])
+        if spec is not None:
+            write(self.spec_path(), "---\ntype: spec\n%s\n---\n# p\n" % spec)
+        path = os.path.join(self.spec_dir, "plans", ".drafts", "p-brief.md")
+        write(path, "x\n" + brief)
+        return path
+
+    def spec_path(self):
+        return os.path.join(self.spec_dir, "specs", "p-spec.md")
+
+    def started(self, spec=None, brief="", flags=(), role="planner"):
+        path = self.inputs(spec, brief)
+        out = self.hsk("agent", "start", "--role", role, "--run", "p", "--brief", path, *flags)
+        return out["model"], out["effort"]
+
+    def test_the_spec_sets_the_planner(self):
+        self.assertEqual(self.started('overrides: "planner=haiku:medium"'), ("haiku", "medium"))
+
+    def test_text_after_the_closing_quote_is_ignored(self):
+        self.assertEqual(self.started('overrides: "planner=haiku:medium"  # for this one'), ("haiku", "medium"))
+
+    def test_spec_beats_config(self):
+        self.assertEqual(self.started('overrides: "planner=opus:medium"'), ("opus", "medium"))
+
+    def test_brief_beats_spec(self):
+        self.assertEqual(self.started('overrides: "planner=opus:medium"', "Overrides: planner=haiku:low\n"),
+                         ("haiku", "low"))
+
+    def test_flag_beats_brief(self):
+        self.assertEqual(self.started('overrides: "planner=opus:medium"', "Overrides: planner=haiku:low\n",
+                                      ("--effort", "max")), ("haiku", "max"))
+
+    def test_fields_merge_separately(self):
+        self.assertEqual(self.started('overrides: "planner=opus:medium"', "Overrides: effort=low\n"), ("opus", "low"))
+
+    def test_no_spec_document(self):
+        self.assertEqual(self.started(), ("sonnet", "high"))
+
+    def test_no_overrides_key(self):
+        self.assertEqual(self.started("status: approved"), ("sonnet", "high"))
+
+    def test_spec_and_idea_never_read_it(self):
+        self.assertEqual(self.started('overrides: "nonsense"', role="spec"), ("opus", "medium"))
+        self.assertEqual(self.started('overrides: "nonsense"', role="idea"), ("sonnet", "high"))
+
+    def test_an_invalid_value_starts_nothing(self):
+        path = self.inputs('overrides: "planner=sonnet:fast"', "Overrides: planner=haiku:low\n")
+        code, _, err = self.e.hsk("agent", "start", "--role", "planner", "--run", "p", "--brief", path,
+                                  "--model", "opus", "--effort", "max")
+        self.assertNotEqual(code, 0)
+        self.assertIn(self.spec_path(), err)
+        self.assertIn("bad override planner=sonnet:fast", err)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+        self.assertFalse([r for r in self.state().get("log", []) if "run" in r["argv"][:2]])
+        self.assertEqual(self.e.registry("p"), [])
+
+
 class PhaseAgents(unittest.TestCase):
     setUp = Run.setUp
     rules = Run.rules

@@ -1394,15 +1394,24 @@ def event_path(drafts, key):
     return os.path.join(drafts, "%s-event.json" % key)
 
 
-def brief_override(brief, role):
-    """(model, effort) the brief's last `Overrides:` line sets for role; (None, None) without one."""
-    lines = [x for x in read_text(brief).splitlines() if x.startswith("Overrides:")]
-    if not lines:
-        return None, None
+def role_override(path, text, role):
+    """(model, effort) the override string read from path sets for role."""
     try:
-        return kitconfig.parse_overrides(lines[-1][len("Overrides:"):])[role]
+        return kitconfig.parse_overrides(text)[role]
     except kitconfig.ConfigError as e:
-        raise Fail("%s: %s" % (brief, e))
+        raise Fail("%s: %s" % (path, e))
+
+
+def brief_override(brief, role):
+    """What the brief's last `Overrides:` line sets for role; (None, None) without one."""
+    lines = [x for x in read_text(brief).splitlines() if x.startswith("Overrides:")]
+    return role_override(brief, lines[-1][len("Overrides:"):] if lines else "", role)
+
+
+def spec_override(spec, role):
+    """What the `overrides:` frontmatter key of the spec document sets; (None, None) without either."""
+    text = read_text(spec) if os.path.exists(spec) else ""
+    return role_override(spec, tasks.frontmatter(text.split("\n"), "overrides") or "", role)
 
 
 def cmd_agent_start(a, cfg):
@@ -1423,6 +1432,10 @@ def cmd_agent_start(a, cfg):
         prompt = "Read %s/%s and follow it. Brief: %s. Coordinator: %s." % (KIT, ROLE_FILES[a.role], brief, me)
     # Read before make_argv, which registers a session: a bad line must leave nothing behind.
     model, effort = brief_override(brief, a.role)
+    if a.role == "planner":
+        # An override given at spec time: the approved spec keeps it for the plan phase.
+        spec_model, spec_effort = spec_override(os.path.join(folder, "specs", "%s-spec.md" % key), a.role)
+        model, effort = model or spec_model, effort or spec_effort
     r = make_argv(cfg, a.role, key, prompt, model=a.model or model, effort=a.effort or effort, drafts=drafts)
     mode = "tab" if cfg.agent_tabs() else "hc"
     # No exit notes: hsk waits on it and ends it itself (probe 2).
