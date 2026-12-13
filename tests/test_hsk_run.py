@@ -938,6 +938,68 @@ class Run(unittest.TestCase):
         self.assertTrue(os.path.isdir(wt2))
 
 
+class AgentOverrides(unittest.TestCase):
+    """`hsk agent start` applies the brief's `Overrides:` line."""
+
+    setUp = Run.setUp
+    rules = Run.rules
+    state = Run.state
+    hsk = Run.hsk
+
+    def brief(self, text):
+        self.e.config("[layout]\nagent_tabs = false\n")
+        self.rules([{"on": "run", "status": "working"}])
+        path = os.path.join(self.spec_dir, "specs", ".drafts", "o-brief.md")
+        write(path, text)
+        return path
+
+    def start(self, role, text, *flags):
+        out = self.hsk("agent", "start", "--role", role, "--run", "o", "--brief", self.brief(text), *flags)
+        return out, self.state()["terminals"]["f1"]["argv"]
+
+    def flag(self, argv, name):
+        return argv[argv.index(name) + 1]
+
+    def test_spec_effort_from_the_brief(self):
+        out, argv = self.start("spec", "Short name: o\nOverrides: effort=low\n")
+        self.assertEqual((out["event"], out["model"], out["effort"]), ("started", "opus", "low"))
+        self.assertEqual(self.flag(argv, "--effort"), "low")
+
+    def test_idea_and_planner_pairs(self):
+        out, argv = self.start("idea", "Overrides: idea=low\n")
+        self.assertEqual((out["effort"], self.flag(argv, "--effort")), ("low", "low"))
+
+    def test_planner_model_and_effort(self):
+        out, argv = self.start("planner", "Overrides: planner=opus:low\n")
+        self.assertEqual((out["model"], out["effort"], self.flag(argv, "--model")), ("opus", "low", "opus"))
+
+    def test_the_last_line_wins(self):
+        out, _ = self.start("spec", "Overrides: nonsense\n  Overrides: effort=max\nOverrides: effort=low\n"
+                                    "text Overrides: effort=high\n")
+        self.assertEqual(out["effort"], "low")
+
+    def test_flags_beat_the_brief(self):
+        out, argv = self.start("spec", "Overrides: spec=sonnet:low\n", "--effort", "high")
+        self.assertEqual((out["model"], out["effort"], self.flag(argv, "--effort")), ("sonnet", "high", "high"))
+
+    def test_model_flag_beats_the_brief(self):
+        out, argv = self.start("spec", "Overrides: spec=sonnet:low\n", "--model", "haiku")
+        self.assertEqual((out["model"], out["effort"], self.flag(argv, "--model")), ("haiku", "low", "haiku"))
+
+    def test_an_invalid_line_starts_nothing(self):
+        brief = self.brief("Overrides: spec=sonnet:fast\n")
+        code, _, err = self.e.hsk("agent", "start", "--role", "spec", "--run", "o", "--brief", brief)
+        self.assertNotEqual(code, 0)
+        self.assertIn(brief, err)
+        self.assertIn("bad override spec=sonnet:fast", err)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+        log = self.state().get("log", [])
+        self.assertFalse([r for r in log if "run" in r["argv"][:2] or "tab.new" in r["argv"]], log)
+        self.assertEqual(self.state()["terminals"], {})
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(brief), "o-dispatch.md")))
+        self.assertEqual(self.e.registry("o"), [])
+
+
 class PhaseAgents(unittest.TestCase):
     setUp = Run.setUp
     rules = Run.rules

@@ -1394,6 +1394,17 @@ def event_path(drafts, key):
     return os.path.join(drafts, "%s-event.json" % key)
 
 
+def brief_override(brief, role):
+    """(model, effort) the brief's last `Overrides:` line sets for role; (None, None) without one."""
+    lines = [x for x in read_text(brief).splitlines() if x.startswith("Overrides:")]
+    if not lines:
+        return None, None
+    try:
+        return kitconfig.parse_overrides(lines[-1][len("Overrides:"):])[role]
+    except kitconfig.ConfigError as e:
+        raise Fail("%s: %s" % (brief, e))
+
+
 def cmd_agent_start(a, cfg):
     brief = os.path.abspath(a.brief)
     drafts = drafts_of(brief)
@@ -1410,7 +1421,9 @@ def cmd_agent_start(a, cfg):
                   % (KIT, brief, me, NO_TIMERS))
     else:
         prompt = "Read %s/%s and follow it. Brief: %s. Coordinator: %s." % (KIT, ROLE_FILES[a.role], brief, me)
-    r = make_argv(cfg, a.role, key, prompt, model=a.model, effort=a.effort, drafts=drafts)
+    # Read before make_argv, which registers a session: a bad line must leave nothing behind.
+    model, effort = brief_override(brief, a.role)
+    r = make_argv(cfg, a.role, key, prompt, model=a.model or model, effort=a.effort or effort, drafts=drafts)
     mode = "tab" if cfg.agent_tabs() else "hc"
     # No exit notes: hsk waits on it and ends it itself (probe 2).
     s = hcio.start(r["argv"], "%s-%s" % (ROLE_NAMES[a.role], key), folder, mode=mode, notify=False, keep=True,
