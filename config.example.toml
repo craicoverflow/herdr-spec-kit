@@ -104,6 +104,10 @@ agent_tabs = true
 
 # Model and effort for the planner agent that the plan skill starts. Passed as `--model` and `--effort`.
 # effort is one of low, medium, high, xhigh, max. Default when unset: "high"
+# A person can override the model and effort of the planner, idea and spec agents for one workflow,
+# with the skill call or in plain words; this file is not edited. Syntax: `key=value` pairs, where
+# `effort=<e>` sets all three and `planner=`, `idea=` or `spec=` takes an effort, a model or
+# <model>:<effort> (beating `effort=`), e.g. `planner=sonnet:low spec=low`.
 [planner]
 model = "sonnet"
 effort = "high"
@@ -122,6 +126,7 @@ effort = "medium"
 
 # Model and effort for the idea-refine agent a Haiku coordinator starts (relay.md).
 # Default when unset: model "sonnet", effort "high"
+# A per-workflow override (`idea=<value>`, syntax above [planner]) applies to that idea-refine run only.
 # [idea]
 # model = "sonnet"
 # effort = "high"
@@ -129,6 +134,7 @@ effort = "medium"
 # Model and effort for the spec agent that the spec skill starts: it interviews you through the
 # coordinator, then drafts the spec. Passed as `--model` and `--effort`.
 # Default effort when unset: "medium"
+# A person can override these per workflow (`spec=<value>` or `effort=<e>`, syntax above [planner]).
 [spec]
 model = "opus"
 effort = "medium"
