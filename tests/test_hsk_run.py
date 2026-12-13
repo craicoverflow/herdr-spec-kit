@@ -1192,7 +1192,7 @@ class PhaseAgents(unittest.TestCase):
             text = f.read()
         write(brief, text.replace("haiku:low", "haiku:medium").replace("override: test\n", ""))
         write(self.tasks, HEADER + "- [ ] [[p-briefs/T1]] · T1 · repo . · tier haiku · effort medium · "
-                                   "gate cmd:true · status pending\n")
+                                   "gate cmd:true · merge never · status pending\n")
         plan = os.path.join(self.plans, "p-plan.md")
         write(plan, "# plan\n## Coverage\n| Criterion | Task |\n|---|---|\n| a | T1 |\n")
         out = self.hsk("review", "round", "1", "--target", "plan", plan, env=env)

@@ -1688,11 +1688,33 @@ class Cost(unittest.TestCase):
         self.assertEqual(out["triage"], "flaky")
 
 
+class PlanMerge(unittest.TestCase):
+    """`lint --plan` makes every PR task say who may merge it."""
+
+    MSG = "plan: T%d: PR task has no merge (ask the person: auto, ask or never)"
+
+    def lint(self, extras, *flags):
+        body = "".join(line(i + 1, "repo . · tier haiku · effort medium · gate pr · %sstatus pending" % x)
+                       for i, x in enumerate(extras))
+        fx = Fixture(self, body, status="draft", briefs=range(1, len(extras) + 1))
+        return [e for e in run("lint", fx.path, *flags)[1]["errors"] if "has no merge" in e]
+
+    def test_a_solo_task_needs_merge(self):
+        self.assertEqual(self.lint(["", "merge never · ", "merge ask · ", "merge auto · "], "--plan"), [self.MSG % 1])
+
+    def test_only_the_last_of_a_group_needs_merge(self):
+        self.assertEqual(self.lint(["worker a · ", "worker a · "], "--plan"), [self.MSG % 2])
+        self.assertEqual(self.lint(["worker a · ", "worker a · merge never · "], "--plan"), [])
+
+    def test_plain_lint_does_not_require_it(self):
+        self.assertEqual(self.lint(["", "worker a · ", "worker a · "]), [])
+
+
 class PlanReviewGate(unittest.TestCase):
     CARD = "D%d S0 V0 R%d N0 C0 → haiku:medium · advisor none · budget $0.02\n"
 
     def gate(self, n=1, d=0, r=0, gate="cmd:true", override=False, repos=(".",), effort="medium"):
-        body = "".join(line(i, "repo %s · tier haiku · effort %s · gate %s · status pending"
+        body = "".join(line(i, "repo %s · tier haiku · effort %s · gate %s · merge never · status pending"
                             % (repos[(i - 1) % len(repos)], effort, gate)) for i in range(1, n + 1))
         fx = Fixture(self, body, status="draft", briefs=range(1, n + 1), prefix="p")
         for i in range(1, n + 1):

@@ -1102,6 +1102,9 @@ def lint_plan(tf):
                     errors.append("%s: needs %s, which comes after it" % (t.id, nid))
         except ValueError:
             pass
+        # A task that is not last in its worker group has no PR of its own.
+        if tf.group(t)[-1] is t and t.get("merge") is None:
+            errors.append("%s: PR task has no merge (ask the person: auto, ask or never)" % t.id)
         gate = t.get("gate") or ""
         if gate.startswith("cmd:"):
             word = gate_word(gate[4:])
