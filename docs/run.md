@@ -284,6 +284,7 @@ The approved task line is the merge authority: `merge never|ask|auto`, omitted m
 `pr.toml`'s `[merge] policy` only tightens it: the stricter of the two wins, so a `pr.toml` can turn
 `auto` into `ask` but never `never` into `ask`. `tasks get` shows the result as `effective_merge`, and
 `effective_after_merge` is `main_ci` when either the line's `after_merge` or `[merge] after_merge` says so.
+A `verify check:` task's card and trial can lower the value further ([Check cards](#check-cards)).
 
 `tasks next` lists PRs with a merge step still ahead in `merge_watch` (`why`: `merge`, `needs` for a
 `@merged` or `@verified` dependent, `after_merge`, `verify`, or `main_ci`) and returns `wait` while any remain, so the
@@ -299,9 +300,34 @@ merge decision. When `[approval] require` is also met (`forge`: the forge says a
 it emits `{"event":"ready","task","pr","sha","effective_merge"}` once per head SHA. It fires
 for every policy, `never` included; the coordinator acts on `effective_merge` from the event. A new
 head after a fix push is a new `ready` once it is green and clean, without re-running `on_ready`.
+When a check card or its trial lowered the value, the event also carries `merge_reason`.
 When the kit records a merge (at once, or after `main_passed` under `main_ci`), `[hooks] on_merged` runs
 once with `{task}`, `{repo}`, `{pr}`, `{merge_sha}`, `{tasks_file}`; failure logs `on_merged_failed` and
 does not block.
+
+## Check cards
+
+A check card is a reusable after-merge check: its steps in prose, with a script beside it. A task line runs
+one with `verify check:<card> <args>`. The card format and the script contract are in
+[reference.md](../skills/plan/reference.md).
+
+- **The KB.** Cards live in one folder, `~/.config/herdr-spec-kit/kb/` unless `[kb] dir` is set, as
+  `checks/<name>.md` with the script beside it. It sits outside the spec folder, which may be pushed. The
+  planner writes new cards as drafts. A card runs only after you approve it by name, and again after any
+  edit to its script. `hsk approve plan --tasks` refuses a tasks file that names a card that is not approved.
+- **Trial.** The first time the task's PR is `ready`, `hsk watch` (or `hsk tick`) runs the card once with
+  `HSK_VERIFY_PHASE=before`, for at most 300 seconds, and records `trial fail|pass|unknown` on the line.
+  `fail` is the good result. `pass` means the check proves nothing, and `unknown` means it could not be
+  evaluated or was refused. A PR merged before its first `ready` gets no trial. A recorded trial is not run
+  again, on a new head or a retry; `tasks.py set <file> T<n> trial=` clears it.
+- **Cap.** `effective_merge` is the strictest of the line's `merge`, `pr.toml`, the card's `merge_advice`
+  and the trial (`pass` and `unknown` cap at `ask`). A missing card caps at `ask`. A cap only ever lowers
+  the value.
+- **History.** Every card run adds a row to `<kb>/history.jsonl`. `profiles.py checks` reads it to show a
+  card's record when the planner proposes one.
+- **After the merge.** Only exit 0 verifies the task. A failed, unknown or refused `verify` blocks it.
+- **Deny lint.** `[kb] deny` in the config stops a card whose script matches a pattern from being approved.
+  It is a heuristic, not a guarantee: read each script.
 
 ## hsk merge
 

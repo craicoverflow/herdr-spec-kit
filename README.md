@@ -128,6 +128,12 @@ each such PR, runs `tasks.py verify` once merged, and records `verified`. A fail
 names its log; nothing is rolled back. A check that exits 75 or times out is recorded as unknown: it blocks the
 same way and is never a pass. The run is not complete until every `verify` has passed.
 
+A task line may instead carry `verify check:<card> <args>`: a check card, which is a reusable check (its
+steps and a script) kept in your own KB folder. The planner proposes a matching card, or asks how to verify
+the task live and writes a draft. A card runs only after you approve it by name. When the PR is first ready,
+the run tries the check once before the merge. A check that already passes, or cannot be evaluated, lowers
+the merge to `ask`. A card's own `merge_advice` can lower it too. See [docs/run.md](docs/run.md#check-cards).
+
 ### The hsk command
 
 `skills/run/scripts/hsk.py` holds the kit's mechanics, so no model follows a recipe or reads the config. The
@@ -198,6 +204,10 @@ The `pr` gate rule is a separate local file, `~/.config/herdr-spec-kit/gates/pr.
 
 The config skill can change one key directly: `/herdr-spec-kit:config timeout_minutes = 120` sets
 `gates.pr.timeout_minutes`, and `/herdr-spec-kit:config agent_timeout_minutes = 90` sets the attempt timeout.
+
+`[kb]` covers check cards: `dir` is the folder that holds them and their history
+(`~/.config/herdr-spec-kit/kb/` by default), and `deny` lists patterns a card script may not contain. The
+deny lint is a heuristic, not a guarantee.
 
 `[layout] agent_tabs` (default `true`) controls the tabs the kit opens for the spec agent and the
 planner (and for the idea-refine agent of a Haiku coordinator). Set it to `false` to start them with no tab, which keeps the spaces list clean. Open one from the

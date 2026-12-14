@@ -49,6 +49,7 @@ Add these sections to the spec. Each may be `n/a: <why>`.
 | after merge | `argocd app wait -l <selector> --sync --health --timeout 900` | yes, read-only | Add `--hydrated` with the source hydrator. Use `kubectl argo rollouts status <rollout> --timeout 15m` for canaries. Never `argocd app sync` or `rollback` from an agent. |
 
 - After each env's merge, add a `verify cmd:` on the task (the kit's post-merge verify segment) with the `argocd app wait` line above. It needs a read-only Argo CD login.
+- A check you will reuse can be a check card (`verify check:<card> <args>`) instead. `config.example.toml` has commented `[kb] deny` patterns that stop a `kubectl` script printing secret values: copy them into your config. They are a heuristic, not a guarantee.
 - Code review reads the rendered diff, not the template. For config-repo PRs the reviewer gets `output/diff.md` and the brief; trim a large diff to a per-app summary first. A one-line change to a shared base can touch dozens of apps: the rendered diff shows that, the source diff hides it.
 - Task kinds: `image-bump`, `values-change`, `overlay-add`, `promotion`, `appset-change`, `crd-upgrade`, `rbac-change`, `secret-wiring`, `sync-policy`.
 - Risk for the sizing card: R=2 for prod paths, CRDs, AppProjects and RBAC. At least R=1 for paths that fan out: shared bases, ApplicationSets and library charts.

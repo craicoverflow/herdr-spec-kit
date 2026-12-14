@@ -62,6 +62,10 @@ Framework, where tests live, which levels cover which concerns.
 
 - [ ] A specific, testable condition.
 
+## Verifying it live
+
+How we will know it worked once it is live: what to look at, and the value that means success.
+
 ## Boundaries
 
 - **Always:**
