@@ -960,6 +960,25 @@ class AgentOverrides(unittest.TestCase):
     def flag(self, argv, name):
         return argv[argv.index(name) + 1]
 
+    def test_spec_prompt_names_the_launch_effort(self):
+        config = '[layout]\nagent_tabs = false\n[spec]\neffort = "high"\n'
+        cases = [("medium", None, "", ()),
+                 ("high", config, "", ()),
+                 ("low", config, "Overrides: effort=low\n", ()),
+                 ("max", config, "Overrides: effort=low\n", ("--effort", "max"))]
+        for level, conf, text, flags in cases:
+            with self.subTest(level=level):
+                self.setUp()
+                brief = self.brief("Short name: o\n" + text)
+                if conf:
+                    self.e.config(conf)
+                self.hsk("agent", "start", "--role", "spec", "--run", "o", "--brief", brief, *flags)
+                argv = self.state()["terminals"]["f1"]["argv"]
+                self.assertTrue(argv[-1].endswith("Launch effort: %s." % level), argv[-1])
+        self.setUp()
+        _, argv = self.start("planner", "Overrides: effort=low\n")
+        self.assertNotIn("Launch effort", argv[-1])
+
     def test_spec_effort_from_the_brief(self):
         out, argv = self.start("spec", "Short name: o\nOverrides: effort=low\n")
         self.assertEqual((out["event"], out["model"], out["effort"]), ("started", "opus", "low"))
@@ -1094,7 +1113,7 @@ class PhaseAgents(unittest.TestCase):
         term = self.state()["terminals"]["f1"]
         self.assertIn("CLAUDE_CODE_PROMPT_CACHE_TTL=1h", term["argv"])
         self.assertIn("HSK_DRAFTS=" + self.drafts(), term["argv"])
-        self.assertTrue(term["argv"][-1].endswith("Coordinator: t0."))
+        self.assertTrue(term["argv"][-1].endswith("Coordinator: t0. Launch effort: medium."))
         dispatch = out["dispatch"]
         out = self.hsk("agent", "wait", dispatch)
         self.assertEqual((out["event"], out["text"]), ("ask", "Q: who is it for?\nGUESS: you"))

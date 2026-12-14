@@ -1436,6 +1436,10 @@ def cmd_agent_start(a, cfg):
         # An override given at spec time: the approved spec keeps it for the plan phase.
         spec_model, spec_effort = spec_override(os.path.join(folder, "specs", "%s-spec.md" % key), a.role)
         model, effort = model or spec_model, effort or spec_effort
+    if a.role == "spec":
+        # The interview's first question recommends this effort, and the level then sets its depth
+        # (agent.md, Effort). Same precedence as base_argv: --effort, the brief, then config.
+        prompt += " Launch effort: %s." % (a.effort or effort or cfg.role_model("spec")[1])
     r = make_argv(cfg, a.role, key, prompt, model=a.model or model, effort=a.effort or effort, drafts=drafts)
     mode = "tab" if cfg.agent_tabs() else "hc"
     # No exit notes: hsk waits on it and ends it itself (probe 2).
