@@ -88,9 +88,10 @@ import profiles  # noqa: E402
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
-KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "carry", "clear", "code", "merge", "after_merge", "merged", "merge_sha")
-RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "verified", "merged", "merge_sha")
+KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "trial", "carry", "clear", "code", "merge", "after_merge", "merged", "merge_sha")
+RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "verified", "trial", "merged", "merge_sha")
 MERGE_POLICIES = ("never", "ask", "auto")  # strictest wins: min index
+TRIALS = ("pass", "fail", "unknown")  # a check's result before the change
 AFTER_MERGE = ("none", "main_ci")
 TRIAGE_CLASSES = ("brief", "environment", "flaky", "capability")
 STATUSES = ("pending", "running", "waiting", "done", "accepted", "blocked")
@@ -620,6 +621,8 @@ def cmd_set(tf, tid, pairs):
             check_tiers(value[1:] if value.startswith("+") else value)
         elif key == "triage" and value and value not in TRIAGE_CLASSES:
             raise Usage("bad triage class %r (one of %s)" % (value, ", ".join(TRIAGE_CLASSES)))
+        elif key == "trial" and value and value not in TRIALS:
+            raise Usage("bad trial %r (one of %s)" % (value, ", ".join(TRIALS)))
         elif key == "merge_sha" and value and not OID_RE.match(value):
             raise Usage("merge_sha must be a commit id of 7 to 40 hex characters")
         elif key in ("started", "verified", "merged") and value:
@@ -958,6 +961,9 @@ def lint(tf, plan=False):
         code = t.get("code")
         if code is not None and code not in ("on", "off"):
             err("bad code %r (on or off)" % code)
+        trial = t.get("trial")
+        if trial is not None and trial not in TRIALS:
+            err("bad trial %r (%s)" % (trial, ", ".join(TRIALS)))
         merge = t.get("merge")
         if merge is not None and merge not in MERGE_POLICIES:
             err("bad merge %r (%s)" % (merge, ", ".join(MERGE_POLICIES)))

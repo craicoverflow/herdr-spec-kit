@@ -2389,6 +2389,47 @@ class MergePolicy(unittest.TestCase):
         self.assertEqual(self.next_state(fx)["state"], "complete")
 
 
+class CardMergeCap(unittest.TestCase):
+    """The check card and the trial only ever lower the merge policy of a `verify check:` task."""
+
+    BASE = "repo . · tier haiku · gate pr · status pending · "
+
+    def fixture(self, seg, advice="auto"):
+        fx = Fixture(self, line(1, self.BASE + seg))
+        kb = os.path.join(fx.root, "kb")
+        os.makedirs(os.path.join(kb, "checks"))
+        if advice is not None:
+            with open(os.path.join(kb, "checks", "c.md"), "w") as f:
+                f.write("---\ntype: check\nstatus: approved\nparams: []\nrun: c.sh\n"
+                        "merge_advice: %s\n---\n" % advice)
+        self.env = dict(os.environ, HOME=fx.root, XDG_CONFIG_HOME=os.path.join(fx.root, "cfg"),
+                        HSK_CONFIG_JSON=json.dumps({"kb": {"dir": kb}}))
+        return fx
+
+    def get(self, seg, advice="auto"):
+        fx = self.fixture(seg, advice)
+        code, task, err = run("get", fx.path, "T1", env=self.env)
+        self.assertEqual(code, 0, err)
+        return task["effective_merge"], task.get("effective_merge_reason")
+
+    def test_trial_is_a_runner_key(self):
+        fx = self.fixture("verify check:c")
+        for value in ("pass", "fail", "unknown"):
+            code, _, err = run("set", fx.path, "T1", "trial=" + value, env=self.env)
+            self.assertEqual(code, 0, err)
+            self.assertIn("· trial %s" % value, fx.text())
+        before = fx.text()
+        self.assertNotEqual(run("set", fx.path, "T1", "trial=maybe", env=self.env)[0], 0)
+        self.assertEqual(fx.text(), before)
+
+    def test_lint_rejects_another_trial_value(self):
+        for value, bad in (("maybe", True), ("unknown", False)):
+            fx = self.fixture("verify check:c · trial " + value)
+            _, out, err = run("lint", fx.path, env=self.env)
+            self.assertIsNotNone(out, err)
+            self.assertEqual(any("bad trial" in e for e in out["errors"]), bad, out["errors"])
+
+
 class Board(unittest.TestCase):
     SESSION ="99999999-2222-3333-4444-555555555555"
 
