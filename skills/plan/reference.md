@@ -229,7 +229,8 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
   `effort low|medium|high|xhigh|max` (every task);
   `advisor <model>` (a model alias such as `opus`; omit for none); `kind <name>` (a free label, optional);
   `gate cmd:<command>|pr|manual` (a command may not contain ` · `);
-  `verify cmd:<command>` (optional, `cmd:` only, no ` · ` in the command); `carry` or `clear` (optional flags, no value: force context carry-over or a fresh context at a group hand-over);
+  `verify cmd:<command>|check:<card> <args>` (optional, at most one `verify` segment per task, no ` · ` in it);
+  `carry` or `clear` (optional flags, no value: force context carry-over or a fresh context at a group hand-over);
   `code on|off` (optional, Code Mode below); `merge never|ask|auto` (required on PR tasks by `lint --plan`, Merge below);
   `after_merge none|main_ci` (optional, Merge below); `status pending`.
 - **Merge.** The approved line is the merge authority: `merge` says whether the run may merge the task's
@@ -256,6 +257,30 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
   pods). Good: `kubectl get pods -l app=x -o name | grep -q .`, or a `jq -e` assertion. That pipe exits 1
   (`fail`) when the cluster is unreachable; to record unknown instead, use
   `out=$(kubectl get pods -l app=x -o name) || exit 75; [ -n "$out" ]`.
+- **Check cards.** A check card is a reusable after-merge check: its steps in prose, with a script beside it.
+  `verify check:<card> <args>` runs one. A `@verified` edge works as it does for `verify cmd:`, which is
+  unchanged.
+  - Cards live in one KB folder, `~/.config/herdr-spec-kit/kb/` unless `[kb] dir` is set. A card is
+    `<kb>/checks/<name>.md` with its script beside it. `<kb>/history.jsonl` logs every card run.
+  - Card keys: `type: check`, `status: draft|approved|retired`, `tags`, `repos`, `paths`, `when`, `run`,
+    `params`, `merge_advice: never|ask|auto`, `sha256` (set on approval). Use flat keys only. Do not add inline
+    `#` comments: the kit's frontmatter reader keeps a comment as part of the value.
+  - `profiles.py checks --repo <repo> --paths <a,b>` lists the approved cards that fit a change.
+  - `verify check:<card> <args>`: args split like a shell (`shlex`), no ` · `, as many as the card's `params`.
+    `tasks.py lint` errors on a missing card or a wrong count. A draft or retired card warns while the tasks
+    file is a draft and errors once it is approved.
+  - **Script contract.** The card's `params` arrive as positional arguments. Print one line per step:
+    `STEP <n> <name>: pass|fail|unknown <observed>`. Exit 0 (pass), 1 (fail) or 75 (cannot evaluate).
+    `HSK_VERIFY_PHASE` is `before` or `after`. On `before`, make one pass with no polling or waiting.
+    Print names, labels and counts, never values read from a secret. Give the script a shebang and make it
+    executable.
+  - `tasks.py verify` refuses a card (exit 5, `"result": "refused"`) that is missing or not approved, whose
+    script's sha256 changed since approval, or that fails the card lint, including `[kb] deny`. It also
+    refuses a wrong arg count or a script that is not executable. It logs each run to the history and prints
+    only the `STEP` lines.
+  - `profiles.py checks approve <card>` approves a card, and again after any script edit. Only the person's
+    yes that names the card leads to it.
+  - The `[kb] deny` lint is a heuristic, not a guarantee.
 - The runner adds `status`, `attempts`, `owner`, `pr`, `term`, `started`, `head`, `verified`, `merged` (when
   the PR merged) and `merge_sha` (its merge commit), and ticks the box.
   Each agent is a sub-agent of the coordinator (`hc run --parent`), so the trail runs
