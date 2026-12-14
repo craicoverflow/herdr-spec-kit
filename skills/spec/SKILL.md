@@ -52,6 +52,8 @@ Pick the short name (step 2) and follow `agent.md` yourself, asking the person d
    - Examples: `effort=low`; `planner=sonnet:low spec=low`; `effort=low spec=opus`.
    - The person gives it with the skill call (`/herdr-spec-kit:spec effort=low`) or in plain words
      ("keep this cheap, low effort"). Turn plain words into the syntax.
+   - The spec agent's effort is also the recommended answer to its first question, how deep to
+     interview. The person picks the level there. The agent's thinking effort stays at its launch value.
 4. **Start the agent:** `hsk agent start --role spec --run <short-name> --brief <absolute brief path>`.
    Add no model or effort flag for a person's override, and do not push back on it: `hsk` reads the
    brief's line itself, and `[spec]` in the config decides the rest. An invalid string makes this

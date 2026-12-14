@@ -33,12 +33,37 @@ may be an alias (for `bat`) that writes an empty file. Questions and the result 
 Never use `AskUserQuestion` or wait for input in your own terminal: the person does not answer
 there. Outside Herdr (no `$HSK`), ask the person directly instead.
 
+## Effort
+
+The effort level sets how deep the interview goes.
+
+1. Ask for the level first, before anything else in the interview.
+2. Ask it every time, with `hsk ask` like any question, with these level lines:
+
+   ```
+   Q: How deep should this interview go?
+   - low: only the questions whose answer would change the spec
+   - medium: one question at a time, until I can predict your next three answers
+   - high: rounds of numbered questions until every checklist area is visited; I may mark obvious ones n/a
+   - xhigh: as high, but you answer or n/a every area
+   - max: as xhigh, plus one more round of what a skeptical reviewer would still ask
+   GUESS: <level>, the launch effort. Reply "yes" to accept it, or name a level.
+   ```
+
+3. Recommend the level on your prompt's `Launch effort:` line.
+4. With no such line (outside Herdr), recommend the request's override, else `[spec] effort` in
+   `~/.config/herdr-spec-kit/config.toml`, else `medium`.
+5. "yes" takes the recommended level.
+6. If a reply names no level and is not a yes, ask again.
+7. The level sets the interview's depth only.
+8. Your own thinking effort stays at its launch value: never ask for a restart to change it.
+
 ## Interview
 
 Find out what the person wants, not what they think they should want.
 
 1. **Hypothesize.** One sentence on what you think they want, with a confidence number (0-100%).
-   Be honest. It opens your first question.
+   Be honest. It opens the question after the effort question (`## Effort`).
 2. **Ask one question at a time.** Each is `Q:` plus your `GUESS:` and why. Read the code,
    read-only, when it makes a guess better. Ask the next question only after the reply. Never batch.
 3. **Probe "should want".** If an answer sounds like best-practice talk ("scalable", "the standard
@@ -91,6 +116,8 @@ Find out what the person wants, not what they think they should want.
    - Give commands as full commands with flags.
    - Include `## Boundaries` (Always, Ask first, Never) and `## Out of scope`.
    - Record each non-obvious choice as a numbered decision with its reason.
+   - Make the first numbered decision under `## Decisions`: "Interview effort: <level>, chosen by
+     the person."
    - Profiles: run `python3 <absolute path>/skills/review/scripts/profiles.py show --spec
      specs/<name>-spec.md --section Spec` (after step 2 below sets the tags) and add each matching
      profile's `## Spec` sections before Acceptance criteria. If two profiles disagree, list it
