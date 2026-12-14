@@ -8,12 +8,13 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import fake_gh  # noqa: E402
 from test_hsk import entry, write  # noqa: E402
-from test_watch import FAIL_URL, SHA, URL, WatchCase, check_card, waiting  # noqa: E402
+from test_watch import FAIL_URL, SHA, URL, WatchCase, check_card, read_lines, waiting  # noqa: E402
 
 NEW_SHA = "b" * 40
 
@@ -828,6 +829,46 @@ class VerifyBlocks(TickCase):
         say, whys = self.verify("exit 1")
         self.assertEqual(whys, ["verify failed"])
         self.assertRegex(say, r"^T1's verify failed after the merge; log: .*T1-verify\.log$")
+
+
+class VerifyRefused(TickCase):
+    """Only exit 0 of a post-merge verify passes: a refused card and any other code block the task."""
+
+    def merged_task(self, verify):
+        self.tasksfile(["repo . · tier haiku · effort low · gate pr · verify %s · status done · pr %s"
+                        " · merged 2026-12-11T10:00:00Z" % (verify, URL % 1)])
+
+    def assert_blocked(self, why):
+        self.assertEqual(self.task(1).get("status"), "blocked")
+        self.assertIsNone(self.task(1).get("verified"))
+        self.assertNotIn("verified", [e.get("event") for e in self.events()])
+        self.assertEqual([e["why"] for e in self.events() if e.get("event") == "blocked"], [why])
+
+    def test_a_refused_card_blocks_with_its_why(self):
+        kb = check_card(self, status="draft")
+        self.merged_task("check:c")
+        out = self.tick()
+        self.assertEqual((out["step"], out["event"], out["task"]), ("verify", "blocked", "T1"))
+        self.assertEqual(out["say"], "T1's verify refused after the merge: "
+                                     "verify refused: card c is draft, not approved")
+        self.assertEqual(read_lines(os.path.join(kb, "checks", "ran")), [])
+        # `record` logs the blocked step; its why is what the run log keeps.
+        self.assert_blocked("verify refused")
+
+    def test_any_other_exit_code_blocks(self):
+        import driver
+        import tasks
+        self.merged_task("cmd:true")
+        env = {k: v for k, v in self.e.env.items() if v is not None}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(tasks, "cmd_verify", return_value=1):
+            step, ev = driver.Tick(self.tasks, None).on_next()
+        self.assertEqual((step, ev), ("verify", {
+            "event": "blocked", "task": "T1", "why": "verify failed",
+            "say": "T1's verify failed after the merge (exit 1)"}))
+        self.assertEqual(self.task(1).get("status"), "blocked")
+        self.assertIsNone(self.task(1).get("verified"))
+        self.assertNotIn("verified", [e.get("event") for e in self.events()])
 
 
 class Tick(TickCase):

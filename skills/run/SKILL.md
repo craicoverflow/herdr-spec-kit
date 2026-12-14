@@ -45,7 +45,9 @@ Each pass starts with `tasks next <file>`. Act on `state`:
   `pr: null`, ask the person), run `tasks verify <file> T<n>` in the background. Exit 5 (`result`
   `fail`, or `unknown`: exit 75 or a timeout, never a pass): `tasks set <file> T<n> status=blocked`,
   tell the person which `result` it was and the log path, never read the log. When they say it
-  is fixed, `tasks verify` again; on a pass, `status=done`. After any verify passes, run `tasks next`
+  is fixed, `tasks verify` again; on a pass, `status=done`. A `result` of `refused` (exit 5, with a `why`:
+  the check card may not run) is handled like `fail`: set `status=blocked` and tell the person
+  "verify refused: <why>". Never report any non-zero exit as a pass. After any verify passes, run `tasks next`
   again, so a held dependent is dispatched: `wait` also holds `@verified` dependents until the
   predecessor's verify passes (this wait and the `unknown` result are untested with the Cursor `agent`
   and `codex` adapters; only the `claude` row is verified). Otherwise start `hsk watch <file>` in the background and end your turn
