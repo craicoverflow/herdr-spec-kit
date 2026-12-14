@@ -95,6 +95,22 @@ triage = "5m"
 [ledger]
 # billing = "subscription"
 
+[kb]
+## Check cards: after-merge checks with a script beside each (`profiles.py checks`). `dir` holds
+## checks/<name>.md and history.jsonl. It sits outside the spec folder because a spec folder may be pushed.
+# dir = "~/.config/herdr-spec-kit/kb/"
+## `deny` is a list of regexes. A card whose script has a line matching one cannot be approved.
+## Default when unset: [] (nothing is denied). These stop a script printing Kubernetes secret values:
+## on a line naming secret(s), no -o yaml|json|go-template, no jsonpath outside .metadata, no .data or
+## stringData, no pipe into jq. The lint is a heuristic, not a guarantee: still read each script.
+# deny = [
+#   '''^(?=.*(?i:\bsecrets?\b)).*(?<!\S)(?:-[A-Za-z]*o|--output)[ =]*["']?(?:yaml|json|go-template)\b''',
+#   '''^(?=.*(?i:\bsecrets?\b)).*jsonpath(?:-file\b|(?:-as-json)?[= ]\s*["']?(?:\$|\.(?!metadata\b)))''',
+#   '''^(?=.*(?i:\bsecrets?\b)).*jsonpath.*(?<!\$)\{(?!\s*(?:(?:range\s+)?(?:\.items\[[^\]]*\])?\.metadata\b|range\s+\.items(?:\[[^\]]*\])?\s*\}|end\s*\}|["']))''',
+#   '''^(?=.*(?i:\bsecrets?\b)).*(?:\.data\b|\bstringData\b)''',
+#   '''^(?=.*(?i:\bsecrets?\b)).*\|\s*jq\b''',
+# ]
+
 # Tabs for the agents the kit starts. Default when unset: true.
 # true: the spec agent and the planner each get a tab in your space, and each reviewer a pane
 # beside its agent. false: they start with no tab, so the spaces list stays clean. Open them from the

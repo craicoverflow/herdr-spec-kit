@@ -5,6 +5,7 @@
   profiles.py match (--spec FILE | --tags a,b) [--config F] [--cwd D]
   profiles.py show --spec FILE --section Spec|Review|Plan|Build [--config F] [--cwd D]
   profiles.py checks --repo R --paths a,b [--tags t,u] [--verified-edge] [--config F] [--cwd D]
+  profiles.py checks lint|approve NAME [--config F] [--cwd D]
 
 A profile is a .md file under the profile dirs (searched recursively, hidden folders skipped)
 whose frontmatter has `type: profile` and a `tags` list. Profile dirs come from `[profiles] dirs`
@@ -18,21 +19,28 @@ folder, resolved from its `origin` remote.
 Each match carries its `evidence` from <kb>/history.jsonl, a `level` and a merge `advice`. Evidence
 only lowers the card's `merge_advice`.
 
+`checks approve` lints a card, sets `status: approved` and pins its script's sha256. The lint checks
+each script line against the `[kb] deny` regexes (default none): a heuristic, not a guarantee.
+
 Exit codes: 0 ok, 1 usage error or unreadable spec/config.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 
 DEFAULT_CONFIG = "~/.config/herdr-spec-kit/config.toml"
 DEFAULT_KB = "~/.config/herdr-spec-kit/kb"
 RANKS = ("repo+path", "repo", "possible")
 MERGE = ("never", "ask", "auto")
+STATUSES = ("draft", "approved", "retired")
 SECTIONS = ("Spec", "Review", "Plan", "Build")
 
 
@@ -372,6 +380,128 @@ def advice(card, ev, verified_edge):
             "reason": "card says auto, is proven and a later task needs this one @verified"}
 
 
+def deny_list(config):
+    """The `[kb] deny` regexes, each checked to compile."""
+    section = config.get("kb", {})
+    deny = section.get("deny", []) if isinstance(section, dict) else []
+    if not isinstance(deny, list) or not all(isinstance(d, str) for d in deny):
+        raise Error("kb.deny must be a list of strings")
+    for pattern in deny:
+        try:
+            re.compile(pattern)
+        except re.error as e:
+            raise Error("bad kb.deny regex %r: %s" % (pattern, e))
+    return deny
+
+
+def script_lines(text):
+    """(line number, line) of a script, with backslash continuations joined to their first line."""
+    start, held = 0, ""
+    for n, line in enumerate(text.split("\n"), 1):
+        line = line.rstrip("\r")
+        start = start or n
+        if line.endswith("\\"):
+            held += line[:-1]
+            continue
+        yield start, held + line
+        start, held = 0, ""
+    if held:
+        yield start, held
+
+
+def read_bytes(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError as e:
+        raise Error("cannot read %s: %s" % (path, e))
+
+
+def inspect_card(kb, name, deny):
+    """(errors, card bytes, script bytes). The bytes linted are the bytes `approve` pins."""
+    if not name or "/" in name or ".." in name:
+        return ["card name must not be empty or contain / or .."], None, None
+    path = os.path.join(kb, "checks", name + ".md")
+    if not os.path.isfile(path):
+        return ["card %s is missing" % path], None, None
+    card = read_bytes(path)
+    try:
+        meta, _ = frontmatter(card.decode("utf-8"))
+    except UnicodeDecodeError:
+        return ["card %s is not UTF-8" % path], None, None
+    errors, script = [], None
+    if meta.get("type") != "check":
+        errors.append("type is not check")
+    if meta.get("status") not in STATUSES:
+        errors.append("status must be one of %s" % "|".join(STATUSES))
+    if meta.get("merge_advice") not in MERGE:
+        errors.append("merge_advice must be one of %s" % "|".join(MERGE))
+    if not isinstance(meta.get("params", []), list):
+        errors.append("params is not a list")
+    run = meta.get("run")
+    if not run or not isinstance(run, str):
+        errors.append("run is missing")
+    elif "/" in run or ".." in run:
+        errors.append("run must not contain / or ..")
+    elif not os.path.isfile(os.path.join(kb, "checks", run)):
+        errors.append("script %s is missing" % os.path.join(kb, "checks", run))
+    else:
+        script = read_bytes(os.path.join(kb, "checks", run))
+        for n, line in script_lines(script.decode("utf-8", "replace")):
+            errors.extend("line %d matches deny pattern %s" % (n, p)
+                          for p in deny if re.search(p, line))
+    return errors, card, script
+
+
+def lint_card(kb, name, deny):
+    """What stops card <name> being approved or run; [] when it is fine."""
+    return inspect_card(kb, name, deny)[0]
+
+
+def approved_text(text, digest):
+    """The card with `status: approved` and `sha256`; every other line is left as it was."""
+    lines = text.splitlines(keepends=True)
+    end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    pinned = False
+    for i in range(1, end):
+        ending = lines[i][len(lines[i].rstrip("\r\n")):]
+        if re.match(r"status:", lines[i]):
+            lines[i], newline = "status: approved" + ending, ending
+        elif re.match(r"sha256:", lines[i]):
+            lines[i], pinned = "sha256: %s%s" % (digest, ending), True
+    if not pinned:
+        lines.insert(end, "sha256: %s%s" % (digest, newline))
+    return "".join(lines)
+
+
+def write_atomic(path, data):
+    path = os.path.realpath(path)
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, stat.S_IMODE(os.stat(path).st_mode))
+        os.replace(tmp, path)
+    except OSError as e:
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
+        raise Error("cannot write %s: %s" % (path, e))
+
+
+def check_card(kb, name, deny, approve):
+    """Prints the result of `checks lint|approve`; returns the exit code."""
+    errors, card, script = inspect_card(kb, name, deny)
+    if errors or not approve:
+        print(json.dumps({"ok": not errors, "card": name, "errors": errors}, indent=2))
+        return 1 if errors else 0
+    digest = hashlib.sha256(script).hexdigest()
+    write_atomic(os.path.join(kb, "checks", name + ".md"),
+                 approved_text(card.decode("utf-8"), digest).encode("utf-8"))
+    print(json.dumps({"ok": True, "card": name, "sha256": digest}, indent=2))
+    return 0
+
+
 def split_list(value):
     return [v.strip() for v in (value or "").split(",") if v.strip()]
 
@@ -401,10 +531,16 @@ def main(argv=None):
     p.add_argument("--paths")
     p.add_argument("--tags")
     p.add_argument("--verified-edge", action="store_true")
+    actions = p.add_subparsers(dest="action")
+    for name in ("lint", "approve"):
+        actions.add_parser(name, parents=[common]).add_argument("name")
     args = ap.parse_args(argv)
     try:
         cwd = os.path.abspath(args.cwd or os.getcwd())
         config = load_config(os.path.expanduser(args.config or DEFAULT_CONFIG), bool(args.config))
+        if args.cmd == "checks" and args.action:
+            return check_card(kb_dir(config), args.name, deny_list(config),
+                              args.action == "approve")
         if args.cmd == "checks":
             if not args.repo or args.paths is None:
                 raise Error("give --repo REPO and --paths a,b")

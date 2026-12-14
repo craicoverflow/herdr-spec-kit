@@ -1,7 +1,9 @@
 """Tests for skills/review/scripts/profiles.py."""
 
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -338,6 +340,155 @@ class CheckEvidence(Cards):
         for rows in ([], PROOF, PROOF + [row("after", "fail")]):
             a, b = self.match(rows), self.match(rows + unknown)
             self.assertEqual((a["level"], a["advice"]), (b["level"], b["advice"]))
+
+
+class CheckApprove(Cards):
+    CARD = ("---\ntype: check\nstatus: draft\ntags: [a,  b]\nrun: c.sh   \nparams: [key]\n"
+            "merge_advice: ask\nunknown: kept\n---\n\n1. status: draft stays in the body.\n"
+            "sha256: body\n")
+
+    def setUp(self):
+        super().setUp()
+        self.kb = os.path.join(self.cwd, self.KB)
+
+    def put(self, card=None, script="echo ok\n", name="c"):
+        if script is not None:
+            self.write(self.KB + "/checks/c.sh", script)
+        return self.write("%s/checks/%s.md" % (self.KB, name), card or self.CARD)
+
+    def deny(self, *patterns):
+        self.write("config.toml", "[kb]\ndeny = %s\n" % json.dumps(list(patterns)))
+
+    def read(self, path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    def lint(self, name="c"):
+        r = self.run_cli("checks", "lint", name)
+        out = json.loads(r.stdout)
+        self.assertEqual((r.returncode, out["card"]), (0 if out["ok"] else 1, name), r.stderr)
+        self.assertEqual(out["ok"], not out["errors"])
+        return out["errors"]
+
+    def assert_error(self, text, card=None, **kw):
+        self.put(card, **kw)
+        errors = self.lint()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(text, errors[0])
+
+    def test_lint_ok(self):
+        self.put()
+        self.assertEqual(self.lint(), [])
+
+    def test_lint_missing_card(self):
+        self.assertIn("missing", self.lint("nope")[0])
+
+    def test_lint_card_name_stays_in_the_folder(self):
+        self.put()
+        self.assertIn("name", self.lint("../checks/c")[0])
+
+    def test_lint_errors(self):
+        for old, new, text in (
+                ("type: check", "type: note", "type"),
+                ("status: draft", "status: done", "status"),
+                ("merge_advice: ask", "merge_advice: yes", "merge_advice"),
+                ("merge_advice: ask\n", "", "merge_advice"),
+                ("run: c.sh", "run: other.sh", "missing"),
+                ("run: c.sh", "run: ../c.sh", "run"),
+                ("run: c.sh   \n", "", "run"),
+                ("params: [key]", "params: key", "params")):
+            with self.subTest(new=new):
+                self.assert_error(text, self.CARD.replace(old, new))
+
+    def test_lint_deny_lines(self):
+        self.deny("forbidden", r"a b\s+c")
+        self.put(script="ok\nforbidden\n\nx a b \\\n  c\n")
+        self.assertEqual(self.lint(), ["line 2 matches deny pattern forbidden",
+                                       r"line 4 matches deny pattern a b\s+c"])
+
+    def test_bad_deny_regex_is_a_config_error(self):
+        self.put()
+        self.deny("(")
+        for action in ("lint", "approve"):
+            r = self.run_cli("checks", action, "c")
+            self.assertEqual((r.returncode, r.stdout), (1, ""))
+            self.assertIn("'('", r.stderr)
+            self.assertEqual(len(r.stderr.strip().splitlines()), 1)
+
+    def test_approve_refuses_a_deny_hit_and_writes_nothing(self):
+        self.deny("forbidden")
+        path = self.put(script="forbidden\n")
+        r = self.run_cli("checks", "approve", "c")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertFalse(json.loads(r.stdout)["ok"])
+        self.assertEqual(self.read(path), self.CARD.encode())
+        self.assertEqual(sorted(os.listdir(os.path.dirname(path))), ["c.md", "c.sh"])
+
+    def test_approve_changes_only_status_and_sha256(self):
+        path = self.put()
+        os.chmod(path, 0o640)
+        digest = hashlib.sha256(b"echo ok\n").hexdigest()
+        self.assertEqual(self.js("checks", "approve", "c"),
+                         {"ok": True, "card": "c", "sha256": digest})
+        want = self.CARD.replace("status: draft\ntags", "status: approved\ntags").replace(
+            "unknown: kept\n", "unknown: kept\nsha256: %s\n" % digest)
+        self.assertEqual(self.read(path), want.encode())
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o640)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(path))), ["c.md", "c.sh"])
+
+    def test_reapprove_replaces_the_sha256_and_keeps_line_endings(self):
+        card = self.CARD.replace("unknown: kept", "sha256: old").replace("\n", "\r\n")
+        path = self.put()
+        with open(path, "wb") as f:
+            f.write(card.encode())
+        digest = self.js("checks", "approve", "c")["sha256"]
+        want = card.replace("status: draft\r\ntags", "status: approved\r\ntags").replace(
+            "sha256: old", "sha256: " + digest)
+        self.assertEqual(self.read(path), want.encode())
+
+
+class DenyPatterns(Base):
+    def patterns(self):
+        import tomllib
+        with open(os.path.join(ROOT, "config.example.toml"), encoding="utf-8") as f:
+            block = re.search(r"^\[kb\]\n(?:.+\n)*", f.read(), re.M).group()
+        return tomllib.loads(re.sub(r"(?m)^# ", "", block))["kb"]["deny"]
+
+    def hit(self, line):
+        return any(re.search(p, line) for p in self.patterns())
+
+    def test_shipped_deny_list_is_empty(self):
+        import tomllib
+        with open(os.path.join(ROOT, "config.example.toml"), "rb") as f:
+            self.assertEqual(tomllib.load(f)["kb"].get("deny", []), [])
+
+    def test_rejects_lines_that_print_secret_values(self):
+        for line in ("kubectl get secret x -o json",
+                     "kubectl get secret x -o jsonpath='{.data.token}'",
+                     "kubectl get secrets -o=yaml", "kubectl get secret x --output json",
+                     "kubectl get secret x -ojson", "kubectl get -o json secret/x",
+                     "kubectl get Secret x -o go-template='{{.data}}'",
+                     "kubectl get secret x -o jsonpath={.type}",
+                     "kubectl get secret x -o jsonpath='{}'",
+                     "kubectl get secret x -o jsonpath=.type",
+                     'kubectl get secret x -o jsonpath="$TEMPLATE"',
+                     "kubectl get secret x -o jsonpath='{.metadata.name}{.type}'",
+                     "kubectl get secrets -o jsonpath='{range .items[*]}{.type}{end}'",
+                     "kubectl get secret x -o custom-columns=T:.data.token",
+                     "echo 'stringData:' # secret", "kubectl describe secret x | jq ."):
+            self.assertTrue(self.hit(line), line)
+
+    def test_accepts_lines_that_do_not(self):
+        for line in ("kubectl get applicationsets -A -o json",
+                     "kubectl get secret -l k=v -o name",
+                     "kubectl get secret x -o wide",
+                     "kubectl get secret x -o jsonpath='{.metadata.name}'",
+                     'kubectl get secret x -o jsonpath="{.metadata.labels.${key}}"',
+                     "kubectl get secret -o jsonpath='{.items[*].metadata.name}'",
+                     "kubectl get secrets -o "
+                     "jsonpath='{range .items[*]}{.metadata.name}{\"\\n\"}{end}'",
+                     "kubectl get deploy x -o jsonpath='{.spec}'"):
+            self.assertFalse(self.hit(line), line)
 
 
 if __name__ == "__main__":
