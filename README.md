@@ -51,8 +51,8 @@ After you change the skills, reinstall the plugin or bump its version first.
 
 | Step | Skill | What it does |
 |---|---|---|
-| 1 | `interview` | The front door: hands your ask to `spec`, whose spec agent asks you one question at a time, through your own session, until the intent is clear. |
-| 1 | `spec` | Dispatches one spec agent (model and effort from `[spec]` in your config, default Opus at medium; [override it](#per-workflow-overrides) with `/herdr-spec-kit:spec effort=low`) that interviews you, then writes and reviews the spec (at most two rounds, optionally a different reviewer model each). An override given here is stored in the spec's frontmatter for `plan`. The coordinator relays its questions, your answers and its result word for word, and gets your approval. |
+| 1 | `interview` | The front door: hands your ask to `spec`, whose spec agent first asks how deep to go, then asks one question at a time or in rounds by that level, through your own session, until the intent is clear. |
+| 1 | `spec` | Dispatches one spec agent (model and effort from `[spec]` in your config, default Opus at medium; [override it](#per-workflow-overrides) with `/herdr-spec-kit:spec effort=low`) that first asks how deep to interview you (`low`, `medium`, `high`, `xhigh` or `max`), interviews you at that level, then writes and reviews the spec (at most two rounds, optionally a different reviewer model each). An override given here is stored in the spec's frontmatter for `plan`. The coordinator relays its questions, your answers and its result word for word, and gets your approval. |
 | 1 | `review` | Fresh-context spec review, or plan review in plan mode (round 1 also checks each task's tier is right sized). Blockers and suggestions; never edits. |
 | 2 | `plan` | Writes a thin plan (task index and spec coverage), the tasks file (repo, tier, gate, needs per task) and one stand-alone brief per task that carries the detail. Lints the tasks file with `tasks.py lint --plan`, has a fresh reviewer check the plan when `review_required` is `true` (skipping the cold reviewer on simple 1–2 task single-repo `D<=1, R<=1` lint-clean plans) and sets `status: approved` only on your explicit yes. Dispatches one planner agent in its own Herdr tab, which reads the code read-only (and, when gates need a build, records a test baseline built outside the repo), writes the files and starts the reviewer when needed; the coordinator relays the result and gets your approval. Before writing the tasks file, the planner asks you once who may merge each PR. Takes a [per-workflow override](#per-workflow-overrides), such as `/herdr-spec-kit:plan planner=sonnet:low`. Dispatches no task. |
 | 3 | `run` | The coordinator. Runs each task as an ephemeral sub-agent of itself (recorded as the task's owner) and checks its gate. On a failed gate it resumes the same agent's session one effort level up (`claude --resume --effort`), then has a read-only triage agent classify the failure; only a `capability` failure moves up a tier (at most 3 worker attempts). Reads and writes the tasks file only through `skills/run/scripts/tasks.py`, and checks each repo is trusted by Claude Code before the first dispatch. |
@@ -108,6 +108,9 @@ wins: `--model`/`--effort` on `hsk agent start`, the brief's `Overrides:` line, 
 only), `config.toml`, the kit default. An invalid string starts no agent. A mistyped effort in a per-agent
 pair (`planner=lwo`) reads as a model name, so it fails only when the agent starts. Reviewers, workers,
 triage and every other config key cannot be overridden this way.
+
+The spec agent's effort is also the recommended answer to its first question, how deep to interview. You pick the
+level there, and choosing one does not change the agent's thinking effort.
 
 A second local file, `~/.config/herdr-spec-kit/gates/pr.toml`, is the PR policy the scripts read with no
 agent: which checks count, fix rounds, approval, how to merge, whether to wait for the merge commit's CI,

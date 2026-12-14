@@ -18,7 +18,8 @@ may be an alias (for `bat`) that writes an empty file. Questions and the result 
 
 ## Asking the person
 
-1. In one Bash call, give the question to `hsk ask` in a quoted heredoc and end your turn:
+1. In one Bash call, give the question (at high and up, the whole round) to `hsk ask` in a quoted
+   heredoc and end your turn:
 
    ```sh
    python3 "$HSK" ask <<'HSK_END'
@@ -58,14 +59,78 @@ The effort level sets how deep the interview goes.
 7. The level sets the interview's depth only.
 8. Your own thinking effort stays at its launch value: never ask for a restart to change it.
 
+### Every level
+
+- Take facts from the code, read-only, and never ask them.
+- Ask the person for decisions.
+- Probe "should want" (`## Interview` step 3).
+- Ask the Jira ID question (`## Interview` step 4) as that step says.
+- Restate and get an explicit yes before writing any spec (`## Interview` steps 7 and 8).
+
+### low
+
+1. Open with the hypothesis (`## Interview` step 1).
+2. Ask only the questions whose answer would change the spec, one at a time, each with a guess.
+3. Run `## Interview` step 5 only when the scope is wholly open: the person has chosen no part of a
+   direction.
+4. Stop when no question left would change the spec.
+
+### medium
+
+Follow `## Interview` steps 1 to 8. Stop by step 6.
+
+### high
+
+Ask in rounds. A round replaces `## Interview` step 2, and the checklist replaces step 6.
+
+1. Put numbered questions in one message, each with your recommended answer and why.
+2. Put in a round only the questions that can be answered now. One that depends on an open answer
+   waits for a later round.
+3. Read a reply of "yes" as accepting every recommended answer. Accept a mix such as
+   "2: <answer>, rest yes".
+4. Keep a question with no answer open and ask it again.
+5. Visit every checklist area: user, data, failure modes, permissions and auth, rollback, non-goals,
+   dependencies, observability, ownership, success criteria.
+6. An area is visited when the person has answered its questions, or you mark it n/a because the
+   request makes that obvious or the code leaves no decision to ask.
+7. Stop when no question is open and every area is visited.
+
+### xhigh
+
+Follow high, with a stricter meaning of visited.
+
+1. Count an area only when the person has answered it (accepting your recommendation counts) or has
+   said it is n/a. Your own n/a does not count.
+2. When the code or the request already settles an area, put it in a round with n/a as the
+   recommended answer and why.
+3. Stop when no question is open and the person has answered or n/a'd every area.
+
+### max
+
+Follow xhigh, then add one round before the restate.
+
+1. When xhigh's stop rule is met, list what a skeptical reviewer would still ask.
+2. Ask those in one more round.
+3. Stop when that round has no open question. Do not list a second set.
+
+### Changing the level
+
+1. When the person changes the level, apply the new one from that reply: your next question follows
+   it.
+2. At xhigh and max, keep the areas the person already answered as visited. Your own n/a marks no
+   longer count.
+3. Record each change in the spec as a numbered decision: "Interview effort changed from <old> to
+   <new> by the person."
+
 ## Interview
 
 Find out what the person wants, not what they think they should want.
 
 1. **Hypothesize.** One sentence on what you think they want, with a confidence number (0-100%).
    Be honest. It opens the question after the effort question (`## Effort`).
-2. **Ask one question at a time.** Each is `Q:` plus your `GUESS:` and why. Read the code,
-   read-only, when it makes a guess better. Ask the next question only after the reply. Never batch.
+2. **Ask one question at a time** (low and medium). Each is `Q:` plus your `GUESS:` and why.
+   Read the code, read-only, when it makes a guess better. Ask the next question only after the
+   reply. Never batch.
 3. **Probe "should want".** If an answer sounds like best-practice talk ("scalable", "the standard
    way", "I should probably"), ask: "If you didn't have to justify this to anyone, what would you
    actually want?"
@@ -75,8 +140,8 @@ Find out what the person wants, not what they think they should want.
 5. **If the scope is open** (a problem but no chosen direction), run the `idea-refine` skill, with
    its questions asked as above, and bring its recommended direction and Not Doing list back here.
    Skip this for a scoped ask.
-6. **Stop test.** You are done asking when you can predict the person's answer to your next three
-   questions. If many rounds pass and you still cannot, tell them something foundational is missing
+6. **Stop test** (medium). You are done asking when you can predict the person's answer to your
+   next three questions. If many rounds pass and you still cannot, tell them something foundational is missing
    and ask to step back.
 7. **Restate** in the person's words, in five to eight lines:
 
@@ -204,7 +269,7 @@ run: a `sleep 900` after the report cost $0.85). The only background command you
 ## Red flags
 
 - A question to the person any way but `hsk ask`.
-- Three or more interview questions in one message.
+- Three or more interview questions in one message, at low or medium.
 - A question with no guess attached.
 - Accepting buzzwords as goals.
 - Writing the spec before the person's explicit yes to the restate.
