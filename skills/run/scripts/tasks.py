@@ -8,7 +8,10 @@ A task line may also carry `advisor <model>` and `kind <label>`. `lint` reads ea
 (`D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02`, optional `override: <reason>`) and checks the
 line against the card and the card against a fixed mapping; a missing card only warns.
 
-A task line may carry `verify cmd:<command>` (a check that runs after the PR is merged; `cmd:` only), the
+A task line may carry one `verify` segment, a check that runs after the PR is merged: `verify cmd:<command>`,
+or `verify check:<card> <args>`, a check card from the KB (`profiles.py checks`) with one arg per `params` entry
+(split as a shell would; `lint` warns on an unapproved card while the file is a draft, and errors after).
+A line may also carry the
 valueless flags `carry` and `clear` (force context carry-over or a fresh context at a worker-group hand-over), and `code on|off`: the task's Code Mode choice, which `[workers] code_mode` turns into
 a launch flag ("task": on only for `code on`; true: on unless `code off`; false: never). Runner key `verified` (a time, `set ... verified=now`) records that the check passed;
 `next` lists done tasks with `verify` and no `verified` in `verify_pending` and returns `wait` while any remain.
@@ -64,6 +67,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import statistics
@@ -71,6 +75,11 @@ import subprocess
 import sys
 import tempfile
 import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(1, os.path.join(HERE, "..", "..", "review", "scripts"))
+
+import profiles  # noqa: E402
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
@@ -824,6 +833,30 @@ def plan_review_gate(tf, cards, errors, warnings):
     return False, "skipped: <=2 tasks, 1 repo, D<=1, R<=1, no override or manual gate, lint clean"
 
 
+def lint_check(tf, spec, err, warn):
+    """Lint the `<card> <args>` of a `verify check:` segment. Reads the card only; runs nothing."""
+    try:
+        words = shlex.split(spec)
+    except ValueError as e:
+        return err("bad verify args: %s" % e)
+    name, args = words[0], words[1:]
+    if "/" in name or ".." in name:
+        return err("bad card name %r" % name)
+    try:
+        config = profiles.load_config(os.path.expanduser(profiles.DEFAULT_CONFIG))
+        kb = profiles.kb_dir(config)
+    except profiles.Error as e:
+        return err(str(e))
+    card = profiles.read_card(kb, name)
+    if card is None:
+        return err("card %s is missing (%s)" % (name, os.path.join(kb, "checks", name + ".md")))
+    if len(args) != len(card["params"]):
+        err("card %s takes %d args, got %d" % (name, len(card["params"]), len(args)))
+    if card["status"] != "approved":
+        (warn if tf.status == "draft" else err)(
+            "card %s is %s, not approved" % (name, card["status"] or "without a status"))
+
+
 def lint(tf, plan=False):
     errors = list(tf.errors)
     warnings = []
@@ -839,6 +872,9 @@ def lint(tf, plan=False):
 
         def err(msg):
             errors.append("%s: %s" % (name, msg))
+
+        def warn(msg):
+            warnings.append("%s: %s" % (name, msg))
 
         link = t.link()
         if link is None:
@@ -887,9 +923,14 @@ def lint(tf, plan=False):
                             % t.segments[i])
         verify = t.get("verify")
         if verify is not None:
-            if not verify.startswith("cmd:") or verify == "cmd:":
-                err("bad verify %r (cmd:<command> only)" % verify)
+            if sum(s == "verify" or s.startswith("verify ") for s in t.segments) > 1:
+                err("more than one verify segment")
+            check = verify.startswith("check:") and verify[6:7].strip() != ""
+            if not (check or (verify.startswith("cmd:") and verify != "cmd:")):
+                err("bad verify %r (cmd:<command> or check:<card> <args>)" % verify)
             else:
+                if check:
+                    lint_check(tf, verify[6:], err, warn)
                 i = t.find("verify") + 1
                 if i < len(t.segments):
                     word = t.segments[i].split(" ", 1)[0]

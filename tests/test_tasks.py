@@ -1961,6 +1961,84 @@ class VerifiedLint(unittest.TestCase):
         self.assertEqual(errors, ["T2: needs T1@verified, but T1 has no verify"])
 
 
+class VerifyCheckLint(unittest.TestCase):
+    BASE = "repo . · tier haiku · status pending · gate pr · "
+
+    def lint(self, verify, status="draft", card="approved", params="[a, b, c]", extra=()):
+        fx = Fixture(self, "".join(line(n, rest) for n, rest in
+                                   enumerate((self.BASE + verify,) + tuple(extra), 1)),
+                     status=status, briefs=range(1, len(extra) + 2))
+        kb = os.path.join(fx.root, "kb")
+        os.makedirs(os.path.join(kb, "checks"))
+        with open(os.path.join(kb, "checks", "c.md"), "w") as f:
+            f.write("---\ntype: check\nstatus: %s\nparams: %s\nrun: c.sh\n---\n" % (card, params))
+        # A script that would leave a mark if lint ran it.
+        self.mark = os.path.join(fx.root, "ran")
+        with open(os.path.join(kb, "checks", "c.sh"), "w") as f:
+            f.write("touch %s\n" % self.mark)
+        env = dict(os.environ, HOME=fx.root,
+                   HSK_CONFIG_JSON=json.dumps({"kb": {"dir": kb}}))
+        code, out, err = run("lint", fx.path, "--plan", env=env)
+        self.assertIsNotNone(out, err)
+        errors = [e for e in out["errors"] if not e.startswith("plan: ")]
+        warnings = [w for w in out["warnings"] if "card c " in w]
+        self.assertFalse(os.path.exists(self.mark))
+        return code, errors, warnings
+
+    def assert_one_error(self, text, verify, **kw):
+        _, errors, _ = self.lint(verify, **kw)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(text, errors[0])
+
+    def test_right_arg_count(self):
+        _, errors, warnings = self.lint("verify check:c one 'two words' \"3\"")
+        self.assertEqual((errors, warnings), ([], []))
+
+    def test_no_params(self):
+        self.assertEqual(self.lint("verify check:c", params="[]")[1], [])
+
+    def test_wrong_arg_count(self):
+        self.assert_one_error("takes 3 args, got 2", "verify check:c a b")
+        self.assert_one_error("takes 3 args, got 4", "verify check:c a b c d")
+
+    def test_missing_card(self):
+        self.assert_one_error("card nope is missing", "verify check:nope a")
+
+    def test_card_name_stays_in_the_folder(self):
+        self.assert_one_error("bad card name", "verify check:../checks/c a b c")
+
+    def test_bad_quote(self):
+        self.assert_one_error("bad verify args", "verify check:c a b 'c")
+
+    def test_separator_in_args(self):
+        self.assert_one_error("cannot contain ' · '", "verify check:c a b c · d")
+
+    def test_second_verify_segment(self):
+        for verify in ("verify check:c a b c · verify cmd:true",
+                       "verify cmd:true · verify cmd:true"):
+            self.assert_one_error("more than one verify", verify)
+
+    def test_other_forms(self):
+        for verify in ("verify true", "verify check:", "verify check: c a b c", "verify cmd:",
+                       "verify"):
+            self.assert_one_error("cmd:<command> or check:<card>", verify)
+
+    def test_unapproved_card_warns_on_a_draft_tasks_file_and_errors_once_approved(self):
+        for card in ("draft", "retired"):
+            code, errors, warnings = self.lint("verify check:c a b c", card=card)
+            self.assertEqual((errors, len(warnings)), ([], 1), card)
+            self.assertIn("card c is %s" % card, warnings[0])
+            code, errors, warnings = self.lint("verify check:c a b c", card=card,
+                                               status="approved")
+            self.assertEqual((code, len(errors), warnings), (2, 1, []), card)
+            self.assertIn("card c is %s" % card, errors[0])
+
+    def test_verified_edge_accepts_a_check(self):
+        _, errors, _ = self.lint("verify check:c a b c",
+                                 extra=("needs T1@verified · " + self.BASE[:-3],))
+        self.assertEqual(errors, [])
+
+
 class MergeKeys(unittest.TestCase):
     BASE = "repo . · tier haiku · gate pr · "
 
