@@ -1881,7 +1881,7 @@ footer {
     <span class="kicker teal">Serial Dispatch &amp; Post-Merge Verify</span>
     <h2 id="dag-heading">Worker groups, zero-token PR watch, and <code>@verified</code> edges.</h2>
     <p class="section-lead">
-      Tasks that ship as one PR share a worker group (<code>worker W1</code>), carrying warm context while usage stays under 55% (and under 65k tokens on Haiku). On a <code>pr</code> gate the worker pushes and ends immediately; <code>hsk watch</code> polls checks at zero token cost, enforces <code>merge never|ask|auto</code>, and holds <code>needs T2@verified</code> dependents until the PR merges and <code>verify cmd:…</code> passes.
+      Tasks that ship as one PR share a worker group (<code>worker W1</code>), carrying warm context while usage stays under 55% (and under 65k tokens on Haiku). On a <code>pr</code> gate the worker pushes and ends immediately; <code>hsk watch</code> polls checks at zero token cost, enforces <code>merge never|ask|auto</code>, and holds <code>needs T2@verified</code> dependents until the PR merges and <code>verify cmd:…</code> or <code>verify check:…</code> passes (see <a href="#checks">check cards</a>).
     </p>
 
     <div class="dag-controls">
@@ -2051,7 +2051,7 @@ footer {
       <article class="guard-card">
         <span class="guard-tag">pr.toml + hsk merge</span>
         <h3>Explicit merge authority</h3>
-        <p>Authority lives on the approved task line (<code>merge never|ask|auto</code>, omitted = <code>never</code>); <code>pr.toml</code> can only tighten it. <code>hsk merge</code> re-verifies head SHA, checks, and approvals right before merging — never <code>--admin</code>.</p>
+        <p>Authority lives on the approved task line (<code>merge never|ask|auto</code>, omitted = <code>never</code>); <code>pr.toml</code> can only tighten it, and a check card or its trial can only lower it. <code>hsk merge</code> re-verifies head SHA, checks, and approvals right before merging — never <code>--admin</code>.</p>
       </article>
       <article class="guard-card">
         <span class="guard-tag">[[review.rounds]]</span>
@@ -2069,6 +2069,18 @@ footer {
         <p><code>tasks.py</code> and <code>hsk.py</code> are unit-tested against <code>tests/fake_hc.py</code> and checked against <code>hc</code> 0.1.18; pre-<code>hsk</code> live e2e runs exercised the retry ladder, <code>pr</code> gate, 2-round review, and <code>verify</code>.</p>
       </article>
     </div>
+  </section>
+
+  <!-- CHECK CARDS -->
+  <section class="wrap section-divider" id="checks" aria-labelledby="checks-heading">
+    <h2 id="checks-heading">Check cards.<br>Reusable after-merge checks you approve by name.</h2>
+    <p>A check card is a check's steps in prose with a script beside it, kept in your own folder (<code>~/.config/herdr-spec-kit/kb/</code>, or <code>[kb] dir</code>). A task line runs one with <code>verify check:&lt;card&gt; &lt;args&gt;</code>.</p>
+    <ol>
+      <li>The planner proposes a matching card, or asks how to verify the task live and writes a draft. A card runs only after you approve it, and again after any edit to its script.</li>
+      <li>When the PR is first ready, the run tries the check once before the merge. A check that already passes, or can't be evaluated, lowers the merge to <code>ask</code>. A card's <code>merge_advice</code> can lower it too.</li>
+      <li>After the merge only exit 0 verifies the task. A failed, unknown or refused check blocks it.</li>
+    </ol>
+    <p><code>[kb] deny</code> stops a matching script from being approved. It's a heuristic, not a guarantee: read each script. Details: <a href="https://github.com/craicoverflow/herdr-spec-kit/blob/main/docs/run.md#check-cards">docs/run.md</a>.</p>
   </section>
 
   <!-- MOD RECIPE -->
