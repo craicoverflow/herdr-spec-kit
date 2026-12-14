@@ -683,6 +683,24 @@ class Merge(WatchCase):
 RUNNING = "repo . · tier haiku · effort low · gate cmd:true · status running · term f1 · owner tick · attempts haiku:low"
 
 
+class CardMerge(WatchCase):
+    """hsk merge applies the check card's cap: an `auto` line whose card says `ask` needs --yes."""
+
+    gh, gh_log, merge_calls = Merge.gh, Merge.gh_log, Merge.merge_calls
+    ready_pr, merge, refused, merged_ok = Merge.ready_pr, Merge.merge, Merge.refused, Merge.merged_ok
+
+    def test_card_that_says_ask_refuses_without_yes(self):
+        kb = os.path.join(self.e.root, "kb")
+        write(os.path.join(kb, "checks", "c.md"),
+              "---\ntype: check\nstatus: approved\nrun: c.sh\nmerge_advice: ask\n---\n")
+        self.e.env["HSK_CONFIG_JSON"] = json.dumps({"kb": {"dir": kb}})
+        self.ready_pr(merge="auto · verify check:c")
+        self.refused(words="ask")
+        self.assertIn(("T1", "ask_without_yes"),
+                      [(e.get("task"), e.get("why")) for e in self.events()])
+        self.merged_ok("--yes")
+
+
 class TickCase(WatchCase):
     """hsk tick outside Herdr: HC_TERMINAL_ID unset, so workers start with --no-parent and owner tick."""
 

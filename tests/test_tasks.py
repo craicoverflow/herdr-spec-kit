@@ -2429,6 +2429,54 @@ class CardMergeCap(unittest.TestCase):
             self.assertIsNotNone(out, err)
             self.assertEqual(any("bad trial" in e for e in out["errors"]), bad, out["errors"])
 
+    def test_card_advice_caps_an_auto_line(self):
+        for advice in ("ask", "never"):
+            self.assertEqual(self.get("merge auto · verify check:c", advice),
+                             (advice, "check card c says %s" % advice))
+
+    def test_card_never_raises_the_line(self):
+        self.assertEqual(self.get("merge ask · verify check:c", "auto"), ("ask", None))
+        self.assertEqual(self.get("merge never · verify check:c", "ask"), ("never", None))
+        self.assertEqual(self.get("verify check:c", "auto"), ("never", None))
+
+    def test_missing_card_caps_at_ask(self):
+        self.assertEqual(self.get("merge auto · verify check:c", None),
+                         ("ask", "check card c is missing"))
+
+    def test_bad_advice_and_bad_name_cap_at_ask(self):
+        self.assertEqual(self.get("merge auto · verify check:c", "sometimes"),
+                         ("ask", "check card c has no valid merge_advice"))
+        for spec in ("../checks/c", "c 'open"):
+            merge, reason = self.get("merge auto · verify check:" + spec)
+            self.assertEqual(merge, "ask", spec)
+            self.assertIn("cannot read the check card", reason)
+
+    def test_trial_caps(self):
+        for trial, merge, reason in (
+                ("pass", "ask", "check passes before the change, proves nothing"),
+                ("unknown", "ask", "cannot evaluate"),
+                ("maybe", "ask", "cannot evaluate"),
+                ("fail", "auto", None)):
+            self.assertEqual(self.get("merge auto · verify check:c · trial " + trial),
+                             (merge, reason), trial)
+
+    def test_strictest_of_card_and_trial_wins(self):
+        self.assertEqual(self.get("merge auto · verify check:c · trial pass", "never"),
+                         ("never", "check card c says never"))
+
+    def test_pr_toml_still_tightens(self):
+        fx = self.fixture("merge auto · verify check:c", "ask")
+        gates = os.path.join(self.env["XDG_CONFIG_HOME"], "herdr-spec-kit", "gates")
+        os.makedirs(gates)
+        with open(os.path.join(gates, "pr.toml"), "w") as f:
+            f.write('[merge]\npolicy = "never"\n')
+        _, task, err = run("get", fx.path, "T1", env=self.env)
+        self.assertEqual((task["effective_merge"], task.get("effective_merge_reason")),
+                         ("never", None), err)
+
+    def test_no_check_no_cap(self):
+        self.assertEqual(self.get("merge auto · verify cmd:true · trial pass", None), ("auto", None))
+
 
 class Board(unittest.TestCase):
     SESSION ="99999999-2222-3333-4444-555555555555"
