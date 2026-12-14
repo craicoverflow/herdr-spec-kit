@@ -352,12 +352,13 @@ once on "still running"). Only agents the kit started are ended.
 
 ## Control room
 
-`mods/herdr-spec-kit-control-room/` is a Herdr mod: one run as a tab, the focused space's run first, with a
-chip per other live run.
+`mods/herdr-spec-kit-control-room/` is a Herdr mod: one run in a near full-screen dialog, the focused
+space's run first, with a chip per other live run.
 
 Install: `hsk mod install` links the folder into Herdr's mods and records which `python3` and `hsk` to call;
 `hsk coordinator` re-points that link when a plugin update moves the folder. Open:
-`herdr-app do tab.new '{"mod":"herdr-spec-kit-control-room"}'`.
+`herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'`, the command palette, or a key bound to
+`mod.open:herdr-spec-kit-control-room` in Herdr's `keys.json`.
 
 It shows:
 
@@ -367,6 +368,13 @@ It shows:
 - attempt trails: one chip per attempt (`tier:effort`, result, cost, triage class), start and duration on hover;
 - the ticker: the report's last 50 events, newest first. The tick's step record is hidden beside the line it
   repeats.
+
+Opening it starts a watcher (`watcher.js`): a copy of the mod in an empty window that Herdr keeps across
+restarts. Every 10 seconds it reads the live runs and posts a toast for each new needs-you row; a click
+opens the dialog on that run.
+
+On another connected machine it runs `hsk` there, the newest one in `~/.claude/plugins/cache`, through
+herdr-core. Nothing is installed on that machine beyond the plugin.
 
 It only reads `hsk runs` and `hsk report`, every 2 seconds while shown. It never runs a state-changing `hsk`
 or `tasks.py` command or writes to the run folder. Every action on the run is a sentence sent with `hc send`

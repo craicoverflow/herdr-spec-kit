@@ -157,7 +157,7 @@ to the configured argv as it is.
 
 ## Control room
 
-A Herdr tab that shows one run live:
+A near full-screen dialog in Herdr that shows one run live:
 
 - **The graph:** a box per task, left to right by its `needs`, framed by worker group.
 - **The needs-you bar:** what waits on you: a PR to merge, checks to fix, a blocked task's question, a paused
@@ -168,7 +168,8 @@ A Herdr tab that shows one run live:
 - **Ticker:** the run's last events, newest first.
 
 Install it once with `python3 <plugin>/skills/run/scripts/hsk.py mod install`, then open it with
-`herdr-app do tab.new '{"mod":"herdr-spec-kit-control-room"}'`. It only reads `hsk runs` and `hsk report`.
+`herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'`, a dialog over your work; a toast tells you
+when a run needs you. It only reads `hsk runs` and `hsk report`.
 Every action on a run is one sentence typed into the coordinator's terminal, so it needs a running
 coordinator. More in [docs/run.md](docs/run.md#control-room).
 

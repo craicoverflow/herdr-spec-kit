@@ -1,1 +1,6 @@
-{ "place": "none", "title": "Control room" }
+{
+  "place": "none",
+  "title": "Control room",
+  "overlay": { "kind": "dialog", "width": 0.95, "height": 0.92 },
+  "palette": [{ "title": "Control room", "command": "mod.open", "args": { "name": "herdr-spec-kit-control-room" }, "words": "herdr spec kit run graph" }]
+}

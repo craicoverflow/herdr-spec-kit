@@ -202,10 +202,52 @@ const inside = (path, folder) => path === folder || path.startsWith(`${folder}/`
 const parent = (path) => path.slice(0, path.lastIndexOf("/"));
 const latest = (runs, key) => runs.reduce((a, b) => ((b[key] ?? "") > (a[key] ?? "") ? b : a));
 
+// ---- machines: a report names terminals as its own machine does, Herdr prefixes another's
+
+const onMachine = (term, machine) => (term && machine && !term.includes("/") ? `${machine}/${term}` : term);
+
+/** `hsk runs` rows of `machine` (null: here), each with the `id` the app knows it by. */
+export function localRuns(runs, machine) {
+  return runs.map((run) => ({
+    ...run,
+    machine,
+    id: machine ? `${machine}:${run.tasks_file}` : run.tasks_file,
+    terms: run.terms.map((t) => onMachine(t, machine)),
+    coordinator: run.coordinator && { ...run.coordinator, term: onMachine(run.coordinator.term, machine) },
+  }));
+}
+
+/** A report read on `machine`, its terminals named as Herdr names them. */
+export function localReport(report, machine) {
+  if (!machine || report?.v !== 1) return report;
+  const { coordinator } = report.run;
+  return {
+    ...report,
+    run: { ...report.run, coordinator: coordinator && { ...coordinator, term: onMachine(coordinator.term, machine) } },
+    tasks: report.tasks.map((t) => ({ ...t, term: onMachine(t.term, machine) })),
+  };
+}
+
+/** Whether a run may need the person: it is live, and lists something or has an agent blocked. */
+export function wantsReport(run, terminals) {
+  if (!run.live) return false;
+  return run.needs_you > 0
+    || terminals.some((t) => run.terms.includes(t.address) && t.status === "blocked" && t.state !== "finished");
+}
+
+/** {rows, seen}: the rows of run `id` not yet told, and `seen` with exactly that run's rows now. */
+export function unseen(seen, id, rows) {
+  const had = new Set(seen);
+  return {
+    rows: rows.filter((row) => !had.has(row.key)),
+    seen: [...seen.filter((key) => !key.startsWith(`${id}|`)), ...rows.map((row) => row.key)],
+  };
+}
+
 /** The run a space shows, or null: a live one, else its last finished one. `terminals` and `panes`
- *  are shaped like Herdr's. Spaces on another machine have no run. */
+ *  are shaped like Herdr's. A space shows only its own machine's runs. */
 export function matchRun(space, runs, terminals, panes) {
-  if (space.machine) return null;
+  const own = runs.filter((r) => (r.machine ?? null) === (space.machine ?? null));
   const tabs = new Set(space.tabs.map((t) => t.id));
   const mine = panes.filter((p) => tabs.has(p.tab));
   const live = new Set(terminals.map((t) => t.address));
@@ -218,8 +260,8 @@ export function matchRun(space, runs, terminals, panes) {
     (run) => folders(run).some((f) => cwds.some((c) => inside(c, f))),
   ];
   const pools = [
-    [runs.filter((r) => r.live), "changed_at"],
-    [runs.filter((r) => !r.live && r.finished_at), "finished_at"],
+    [own.filter((r) => r.live), "changed_at"],
+    [own.filter((r) => !r.live && r.finished_at), "finished_at"],
   ];
   for (const [pool, when] of pools) {
     for (const rule of rules) {
@@ -232,8 +274,8 @@ export function matchRun(space, runs, terminals, panes) {
 
 /** The switcher's entries: the live runs other than the one shown. */
 export function others(runs, shown) {
-  return runs.filter((r) => r.live && r.tasks_file !== shown)
-    .map((r) => ({ tasks_file: r.tasks_file, label: r.title || r.key, needs_you: r.needs_you }));
+  return runs.filter((r) => r.live && (r.id ?? r.tasks_file) !== shown)
+    .map((r) => ({ id: r.id ?? r.tasks_file, tasks_file: r.tasks_file, label: r.title || r.key, needs_you: r.needs_you }));
 }
 
 /** "2h ago", for an ISO time and `now` in ms. */

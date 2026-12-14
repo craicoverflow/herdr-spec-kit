@@ -2074,10 +2074,10 @@ footer {
   <!-- MOD RECIPE -->
   <section class="wrap section-divider" id="mod" aria-labelledby="mod-heading">
     <h2 id="mod-heading">Mod recipe: the control room.<br>Watch a run as a graph, read-only.</h2>
-    <p>The control room is a Herdr mod that draws one herdr-spec-kit run as a dependency graph in its own tab. It only reads the run; each button types one sentence into the coordinator.</p>
+    <p>The control room is a Herdr mod that draws one herdr-spec-kit run as a dependency graph in a dialog over your work. It only reads the run; each button types one sentence into the coordinator.</p>
     <ol>
       <li>Install the plugin in Claude Code, then run <code>python3 &lt;plugin&gt;/skills/run/scripts/hsk.py mod install</code> once.</li>
-      <li>Open it: <code>herdr-app do tab.new '{"mod":"herdr-spec-kit-control-room"}'</code>.</li>
+      <li>Open it: <code>herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'</code>.</li>
       <li>Needs a running coordinator for the buttons. Requires <code>herdr-app</code>, <code>hc</code> and Python 3.9+.</li>
     </ol>
     <p>Full recipe and developer notes: <a href="https://github.com/craicoverflow/herdr-spec-kit/blob/main/docs/mod-recipe.md">docs/mod-recipe.md</a>.</p>

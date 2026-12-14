@@ -1,14 +1,15 @@
-// The control room: one herdr-spec-kit run as a dependency graph, in a Herdr tab. It reads through
-// `hsk runs` and `hsk report`, and never acts on the run: a needs-you button only types one fixed
+// The control room: one herdr-spec-kit run as a dependency graph, in a near full-screen dialog (or a
+// Herdr tab). It reads through `hsk runs` and `hsk report` on every connected machine, and never acts on the run: a needs-you button only types one fixed
 // sentence into the coordinator's terminal. A click on a task peeks at its agent over the tab, so the
-// selected tab never changes. `hsk mod install` links this folder into Herdr.
+// selected tab never changes. `hsk mod install` links this folder into Herdr. Opening it also starts
+// the watcher (watcher.js), which toasts what needs you while it is closed.
 //
 // Along the bottom, a ticker lists the run's last events.
 //
 // It shows the focused space's run. The header switches to another live run, until focus moves to
 // another space.
 //
-// Props: {tasks_file} starts on that run, as if chosen in the header. {fixture, fixture_prev?} draws a
+// Props: {watch: true} is the watcher. {tasks_file} starts on that run, as if chosen in the header. {fixture, fixture_prev?} draws a
 // report from a JSON file instead (screenshots). {fps: true} shows the frame monitor and keeps
 // panning, to measure the frame budget.
 
@@ -16,15 +17,17 @@ import { View, div, PathBuilder } from "gpui-kit";
 import { v_flex, InputState, Input } from "gpui-base";
 import { fps_monitor } from "gpui-fps";
 import {
-  exec, hc, readTextFile, home, window as appWindow, checking, theme, settings, fonts, panes, focused,
-  spaces, terminals, props, run, notify,
+  exec, hc, readTextFile, window as appWindow, checking, theme, settings, fonts, panes, focused,
+  spaces, terminals, props, run, notify, shared, setShared, closeOverlay,
 } from "herdr";
 import {
   MOD, graph, diff, matchRun, others, timeAgo, tabShown, hold, heldFlags, recount, costsAt, crossfade,
-  FLAG_MS, needsRows, rowKey, pruneSent, sentence, deliver, peekable, ticker,
+  FLAG_MS, needsRows, rowKey, pruneSent, sentence, deliver, peekable, ticker, localReport,
 } from "./model.js";
 import { layout, BOX, CHIP, fit, zoomAt } from "./layout.js";
 import { edgePath, strokePoints, dashPhase, DASH, PILL } from "./edges.js";
+import { ask, listRuns } from "./kit.js";
+import { startWatcher, watch, GOTO } from "./watcher.js";
 
 const EVERY = 2000;
 const NO_RUN = "No herdr-spec-kit run here.";
@@ -92,6 +95,12 @@ export default class ControlRoom extends View {
   init(_props, cx) {
     // A tab's props come from props(), not from init's argument.
     const given = props() ?? {};
+    this.watcher = Boolean(given.watch);
+    if (this.watcher) {
+      if (!checking()) watch(cx);
+      return;
+    }
+    this.overlay = given.overlay ?? null; // shown as a dialog
     this.forget();
     this.report = null;
     this.sent = {}; // needs-you rows sent or sending, by rowKey
@@ -109,12 +118,14 @@ export default class ControlRoom extends View {
     this.font = fonts().includes("IBM Plex Mono") ? "IBM Plex Mono" : settings().font_family;
     this.runs = null; // `hsk runs`, once read
     this.space = undefined; // the focused space's id
-    this.chosen = given.tasks_file ?? null; // picked over the space's run
-    this.file = undefined; // the tasks file shown; null for none
+    this.chosen = given.tasks_file ?? (this.overlay && shared(GOTO)) ?? null; // picked over the space's run
+    this.file = undefined; // the id of the run shown; null for none
     this.reading = false;
     this.retargeting = false;
     this.flow = cx.new(Flow);
     if (checking()) return;
+    if (this.overlay) setShared(GOTO, null);
+    if (!given.fixture) startWatcher();
     const tab = focused()?.tab;
     this.tab = panes().some((p) => p.mod === MOD && p.tab === tab) ? tab : null;
     cx.timer.every(1000, (cx) => this.tick(cx));
@@ -130,10 +141,6 @@ export default class ControlRoom extends View {
 
   // ---- reading
 
-  onScreen() {
-    return Boolean(appWindow()?.visible) && tabShown(panes(), focused()?.tab, this.tab);
-  }
-
   // ---- which run
 
   // A move to another space drops the run picked in the last one.
@@ -144,11 +151,11 @@ export default class ControlRoom extends View {
     this.space = space;
   }
 
-  // The tasks file to show, or null.
+  // The id of the run to show, or null.
   target() {
     if (this.chosen) return this.chosen;
     const space = spaces().find((s) => s.id === this.space);
-    return (space && matchRun(space, this.runs ?? [], terminals(), panes())?.tasks_file) ?? null;
+    return (space && matchRun(space, this.runs ?? [], terminals(), panes())?.id) ?? null;
   }
 
   // Drops the last run's report, so it never shows as this one's.
@@ -175,7 +182,8 @@ export default class ControlRoom extends View {
   // ---- reading
 
   onScreen() {
-    return Boolean(appWindow()?.visible) && tabShown(panes(), focused()?.tab, this.tab);
+    if (!appWindow()?.visible) return false;
+    return Boolean(this.overlay) || tabShown(panes(), focused()?.tab, this.tab);
   }
 
   poll(cx) {
@@ -196,35 +204,27 @@ export default class ControlRoom extends View {
 
   // True when the run to show changed while its report was being read.
   async read() {
-    const kit = await readTextFile(`${home()}/.config/herdr-app/data/${MOD}/kit.json`);
-    if (kit == null) {
-      this.message = "Run hsk mod install";
-      return false;
-    }
-    const { python, hsk } = JSON.parse(kit);
-    const ask = async (...args) => {
-      const r = await exec(python, [hsk, ...args]);
-      if (r.code !== 0) {
-        throw new Error(r.stderr.trim().split("\n").at(-1) || `hsk ${args[0]} exited ${r.code}`);
-      }
-      return JSON.parse(r.stdout);
-    };
-    const list = await ask("runs");
-    if (list.v !== 1) {
-      this.show(list); // draws as "Update herdr-spec-kit"
-      return false;
-    }
-    this.runs = list.runs;
+    const { runs, failed } = await listRuns();
+    this.runs = runs;
     this.follow();
     const file = this.target();
     if (file !== this.file) this.switchTo(file);
+    // Why the focused space's machine gave no runs.
+    const space = spaces().find((s) => s.id === this.space);
+    const why = failed[space?.machine ?? ""];
     if (!file) {
-      this.message = NO_RUN;
+      if (why?.old) this.show(why.old); // draws as "Update herdr-spec-kit"
+      else this.message = why?.error ?? NO_RUN;
       return false;
     }
-    const report = await ask("report", file);
+    const found = runs.find((r) => r.id === file);
+    if (!found) {
+      this.message = why?.error ?? NO_RUN;
+      return false;
+    }
+    const report = await ask(found.machine, "report", found.tasks_file);
     if (this.file !== file) return true;
-    this.show(report);
+    this.show(localReport(report, found.machine));
     return false;
   }
 
@@ -397,6 +397,7 @@ export default class ControlRoom extends View {
 
   // Each second: the space, the running timers, and dashes that stopped while the tab was hidden.
   tick(cx) {
+    if (this.watcher) return;
     this.follow(); // also while hidden, so a visit to another space drops the chosen run
     if (!this.onScreen()) return;
     if (this.ticking) this.refresh(cx);
@@ -570,7 +571,7 @@ export default class ControlRoom extends View {
     const { finished } = this.scene ?? {};
     const rest = others(this.runs ?? [], this.file);
     const deaf = this.report?.v === 1 && !live;
-    if (!finished && !rest.length && !deaf) return null;
+    if (!finished && !rest.length && !deaf && !this.overlay) return null;
     return div().flex().flex_wrap().items_center().gap(8).w_full().px(12).py(6)
       .border_b(1).border_color(t.border).text_size(12)
       .when(this.report?.run, (el) => el.child(div().font_weight(600).text_color(t.foreground)
@@ -579,13 +580,15 @@ export default class ControlRoom extends View {
         .child(`finished ${timeAgo(finished, Date.now())}`)))
       .when(deaf, (el) => el.child(div().px(8).py(2).rounded(6).bg(STATUS.amber[0])
         .text_color(SITE.box).font_weight(600).child("coordinator not running")))
-      .when(rest.length, (el) => el.child(div().ml_auto().text_color(t.muted).child("Other runs")))
-      .children(rest.map((run) => div().id(`run-${run.tasks_file}`).flex().items_center().gap(6)
+      .child(div().ml_auto().text_color(t.muted).child(rest.length ? "Other runs" : ""))
+      .children(rest.map((run) => div().id(`run-${run.id}`).flex().items_center().gap(6)
         .px(8).py(2).rounded(6).bg(t.surface).border(1).border_color(t.border).cursor_pointer()
         .text_color(t.foreground).child(run.label)
         .when(run.needs_you > 0, (el) => el.child(div().px(5).rounded(8).bg(STATUS.amber[0])
           .text_color(SITE.box).font_weight(600).child(String(run.needs_you))))
-        .on_click((_e, cx) => this.choose(run.tasks_file, cx))));
+        .on_click((_e, cx) => this.choose(run.id, cx))))
+      .when(this.overlay, (el) => el.child(this.button("close", "✕", false, "Close (Esc)",
+        () => closeOverlay(this.overlay))));
   }
 
   button(id, label, off, tooltip, onClick) {
@@ -657,6 +660,18 @@ export default class ControlRoom extends View {
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.text))));
   }
 
+  // A toast clicked while the dialog is open.
+  takeGoto(cx) {
+    const id = this.overlay && !checking() ? shared(GOTO) : null;
+    if (!id) return;
+    cx.spawn(async (cx) => {
+      await cx.sleep(0); // not while drawing
+      if (shared(GOTO) !== id) return;
+      setShared(GOTO, null);
+      this.choose(id, cx);
+    });
+  }
+
   // Herdr's live data redraws the tab, so a change of space or of its terminals shows here.
   watchSpace(cx) {
     if (this.runs == null || this.retargeting) return;
@@ -671,6 +686,8 @@ export default class ControlRoom extends View {
   }
 
   render(cx) {
+    if (this.watcher) return div();
+    this.takeGoto(cx);
     this.watchSpace(cx);
     const { live, rows } = this.needs();
     const header = this.header(live);

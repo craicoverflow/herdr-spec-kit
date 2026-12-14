@@ -1,6 +1,7 @@
 # Mod recipe: the control room
 
-The control room is a Herdr mod that draws one herdr-spec-kit run as a dependency graph in its own tab.
+The control room is a Herdr mod that draws one herdr-spec-kit run as a dependency graph in a dialog over
+your work.
 It reads the run and never changes it.
 
 ## What you need
@@ -19,17 +20,30 @@ It reads the run and never changes it.
 
    This links `mods/herdr-spec-kit-control-room` into Herdr.
 
-2. Open it in a new tab:
+2. Open it, as a near full-screen dialog (also in the command palette, as **Control room**):
 
    ```sh
-   herdr-app do tab.new '{"mod":"herdr-spec-kit-control-room"}'
+   herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'
    ```
+
+3. For a shortcut that opens and closes it, add this to `"global"` in `~/.config/herdr-app/keys.json`
+   (any free key will do):
+
+   ```json
+   "cmd-shift-s": "mod.open:herdr-spec-kit-control-room"
+   ```
+
+Open it once after installing: that also starts the watcher behind the toasts.
 
 ## What it shows
 
 - **Graph:** one box per task, with its status and dependencies.
 - **Needs you:** a task waiting on you gets a button. Pressing it types one fixed sentence into the
   coordinator's terminal.
+- **Toasts:** when a run starts needing you while the control room is closed, a toast shows bottom
+  right. Click it to open the control room on that run.
+- **Other machines:** runs on every machine Herdr is connected to, where the plugin is installed. A
+  space shows its own machine's run.
 - **Peek:** click a task with a live agent to see that agent's screen. The selected tab does not change.
 - **Attempt trails:** one chip per attempt, with its tier and effort, result, cost and triage class.
   Hover a chip for its start time and duration.

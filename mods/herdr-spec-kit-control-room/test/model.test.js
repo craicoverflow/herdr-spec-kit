@@ -154,7 +154,7 @@ test("others lists the live runs not shown, each with its needs-you count", () =
   const a = run("a", { title: "Alpha", needs_you: 2 });
   const b = run("b", { title: null, needs_you: 0 });
   const done = run("done", { live: false, needs_you: 1 });
-  assert.deepEqual(others([a, b, done], b.tasks_file), [{ tasks_file: a.tasks_file, label: "Alpha", needs_you: 2 }]);
+  assert.deepEqual(others([a, b, done], b.tasks_file), [{ id: a.tasks_file, tasks_file: a.tasks_file, label: "Alpha", needs_you: 2 }]);
   assert.deepEqual(others([a, b], a.tasks_file).map((r) => r.label), ["b"]);
 });
 
