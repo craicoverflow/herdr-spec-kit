@@ -827,6 +827,33 @@ class Ready(WatchCase):
         self.assertEqual(self.watch("--once")["event"], "pending")
 
 
+class CardReady(WatchCase):
+    """The `ready` event's effective_merge is capped by the check card and the trial."""
+
+    records, ready = Ready.records, Ready.ready
+
+    def check_line(self, advice, extra=""):
+        kb = os.path.join(self.e.root, "kb")
+        write(os.path.join(kb, "checks", "c.md"),
+              "---\ntype: check\nstatus: approved\nrun: c.sh\nmerge_advice: %s\n---\n" % advice)
+        self.e.env["HSK_CONFIG_JSON"] = json.dumps({"kb": {"dir": kb}})
+        self.tasksfile([waiting(1, "done") + " · merge auto · verify check:c" + extra])
+        self.records(1)
+
+    def test_card_that_says_ask_caps_ready(self):
+        self.check_line("ask")
+        self.assertEqual(self.watch("--once"), self.ready(1, policy="ask"))
+        self.assertEqual([e["effective_merge"] for e in self.events() if e.get("event") == "ready"], ["ask"])
+
+    def test_trial_pass_caps_ready(self):
+        self.check_line("auto", " · trial pass")
+        self.assertEqual(self.watch("--once"), self.ready(1, policy="ask"))
+
+    def test_trial_fail_leaves_auto(self):
+        self.check_line("auto", " · trial fail")
+        self.assertEqual(self.watch("--once"), self.ready(1, policy="auto"))
+
+
 class MainCi(WatchCase):
     """after_merge main_ci: `merged` waits for green checks on the merge commit."""
 

@@ -34,7 +34,7 @@ overrides the forge's rules. With `[checks] on_fail = "ask"`, every `checks_fail
 
 Ready: a `done` task's PR whose checks pass on the current head and whose approval is satisfied (pr.toml's
 `[approval] require`: "forge" waits for `approved`, "none" does not) emits `ready` with the task's
-`effective_merge`, once per head SHA (`ready_notified_sha`), for every policy; the PR stays watched for `merged`.
+`effective_merge` (capped by `tasks.merge_cap`), once per head SHA (`ready_notified_sha`), for every policy; the PR stays watched for `merged`.
 
 Merge queue: after `hsk merge` enqueues a PR (stage `queued`), the summary carries its queue entry (state,
 position, eta) and a `RemovedFromMergeQueueEvent` after the last push emits `dequeued`, once per head SHA,
@@ -922,7 +922,8 @@ class Watch:
         self.run_on_ready(t, w, pr, sha, settings)
         if w.get("ready_notified_sha") == sha or not approval_satisfied(snap, settings["approval"]):
             return None
-        policy = tasks.effective_merge(t.get("merge"), settings["merge"]["policy"])
+        cap = tasks.merge_cap(self.tf, t)[0]
+        policy = tasks.effective_merge(t.get("merge"), settings["merge"]["policy"], cap)
         self.log(t, event="ready", sha=sha, effective_merge=policy)
         return ({"event": "ready", "task": t.id, "pr": pr, "sha": sha, "effective_merge": policy},
                 {"ready_notified_sha": sha})
