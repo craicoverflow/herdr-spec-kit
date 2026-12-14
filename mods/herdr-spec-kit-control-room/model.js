@@ -68,6 +68,16 @@ function node(task, now, unlocked) {
   };
 }
 
+/** What a task's hover card says. `tip` is peekable()'s, for a task with no live agent. A report
+ *  from an older kit has no summary. */
+export function card(task, tip = null) {
+  return {
+    heading: [task.id, task.title].filter(Boolean).join(" · "),
+    summary: task.summary ?? null,
+    note: tip,
+  };
+}
+
 // The pill of a task with a PR. `url` is null unless it is a web address: `open` would run a file.
 function prPill(task) {
   if (!task.pr) return null;

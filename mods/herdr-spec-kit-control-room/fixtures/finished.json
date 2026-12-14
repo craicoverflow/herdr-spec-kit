@@ -34,6 +34,7 @@
   {
    "id": "T1",
    "title": "Example task 1",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "done",
@@ -67,6 +68,7 @@
   {
    "id": "T2",
    "title": "Example task 2",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "accepted",
@@ -106,6 +108,7 @@
   {
    "id": "T3",
    "title": "Example task 3",
+   "summary": null,
    "tier": "sonnet",
    "effort": "medium",
    "status": "done",

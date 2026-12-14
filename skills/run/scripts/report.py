@@ -126,6 +126,11 @@ def title(tf, t):
     return None if text is None else tasks.brief_title(text)
 
 
+def summary(tf, t):
+    text = read_text(tf.brief_path(t))
+    return None if text is None else tasks.brief_summary(text)
+
+
 def last_handoff_line(tf, t):
     lines = [x.strip() for x in (read_text(tf.handoff_path(t)) or "").splitlines() if x.strip()]
     return lines[-1] if lines else None
@@ -186,7 +191,8 @@ def task_list(tf, events, sidecars):
     out = []
     for t in tf.tasks():
         cost, pct = tasks.live_cost(tf, t, dollars, seen)
-        out.append({"id": t.id, "title": title(tf, t), "tier": t.get("tier") or None,
+        out.append({"id": t.id, "title": title(tf, t), "summary": summary(tf, t),
+                    "tier": t.get("tier") or None,
                     "effort": t.get("effort") or None, "status": t.get("status") or "pending",
                     "worker": t.get("worker") or None, "needs": needs(tf, t), "pr": t.get("pr") or None,
                     "pr_number": pr_number(t.get("pr")), "pr_state": pr_state(t, sidecars[t.id]), "merge": merge_policy(tf, t),

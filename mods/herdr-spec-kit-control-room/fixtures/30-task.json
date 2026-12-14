@@ -90,6 +90,7 @@
   {
    "id": "T1",
    "title": "Example task 1",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "done",
@@ -123,6 +124,7 @@
   {
    "id": "T2",
    "title": "Example task 2",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "done",
@@ -156,6 +158,7 @@
   {
    "id": "T3",
    "title": "Example task 3",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "accepted",
@@ -195,6 +198,7 @@
   {
    "id": "T4",
    "title": "Example task 4",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "done",
@@ -246,6 +250,7 @@
   {
    "id": "T5",
    "title": "Example task 5",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "done",
@@ -285,6 +290,7 @@
   {
    "id": "T6",
    "title": "Example task 6",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "done",
@@ -318,6 +324,7 @@
   {
    "id": "T7",
    "title": "Example task 7",
+   "summary": null,
    "tier": "sonnet",
    "effort": "medium",
    "status": "running",
@@ -376,6 +383,7 @@
   {
    "id": "T8",
    "title": "Example task 8",
+   "summary": null,
    "tier": "sonnet",
    "effort": "medium",
    "status": "running",
@@ -425,6 +433,7 @@
   {
    "id": "T9",
    "title": "Example task 9",
+   "summary": null,
    "tier": "sonnet",
    "effort": "medium",
    "status": "running",
@@ -474,6 +483,7 @@
   {
    "id": "T10",
    "title": "Example task 10",
+   "summary": null,
    "tier": "sonnet",
    "effort": "medium",
    "status": "running",
@@ -523,6 +533,7 @@
   {
    "id": "T11",
    "title": "Example task 11",
+   "summary": null,
    "tier": "sonnet",
    "effort": "medium",
    "status": "running",
@@ -572,6 +583,7 @@
   {
    "id": "T12",
    "title": "Example task 12",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "waiting",
@@ -611,6 +623,7 @@
   {
    "id": "T13",
    "title": "Example task 13",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "blocked",
@@ -650,6 +663,7 @@
   {
    "id": "T14",
    "title": "Example task 14",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "blocked",
@@ -698,6 +712,7 @@
   {
    "id": "T15",
    "title": "Example task 15",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",
@@ -732,6 +747,7 @@
   {
    "id": "T16",
    "title": "Example task 16",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",
@@ -766,6 +782,7 @@
   {
    "id": "T17",
    "title": "Example task 17",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",
@@ -795,6 +812,7 @@
   {
    "id": "T18",
    "title": "Example task 18",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",
@@ -829,6 +847,7 @@
   {
    "id": "T19",
    "title": "Example task 19",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",
@@ -858,6 +877,7 @@
   {
    "id": "T20",
    "title": "Example task 20",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",
@@ -887,6 +907,7 @@
   {
    "id": "T21",
    "title": "Example task 21",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",
@@ -921,6 +942,7 @@
   {
    "id": "T22",
    "title": "Example task 22",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",
@@ -950,6 +972,7 @@
   {
    "id": "T23",
    "title": "Example task 23",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",
@@ -979,6 +1002,7 @@
   {
    "id": "T24",
    "title": "Example task 24",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",
@@ -1013,6 +1037,7 @@
   {
    "id": "T25",
    "title": "Example task 25",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",
@@ -1042,6 +1067,7 @@
   {
    "id": "T26",
    "title": "Example task 26",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",
@@ -1071,6 +1097,7 @@
   {
    "id": "T27",
    "title": "Example task 27",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",
@@ -1105,6 +1132,7 @@
   {
    "id": "T28",
    "title": "Example task 28",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",
@@ -1134,6 +1162,7 @@
   {
    "id": "T29",
    "title": "Example task 29",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",
@@ -1163,6 +1192,7 @@
   {
    "id": "T30",
    "title": "Example task 30",
+   "summary": null,
    "tier": "haiku",
    "effort": "low",
    "status": "pending",

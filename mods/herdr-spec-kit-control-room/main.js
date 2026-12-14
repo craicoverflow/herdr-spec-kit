@@ -22,7 +22,7 @@ import {
 } from "herdr";
 import {
   MOD, graph, diff, matchRun, others, timeAgo, tabShown, hold, heldFlags, recount, costsAt, crossfade,
-  FLAG_MS, needsRows, rowKey, pruneSent, sentence, deliver, peekable, ticker, localReport,
+  FLAG_MS, needsRows, rowKey, pruneSent, sentence, deliver, peekable, ticker, localReport, card,
 } from "./model.js";
 import { layout, BOX, CHIP, fit, zoomAt } from "./layout.js";
 import { edgePath, strokePoints, dashPhase, DASH, PILL } from "./edges.js";
@@ -31,6 +31,7 @@ import { startWatcher, watch, GOTO } from "./watcher.js";
 
 const EVERY = 2000;
 const NO_RUN = "No herdr-spec-kit run here.";
+const CARD = 340; // a hover card's width
 const FRAME = 33; // moving dashes and counts, about 30 fps
 const EASE = 300; // a box's change of colour
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -248,6 +249,7 @@ export default class ControlRoom extends View {
   }
 
   forget() {
+    this.hover = null; // the id of the task under the pointer
     this.held = undefined; // unlocked! and lit edges, until when
     this.counts = {}; // cost count-ups
     this.tints = {}; // each box's two colour layers
@@ -530,7 +532,7 @@ export default class ControlRoom extends View {
     const fg = this.scene.finished ? SITE.dim : dark ? t.foreground : SITE.fg;
     const dim = dark ? t.muted : SITE.dim;
     const id = `${this.report.run?.key}-${node.id}`;
-    const { term, tip } = peekable(node.task, live);
+    const { term } = peekable(node.task, live);
     const tint = this.tints[node.id];
     const whole = () => block(0, 0, at.w * z, at.h * z).rounded(10 * z);
     const [border, fill, width] = STATUS[tint.base];
@@ -540,7 +542,11 @@ export default class ControlRoom extends View {
       el.id(`${id}-${part}`).opacity(tint.top ? 1 : 0).transition("opacity", EASE);
     return block(view.x + at.x * z, view.y + at.y * z, at.w * z, at.h * z).id(id)
       .when(term, (el) => el.cursor_pointer().on_click(() => { if (!this.panned) this.peek(term); }))
-      .when(tip, (el) => el.tooltip(tip))
+      .on_hover((over, cx) => {
+        if (over) this.hover = node.id;
+        else if (this.hover === node.id) this.hover = null;
+        cx.notify();
+      })
       .child(whole().border(width * z).border_color(border).bg(fill))
       // The new fill stops inside its border: GPUI paints a faded fill under the border too, which
       // darkens it half-way.
@@ -556,6 +562,31 @@ export default class ControlRoom extends View {
         .text_color(SITE.sky).frames(SPIN, 90)))
       .when(node.chips.length, (el) => el.child(this.trail(node, id, dim, z)))
       .when(node.pill, (el) => el.child(this.prPill(node.pill, z)));
+  }
+
+  // The hovered task's title and purpose, under its box in the canvas's top half and over it in the
+  // bottom half. Drawn at one size, so it reads at any zoom.
+  hoverCard(g, placed, view, live) {
+    const node = g.nodes.find((n) => n.id === this.hover);
+    if (!node) return null;
+    const t = theme();
+    const at = placed.boxes[node.id];
+    const z = view.zoom;
+    const height = this.size?.height ?? 0;
+    const top = view.y + at.y * z;
+    const bottom = view.y + (at.y + at.h) * z;
+    const below = (top + bottom) / 2 < height / 2;
+    const left = Math.max(8, Math.min(view.x + at.x * z, (this.size?.width ?? CARD) - CARD - 8));
+    const { heading, summary, note } = card(node.task, peekable(node.task, live).tip);
+    const text = (size, color, value) => div().w_full().whitespace_normal().text_size(size)
+      .line_height(`${size * 1.45}px`).text_color(color).child(value);
+    return v_flex().absolute().left(left).w(CARD).gap(6).px(12).py(10).rounded(8)
+      .bg(t.popover).border(1).border_color(t.border)
+      .when(below, (el) => el.top(bottom + 8))
+      .when(!below, (el) => el.bottom(height - top + 8))
+      .child(text(13, t.foreground, heading).font_weight(600))
+      .when(summary, (el) => el.child(text(12, t.foreground, summary)))
+      .when(note, (el) => el.child(text(11, t.muted, note)));
   }
 
   notice(g) {
@@ -731,6 +762,7 @@ export default class ControlRoom extends View {
         .children(g.nodes.map((node) => this.box(node, placed.boxes[node.id], view, live)))
         .children(paths.filter(([edge]) => edge.dashed)
           .map(([edge, path]) => this.pill(edge, path, view))))
+      .when(placed && view && this.hover, (el) => el.child(this.hoverCard(g, placed, view, live)))
       // Over the graph when there is one (a failed read keeps the last drawing), else in the middle.
       .when(notice, (el) => el.child(div().absolute().left(12).bottom(12).right(12)
         .when(!placed, (x) => x.top(12).flex().items_center().justify_center())

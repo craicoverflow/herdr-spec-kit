@@ -1049,6 +1049,12 @@ def brief_title(text):
     return m.group(1).strip() if m else None
 
 
+def brief_summary(text):
+    """The paragraph under a brief's heading (what the task delivers and why), or None."""
+    m = re.search(r"^# T\d+:.*\n\s*\n((?:(?!#|Follow ).*\S.*(?:\n|\Z))+)", text, re.M)
+    return " ".join(m.group(1).split()) if m else None
+
+
 def brief_size(text):
     m = re.search(r"Size:\s*(XS|S|M|L|XL)\b", text)
     return m.group(1) if m else None

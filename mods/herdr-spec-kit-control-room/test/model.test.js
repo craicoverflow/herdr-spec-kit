@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { graph, diff, matchRun, others, timeAgo, tabShown, peekable, MOD } from "../model.js";
+import { card, graph, diff, matchRun, others, timeAgo, tabShown, peekable, MOD } from "../model.js";
 
 const load = (name) => JSON.parse(readFileSync(new URL(`../fixtures/${name}.json`, import.meta.url)));
 const FIXTURES = ["empty", "mockup", "mockup-prev", "30-task", "finished", "paused"];
@@ -206,4 +206,11 @@ test("a task with a PR has a pill, which opens only a web address", () => {
   assert.deepEqual(pill(url, 87), { label: "PR #87", url });
   assert.deepEqual(pill("/tmp/example/run.command", null), { label: "PR", url: null });
   assert.equal(pill(null, null), null);
+});
+
+test("a hover card names the task and says what it is for", () => {
+  assert.deepEqual(card({ id: "T3", title: "Add the report", summary: "Writes it, so that it shows." }),
+    { heading: "T3 · Add the report", summary: "Writes it, so that it shows.", note: null });
+  assert.deepEqual(card({ id: "T3", title: null }, "no handoff yet"),
+    { heading: "T3", summary: null, note: "no handoff yet" });
 });

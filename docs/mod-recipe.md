@@ -44,6 +44,7 @@ Open it once after installing: that also starts the watcher behind the toasts.
   right. Click it to open the control room on that run.
 - **Other machines:** runs on every machine Herdr is connected to, where the plugin is installed. A
   space shows its own machine's run.
+- **Hover:** a task's title and what it is meant to deliver, from its brief.
 - **Peek:** click a task with a live agent to see that agent's screen. The selected tab does not change.
 - **Attempt trails:** one chip per attempt, with its tier and effort, result, cost and triage class.
   Hover a chip for its start time and duration.

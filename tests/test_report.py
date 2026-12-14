@@ -137,7 +137,7 @@ RUNNING_HERE = ("repo . · tier haiku · effort low · gate cmd:true · status r
 RUN_KEYS = {"key", "title", "tasks_file", "spec", "paused", "pause_why", "budget", "cost", "coordinator", "live",
             "changed_at", "finished_at"}
 GROUP_KEYS = {"worker", "worktree", "branch", "pr", "pr_number", "pr_state"}
-TASK_KEYS = {"id", "title", "tier", "effort", "status", "worker", "needs", "pr", "pr_number", "pr_state", "merge",
+TASK_KEYS = {"id", "title", "summary", "tier", "effort", "status", "worker", "needs", "pr", "pr_number", "pr_state", "merge",
              "merged", "verified", "term", "started", "ctx_pct", "cost", "waiting_on", "triage", "attempts",
              "last_handoff_line"}
 ATTEMPT_KEYS = {"tier", "effort", "result", "cost", "started", "ended", "triage"}

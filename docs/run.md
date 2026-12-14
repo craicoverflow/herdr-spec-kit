@@ -364,6 +364,7 @@ It shows:
 
 - the graph: tasks left to right by `needs`, framed by worker group, with a PR pill that opens the PR;
 - the needs-you bar: the report's `needs_you` rows, and any worker Herdr sees at a permission dialog;
+- hover card: a task's title and the opening paragraph of its brief;
 - peek: a click on a task with a live agent (or `Show agent`) opens it over the tab;
 - attempt trails: one chip per attempt (`tier:effort`, result, cost, triage class), start and duration on hover;
 - the ticker: the report's last 50 events, newest first. The tick's step record is hidden beside the line it
