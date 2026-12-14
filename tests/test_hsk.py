@@ -50,7 +50,9 @@ class Env:
         write(os.path.join(self.bin, "claude"), "#!/bin/sh\nexit 0\n", 0o755)
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("HSK", "HC_", "HERDR_", "CLAUDE", "ANTHROPIC"))}
-        self.env.update(XDG_STATE_HOME=self.state, CLAUDE_CONFIG_DIR=self.claude, HSK_CONFIG=self.conf,
+        # HOME too: a planner's start creates the default KB folder under it. A subfolder, so the
+        # temp repos stay outside it.
+        self.env.update(HOME=os.path.join(self.root, "home"), XDG_STATE_HOME=self.state, CLAUDE_CONFIG_DIR=self.claude, HSK_CONFIG=self.conf,
                         HSK_WORKTREES=self.worktrees,
                         PATH=self.bin + os.pathsep + os.environ.get("PATH", ""),
                         CLAUDE_CODE_SESSION_ID=COORD)
@@ -602,6 +604,48 @@ class ApproveCards(unittest.TestCase):
         code, _, err = self.approve()
         self.assertEqual(code, 0, err)
         self.assertIn("status: draft", self.texts()[1])
+
+
+class PlannerKb(unittest.TestCase):
+    """The planner writes draft check cards into the KB, which is outside its folder: --add-dir."""
+
+    def setUp(self):
+        self.e = Env(self)
+        self.kb = os.path.join(self.e.root, "kb")
+        self.e.config('[kb]\ndir = "%s"\n' % self.kb)
+
+    def argv(self, role, *extra):
+        code, r, err = self.e.hsk("argv", "--role", role, "--run", "x", "--prompt", "Plan it", *extra)
+        self.assertEqual(code, 0, err)
+        return r["argv"]
+
+    def assert_added(self, argv):
+        i = argv.index("--add-dir")
+        self.assertEqual(argv[i - 1], os.path.join(self.e.bin, "claude"))
+        self.assertEqual(argv[i + 1], self.kb)
+        self.assertTrue(argv[i + 2].startswith("-"), argv[i + 2])
+        self.assertEqual(argv[-1], "Plan it")
+        self.assertEqual(argv.count("--add-dir"), 1)
+        self.assertTrue(os.path.isdir(os.path.join(self.kb, "checks")))
+
+    def test_planner_may_write_the_kb(self):
+        self.assert_added(self.argv("planner"))
+
+    def test_without_a_tool_list_an_option_still_follows(self):
+        self.e.config('[kb]\ndir = "%s"\n[lean.planner]\ntools = false\n' % self.kb)
+        argv = self.argv("planner")
+        self.assertNotIn("--tools", argv)
+        self.assert_added(argv)
+
+    def test_other_roles_are_unchanged(self):
+        for role in ("spec", "plan-review", "worker", "triage"):
+            extra = ["--model", "haiku"] if role == "worker" else []
+            self.assertNotIn("--add-dir", self.argv(role, *extra), role)
+        self.assertFalse(os.path.exists(self.kb))
+
+    def test_another_cli_gets_nothing(self):
+        self.e.config('[kb]\ndir = "%s"\n[planner]\nargv = ["agent", "--model", "gpt-5.6-sol-medium"]\n' % self.kb)
+        self.assertNotIn("--add-dir", self.argv("planner"))
 
 
 class Windows(unittest.TestCase):

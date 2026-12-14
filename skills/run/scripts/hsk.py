@@ -159,6 +159,18 @@ def base_argv(cfg, role, model=None, effort=None, round_=None):
     raise Fail("unknown role %r" % role)
 
 
+def allow_kb(cfg, argv):
+    """Let the planner write draft check cards: the KB is outside its folder. --add-dir takes every value
+    up to the next option, so it goes right after the program, never last where it would take the prompt."""
+    try:
+        kb = os.path.abspath(tasks.profiles.kb_dir(cfg.data))
+        os.makedirs(os.path.join(kb, "checks"), exist_ok=True)
+    except (tasks.profiles.Error, OSError) as e:
+        raise kitconfig.ConfigError("[kb] dir: %s" % e)
+    at = adapters.program_index(argv) + 1
+    argv[at:at] = ["--add-dir", kb]
+
+
 def make_argv(cfg, role, key, prompt, model=None, effort=None, round_=None, task=None, drafts=None,
               settings=None, session=None, register=True, env_extra=None, resume=None, code_mode=False):
     """Build an agent's argv and register its session. Returns a dict with argv, session, program."""
@@ -193,6 +205,8 @@ def make_argv(cfg, role, key, prompt, model=None, effort=None, round_=None, task
                                     extra_args=extra, code_mode=code_mode)
     except adapters.AdapterError as e:
         raise kitconfig.ConfigError(str(e))
+    if role == "planner" and prog == "claude":
+        allow_kb(cfg, argv)
     model_used = info.get("model")
     if register and not resume:
         ledger.open_window(key)
