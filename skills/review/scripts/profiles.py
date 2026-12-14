@@ -15,6 +15,9 @@ A check card is <kb>/checks/<name>.md with `type: check`; <kb> is `[kb] dir` in 
 repo+path, repo (card without paths), then possible (shares a tag only). --repo also takes a
 folder, resolved from its `origin` remote.
 
+Each match carries its `evidence` from <kb>/history.jsonl, a `level` and a merge `advice`. Evidence
+only lowers the card's `merge_advice`.
+
 Exit codes: 0 ok, 1 usage error or unreadable spec/config.
 """
 
@@ -29,6 +32,7 @@ import urllib.parse
 DEFAULT_CONFIG = "~/.config/herdr-spec-kit/config.toml"
 DEFAULT_KB = "~/.config/herdr-spec-kit/kb"
 RANKS = ("repo+path", "repo", "possible")
+MERGE = ("never", "ask", "auto")
 SECTIONS = ("Spec", "Review", "Plan", "Build")
 
 
@@ -303,6 +307,71 @@ def match_cards(found, repo, paths, tags):
     return sorted(hits, key=lambda c: (RANKS.index(c["rank"]), c["name"]))
 
 
+def history(kb):
+    """The rows of <kb>/history.jsonl, skipping blank and malformed lines."""
+    path = os.path.join(kb, "history.jsonl")
+    try:
+        with open(path, "rb") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise Error("cannot read %s: %s" % (path, e))
+    rows = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def evidence(kb, card_name):
+    """The card's track record. A task is proven by a `before` fail and an `after` pass."""
+    rows = [r for r in history(kb) if r.get("card") == card_name]
+    seen = {("before", "fail"): set(), ("after", "pass"): set()}
+    for r in rows:
+        key = (r.get("phase"), r.get("result"))
+        if key in seen:
+            seen[key].add(json.dumps([r.get(k) for k in ("tasks_file", "task", "pr")]))
+    kinds = [(r.get("phase"), r.get("result")) for r in rows]
+    after = [result for phase, result in kinds if phase == "after" and result in ("pass", "fail")]
+    return {"runs": len(rows),
+            "before_fail": kinds.count(("before", "fail")),
+            "after_pass": after.count("pass"),
+            "after_fail": after.count("fail"),
+            "unknown": sum(result == "unknown" for _, result in kinds),
+            "proven_tasks": len(seen["before", "fail"] & seen["after", "pass"]),
+            "last5_fail": after[-5:].count("fail")}
+
+
+def level(ev):
+    return "proven" if ev["proven_tasks"] else "approved, unproven"
+
+
+def advice(card, ev, verified_edge):
+    """The card's merge_advice, lowered to `ask` when `auto` is not earned."""
+    said = card["merge_advice"]
+    if said == "never":
+        return {"merge": "never", "reason": "card says never"}
+    why = []
+    if said != "auto":
+        why.append("card says ask" if said in MERGE else "card has no valid merge_advice")
+    else:
+        if not ev["proven_tasks"]:
+            why.append("card is not proven")
+        if not verified_edge:
+            why.append("no later task needs this one @verified")
+    if ev["last5_fail"]:
+        why.append("%d fail in the last 5 after-merge runs" % ev["last5_fail"])
+    if why:
+        return {"merge": "ask", "reason": "; ".join(why)}
+    return {"merge": "auto",
+            "reason": "card says auto, is proven and a later task needs this one @verified"}
+
+
 def split_list(value):
     return [v.strip() for v in (value or "").split(",") if v.strip()]
 
@@ -341,6 +410,9 @@ def main(argv=None):
                 raise Error("give --repo REPO and --paths a,b")
             out = match_cards(cards(kb_dir(config)), resolve_repo(args.repo, cwd),
                               split_list(args.paths), split_list(args.tags))
+            for c in out:
+                ev = evidence(kb_dir(config), c["name"])
+                c.update(evidence=ev, level=level(ev), advice=advice(c, ev, args.verified_edge))
             print(json.dumps(out, indent=2))
             return 0
         profiles = discover(profile_dirs(config, cwd))
