@@ -104,7 +104,8 @@ A failed fix round blocks; it never retries, triages or escalates.
 ## Merging
 
 `ready` means the PR is green and approved as `pr.toml` asks. Act on its `effective_merge`; never work it
-out yourself:
+out yourself. When the event has `merge_reason`, the check card or its pre-merge trial lowered the merge:
+tell the person why.
 
 - `auto`: `hsk merge <file> T<n>`.
 - `ask`: tell the person the PR is ready and ask whether to merge it. Only on their explicit yes,

@@ -35,6 +35,8 @@ overrides the forge's rules. With `[checks] on_fail = "ask"`, every `checks_fail
 Ready: a `done` task's PR whose checks pass on the current head and whose approval is satisfied (pr.toml's
 `[approval] require`: "forge" waits for `approved`, "none" does not) emits `ready` with the task's
 `effective_merge` (capped by `tasks.merge_cap`), once per head SHA (`ready_notified_sha`), for every policy; the PR stays watched for `merged`.
+When a cap lowered it, the event also has `merge_reason`. Before the first `ready` of a `verify check:` task
+the card runs once with `--phase before` (at most 300 s), recorded as `trial` and in a `trial` event.
 
 Merge queue: after `hsk merge` enqueues a PR (stage `queued`), the summary carries its queue entry (state,
 position, eta) and a `RemovedFromMergeQueueEvent` after the last push emits `dequeued`, once per head SHA,
@@ -67,6 +69,8 @@ FAIL_CONCLUSIONS = ("FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACT
 FAIL_STATES = ("FAILURE", "ERROR")
 SUBMITTED_REVIEWS = ("APPROVED", "CHANGES_REQUESTED", "COMMENTED")
 HOOK_TIMEOUT = 60
+TRIAL_TIMEOUT = 300  # seconds a check card may take before the first `ready`
+TRIAL_REASONS = {"pass": "check passes before the change, proves nothing", "unknown": "cannot evaluate"}
 FLOOR, MAX_CEILING = 30.0, 900.0
 # Stage -> its [timing] key; any other stage: "checks".
 STAGE_TIMING = {"bot_review": "bot_review", "done": "approval", "queue": "queue", "queued": "queue",
@@ -902,6 +906,23 @@ class Watch:
         w.pop("stage_event", None)
         return {"event": "checks_passed", "task": t.id, "pr": pr}, {}
 
+    def trial(self, t):
+        """Run a `verify check:` task's card once, before its first `ready`, and record the result as `trial`.
+        Returns why the card could not run, else None."""
+        why = None
+        try:
+            _, out = call_tasks(tasks.cmd_verify, tasks.TasksFile(self.path), t.id, TRIAL_TIMEOUT, "before")
+            result = out.get("result")
+            if result == "refused":
+                why = out.get("why")
+        except tasks.Usage as e:
+            result, why = "unknown", str(e)
+        if result not in ("pass", "fail"):
+            result = "unknown"
+        self.tset(t.id, trial=result)
+        self.log(t, event="trial", result=result, reason=why or TRIAL_REASONS.get(result))
+        return why
+
     def ready(self, t, w, snap, sha, ev, settings, top):
         """`ready` once per head SHA: a done task's PR with its checks green on that head, bots clean, no
         unresolved in-scope threads, and its approval satisfied. `[hooks] on_ready` runs once per PR when
@@ -922,10 +943,18 @@ class Watch:
         self.run_on_ready(t, w, pr, sha, settings)
         if w.get("ready_notified_sha") == sha or not approval_satisfied(snap, settings["approval"]):
             return None
-        cap = tasks.merge_cap(self.tf, t)[0]
+        why = None
+        if (t.get("verify") or "").startswith("check:") and not t.get("trial") and not t.get("merged"):
+            why = self.trial(t)
+            t = self.task(t.id)
+        cap, reason = tasks.merge_cap(self.tf, t)
         policy = tasks.effective_merge(t.get("merge"), settings["merge"]["policy"], cap)
-        self.log(t, event="ready", sha=sha, effective_merge=policy)
-        return ({"event": "ready", "task": t.id, "pr": pr, "sha": sha, "effective_merge": policy},
+        lowered = {}
+        if policy != tasks.effective_merge(t.get("merge"), settings["merge"]["policy"]):
+            # A refusal's own words beat the cap's "cannot evaluate", unless the card caps lower still.
+            lowered["merge_reason"] = why if why and cap == "ask" else reason
+        self.log(t, event="ready", sha=sha, effective_merge=policy, **lowered)
+        return (dict({"event": "ready", "task": t.id, "pr": pr, "sha": sha, "effective_merge": policy}, **lowered),
                 {"ready_notified_sha": sha})
 
     def queued(self, t, w, snap, sha):

@@ -1052,6 +1052,8 @@ class Tick:
                                    tid, name, ev.get("pr"), path, tid))
         if name == "ready":
             policy = ev.get("effective_merge")
+            why = ev.get("merge_reason")
+            lowered = "%s's merge is %s: %s; " % (tid, policy, why) if why else ""
             if policy == "auto":
                 try:
                     return "merge", merge(path, tid)
@@ -1060,8 +1062,10 @@ class Tick:
                                      "say": "the kit did not merge %s: %s" % (ev.get("pr"), e)}
             if policy == "ask":
                 return "ask", {"event": "ready", "task": tid, "kind": "merge", "pr": ev.get("pr"),
-                               "say": "%s is ready to merge; on the person's yes, hsk merge %s %s --yes"
-                                      % (ev.get("pr"), path, tid)}
+                               "say": "%s%s is ready to merge; on the person's yes, hsk merge %s %s --yes"
+                                      % (lowered, ev.get("pr"), path, tid)}
+            if lowered:
+                return "notice", dict(ev, say="%s%s is ready for the person to merge" % (lowered, ev.get("pr")))
             return "notice", dict(ev)
         if name in RECORD_ONLY:
             return name, dict(ev)

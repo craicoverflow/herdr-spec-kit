@@ -13,7 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import fake_gh  # noqa: E402
 from test_hsk import entry, write  # noqa: E402
-from test_watch import FAIL_URL, SHA, URL, WatchCase, waiting  # noqa: E402
+from test_watch import FAIL_URL, SHA, URL, WatchCase, check_card, waiting  # noqa: E402
 
 NEW_SHA = "b" * 40
 
@@ -782,6 +782,29 @@ class DispatchEvent(TickCase):
         self.assertEqual(self.dispatching(), [self.record(True)])
         kinds = [e.get("event") if e.get("event") == "dispatching" else e.get("step") for e in self.events()]
         self.assertLess(kinds.index("dispatching"), kinds.index("dispatch"))
+
+
+class Trial(TickCase):
+    """hsk tick tells the person why the pre-merge trial lowered the merge."""
+
+    def ready_task(self, merge, **card):
+        check_card(self, **card)
+        self.tasksfile([waiting(1, "done") + " · merge %s · verify check:c" % merge])
+        self.pr_records({1: dict(contexts=self.green(), reviewDecision="APPROVED", headRefName="p/T1",
+                                 headRefOid=SHA)})
+
+    def test_a_refused_trial_says_why_when_it_asks(self):
+        self.ready_task("auto", status="draft")
+        out = self.tick()
+        self.assertEqual((out["step"], out.get("inbox")), ("ask", "merge"), out)
+        self.assertIn("T1's merge is ask: card c is draft, not approved; ", out["say"])
+        self.assertIn("hsk merge %s T1 --yes" % self.tasks, out["say"])
+
+    def test_the_notice_says_why_too(self):
+        self.ready_task("auto", advice="never", exit_code=1)
+        out = self.tick()
+        self.assertEqual(out["step"], "notice", out)
+        self.assertIn("T1's merge is never: check card c says never", out["say"])
 
 
 class VerifyBlocks(TickCase):
