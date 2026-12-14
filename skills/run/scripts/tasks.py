@@ -45,10 +45,15 @@ The only code that parses or writes task lines. Standard library only, Python 3.
     tasks.py reset   <tasks-file> T<n>
     tasks.py gate    <tasks-file> T<n>
     tasks.py gate-rule <tasks-file> T<n> [--gate-file <path>]
-    tasks.py verify  <tasks-file> T<n>
+    tasks.py verify  <tasks-file> T<n> [--timeout N] [--phase before|after]
     tasks.py cost    <tasks-file> T<n> --result pass|fail|timeout|exit
     tasks.py board   <tasks-file> [--watch] [--interval 2]
     tasks.py stats   [--kind <k>] [--role <role>]
+
+`verify` on a `check:` task runs the card's script with the args and `HSK_VERIFY_PHASE=<phase>`, only when the
+card is approved, passes the card lint and its script still has the approved sha256 (else `result` refused, exit 5).
+Its JSON holds the script's `STEP <n> <name>: pass|fail|unknown` lines as `steps` and no other log text, and each
+run adds a row to <kb>/history.jsonl. `--phase before` (the pre-merge trial, `check:` only) changes no task.
 
 JSON goes to stdout, errors to stderr. Exit codes: 0 ok, 1 usage error or unknown task,
 2 grammar or lint errors, 3 tasks file not approved (next only), 4 git refused (branch, restore, reset),
@@ -833,6 +838,12 @@ def plan_review_gate(tf, cards, errors, warnings):
     return False, "skipped: <=2 tasks, 1 repo, D<=1, R<=1, no override or manual gate, lint clean"
 
 
+def kb_config():
+    """(config, KB folder). Raises profiles.Error."""
+    config = profiles.load_config(os.path.expanduser(profiles.DEFAULT_CONFIG))
+    return config, profiles.kb_dir(config)
+
+
 def lint_check(tf, spec, err, warn):
     """Lint the `<card> <args>` of a `verify check:` segment. Reads the card only; runs nothing."""
     try:
@@ -843,8 +854,7 @@ def lint_check(tf, spec, err, warn):
     if "/" in name or ".." in name:
         return err("bad card name %r" % name)
     try:
-        config = profiles.load_config(os.path.expanduser(profiles.DEFAULT_CONFIG))
-        kb = profiles.kb_dir(config)
+        _, kb = kb_config()
     except profiles.Error as e:
         return err(str(e))
     card = profiles.read_card(kb, name)
@@ -1716,8 +1726,9 @@ def run_check(tf, t, command, suffix, timeout):
     return run_timed(tf, t, command, suffix, timeout)[:2]
 
 
-def run_timed(tf, t, command, suffix, timeout):
-    """Like `run_check`, and also say whether the timeout fired, which the exit code (124) cannot."""
+def run_timed(tf, t, command, suffix, timeout, env=None):
+    """Like `run_check`, and also say whether the timeout fired, which the exit code (124) cannot.
+    `env` is added to the command's environment."""
     log = os.path.join(os.path.dirname(tf.handoff_path(t)), "%s-%s.log" % (t.id, suffix))
     os.makedirs(os.path.dirname(log), exist_ok=True)
     cwd = task_worktree(tf, t) if suffix == "gate" else None
@@ -1727,7 +1738,8 @@ def run_timed(tf, t, command, suffix, timeout):
     with open(log, "wb") as f:
         # Its own process group, so a timeout also ends what the command started.
         proc = subprocess.Popen(["bash", "-c", command], cwd=cwd, stdin=subprocess.DEVNULL,
-                                stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+                                stdout=f, stderr=subprocess.STDOUT, start_new_session=True,
+                                env=dict(os.environ, **(env or {})))
         timed_out = False
         try:
             code = proc.wait(timeout=timeout)
@@ -2004,17 +2016,80 @@ def verify_result(code, timed_out):
     return "pass" if code == 0 else "fail"
 
 
-def cmd_verify(tf, tid, timeout):
-    """Run a task's post-merge verify command; record `verified` on a pass only."""
+STEP_RE = re.compile(r"^STEP \d+ .+: (pass|fail|unknown)\b")
+
+
+def step_lines(log):
+    with open(log, encoding="utf-8", errors="replace") as f:
+        return [l for l in f.read().split("\n") if STEP_RE.match(l)]
+
+
+def check_command(spec):
+    """(kb, card name, shell command, why) for the `<card> <args>` of a check. `why` says why the card may
+    not run, and then there is no command."""
+    try:
+        words = shlex.split(spec)
+        name, args = words[0], words[1:]
+    except (ValueError, IndexError):
+        raise Usage("bad verify check: %r" % spec)
+    try:
+        config, kb = kb_config()
+        kb = os.path.abspath(kb)  # the script runs in the task's repo
+        card = None if "/" in name or ".." in name else profiles.read_card(kb, name)
+        if card is None:
+            return kb, name, None, "card %s is missing" % name
+        if card["status"] != "approved":
+            return kb, name, None, "card %s is %s, not approved" % (name, card["status"] or "without a status")
+        errors, _, script = profiles.inspect_card(kb, name, profiles.deny_list(config))
+    except profiles.Error as e:
+        raise Usage(str(e))
+    path = os.path.join(kb, "checks", card["run"])
+    if errors:
+        why = "card %s fails lint: %s" % (name, "; ".join(errors))
+    elif len(args) != len(card["params"]):
+        why = "card %s takes %d args, got %d" % (name, len(card["params"]), len(args))
+    elif hashlib.sha256(script).hexdigest() != card["sha256"]:
+        why = "card %s: the script's sha256 is not the approved one; approve the card again" % name
+    elif not os.access(path, os.X_OK):
+        why = "card %s: script %s is not executable" % (name, path)
+    else:
+        return kb, name, " ".join(shlex.quote(w) for w in [path] + args), None
+    return kb, name, None, why
+
+
+def cmd_verify(tf, tid, timeout, phase="after"):
+    """Run a task's verify command or check card; an `after` pass records `verified`, nothing else does."""
     if tf.errors:
         return fail_grammar(tf)
     t = tf.task(tid)
     verify = t.get("verify") or ""
-    if not verify.startswith("cmd:") or verify == "cmd:":
+    card = env = None
+    if verify.startswith("check:"):
+        kb, card, command, why = check_command(verify[6:])
+        if why:
+            print("tasks.py: verify refused for %s: %s" % (tid, why), file=sys.stderr)
+            emit({"result": "refused", "why": why, "passed": False})
+            return 5
+        env = {"HSK_VERIFY_PHASE": phase}
+    elif not verify.startswith("cmd:") or verify == "cmd:":
         raise Usage("%s has no verify segment" % tid)
-    code, log, timed_out = run_timed(tf, t, verify[4:], "verify", timeout)
+    elif phase != "after":
+        raise Usage("%s: --phase before needs a verify check:, not cmd:" % tid)
+    else:
+        command = verify[4:]
+    suffix = "verify" if phase == "after" else "verify-before"
+    code, log, timed_out = run_timed(tf, t, command, suffix, timeout, env)
     result = verify_result(code, timed_out)
     outcome = {"result": result, "timed_out": timed_out, "passed": result == "pass", "exit": code, "log": log}
+    if card:
+        outcome["steps"] = step_lines(log)
+        row = {"card": card, "task": tid, "tasks_file": tf.path, "pr": verify_pr(tf, t), "phase": phase,
+               "result": result, "exit": code, "date": now_utc().strftime(TIME_FMT)}
+        try:
+            profiles.append_history(kb, row)
+        except profiles.Error as e:
+            # The check did run: report its result rather than lose it.
+            print("tasks.py: %s" % e, file=sys.stderr)
     if result != "pass":
         if timed_out:
             what = "unknown for %s (timed out after %ds)" % (tid, timeout)
@@ -2025,6 +2100,9 @@ def cmd_verify(tf, tid, timeout):
         print("tasks.py: verify %s; log: %s" % (what, log), file=sys.stderr)
         emit(outcome)
         return 5
+    if phase != "after":
+        emit(outcome)
+        return 0
     stamp = now_utc().strftime(TIME_FMT)
     t = tf.update(tid, lambda ln: ln.put("verified", stamp))
     out = tf.obj(t)
@@ -2608,6 +2686,8 @@ def main(argv=None):
     s.add_argument("file")
     s.add_argument("id")
     s.add_argument("--timeout", type=int, default=1800)
+    s.add_argument("--phase", choices=("before", "after"), default="after",
+                   help="before: the pre-merge trial of a check card; changes no task")
     s = sub.add_parser("cost", help="append one attempt's token and dollar cost to the ledger")
     s.add_argument("file")
     s.add_argument("id")
@@ -2644,7 +2724,7 @@ def main(argv=None):
         if a.cmd == "gate-rule":
             return cmd_gate_rule(tf, a.id, a.gate_file, a.toml)
         if a.cmd == "verify":
-            return cmd_verify(tf, a.id, a.timeout)
+            return cmd_verify(tf, a.id, a.timeout, a.phase)
         if a.cmd == "reset":
             return cmd_reset(tf, a.id)
         if a.cmd == "cost":

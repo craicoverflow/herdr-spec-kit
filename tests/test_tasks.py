@@ -3,6 +3,7 @@
 Run from the repo root: python3 -m unittest discover -s tests -v
 """
 
+import hashlib
 import json
 import os
 import re
@@ -1358,6 +1359,151 @@ class Verify(unittest.TestCase):
         fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · verify cmd:sleep 30 · status done", checked=True))
         code, out, _ = run("verify", fx.path, "T1", "--timeout", "1")
         self.assertEqual((code, out["exit"]), (5, 124))
+
+
+class VerifyCheck(unittest.TestCase):
+    SCRIPT = ('#!/bin/sh\n'
+              'echo "noise secret-ish"\n'
+              'echo "STEP 1 access: pass ok"\n'
+              'echo "STEP 2 phase: pass $HSK_VERIFY_PHASE"\n'
+              'echo "STEP x bad: pass"\n'
+              'echo "STEP 3 label: unknown $2" >&2\n'
+              'echo "$@" >> "$(dirname "$0")/ran"\n'
+              'exit ${1}\n')
+
+    def setup_card(self, exit_code="0", status="approved", script=None, sha=None, deny=(),
+                   mode=0o755, args=None):
+        script = self.SCRIPT if script is None else script
+        args = "%s 'a b;$x'" % exit_code if args is None else args
+        task = "repo . · tier haiku · gate pr · status done · pr https://x/1 · verify check:c " + args
+        self.fx = Fixture(self, line(1, task, checked=True))
+        self.kb = os.path.join(self.fx.root, "kb")
+        self.checks = os.path.join(self.kb, "checks")
+        os.makedirs(self.checks)
+        path = os.path.join(self.checks, "c.sh")
+        with open(path, "w") as f:
+            f.write(script)
+        os.chmod(path, mode)
+        sha = hashlib.sha256(script.encode()).hexdigest() if sha is None else sha
+        with open(os.path.join(self.checks, "c.md"), "w") as f:
+            f.write("---\ntype: check\nstatus: %s\nparams: [code, value]\nrun: c.sh\n"
+                    "merge_advice: ask\nsha256: %s\n---\n1. step\n" % (status, sha))
+        self.env = dict(os.environ, HOME=self.fx.root,
+                        HSK_CONFIG_JSON=json.dumps({"kb": {"dir": self.kb, "deny": list(deny)}}))
+        self.before = self.fx.text()
+
+    def verify(self, *extra):
+        return run("verify", self.fx.path, "T1", *extra, env=self.env)
+
+    def history(self):
+        try:
+            with open(os.path.join(self.kb, "history.jsonl")) as f:
+                return [json.loads(l) for l in f]
+        except FileNotFoundError:
+            return []
+
+    def ran(self):
+        return os.path.exists(os.path.join(self.checks, "ran"))
+
+    def assert_refused(self, why, **kw):
+        self.setup_card(**kw)
+        for phase in ("after", "before"):
+            code, out, _ = self.verify("--phase", phase)
+            self.assertEqual((code, sorted(out), out["result"], out["passed"]),
+                             (5, ["passed", "result", "why"], "refused", False))
+            self.assertIn(why, out["why"])
+        self.assertEqual((self.ran(), self.history(), self.fx.text()), (False, [], self.before))
+
+    def test_refuses_an_unapproved_card(self):
+        self.assert_refused("draft", status="draft")
+
+    def test_refuses_a_retired_card(self):
+        self.assert_refused("retired", status="retired")
+
+    def test_refuses_a_changed_script(self):
+        self.assert_refused("sha256", sha="0" * 64)
+
+    def test_refuses_a_card_without_a_sha256(self):
+        self.assert_refused("sha256", sha="")
+
+    def test_refuses_a_deny_hit(self):
+        self.assert_refused("deny pattern", deny=["noise"])
+
+    def test_refuses_a_missing_card(self):
+        self.setup_card()
+        os.remove(os.path.join(self.checks, "c.md"))
+        code, out, _ = self.verify()
+        self.assertEqual((code, out["result"]), (5, "refused"))
+        self.assertIn("missing", out["why"])
+
+    def test_refuses_a_wrong_arg_count_and_a_script_that_cannot_run(self):
+        self.assert_refused("takes 2 args", args="0")
+        self.assert_refused("not executable", mode=0o644)
+
+    def test_bad_deny_regex_is_a_usage_error(self):
+        self.setup_card(deny=["("])
+        code, _, err = self.verify()
+        self.assertEqual((code, self.ran()), (1, False))
+        self.assertIn("kb.deny", err)
+
+    def test_after_pass_records_verified_history_and_steps_only(self):
+        self.setup_card()
+        code, out, _ = self.verify()
+        self.assertEqual((code, out["result"], out["passed"], out["exit"], out["timed_out"]),
+                         (0, "pass", True, 0, False))
+        self.assertEqual(out["steps"], ["STEP 1 access: pass ok", "STEP 2 phase: pass after",
+                                        "STEP 3 label: unknown a b;$x"])
+        self.assertNotIn("noise", json.dumps(out))
+        self.assertTrue(out["log"].endswith("T1-verify.log"))
+        self.assertRegex(out["verified"], r"^\d{4}-")
+        self.assertIn("verified 20", self.fx.text())
+        row, = self.history()
+        date = row.pop("date")
+        self.assertRegex(date, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(row, {"card": "c", "task": "T1", "tasks_file": self.fx.path,
+                               "pr": "https://x/1", "phase": "after", "result": "pass", "exit": 0})
+
+    def test_after_fail_and_unknown_do_not_verify(self):
+        for exit_code, result in (("1", "fail"), ("75", "unknown")):
+            self.setup_card(exit_code)
+            code, out, _ = self.verify()
+            self.assertEqual((code, out["result"], out["passed"]), (5, result, False))
+            self.assertEqual(len(out["steps"]), 3)
+            self.assertNotIn("verified", out)
+            self.assertEqual(self.fx.text(), self.before)
+            self.assertEqual([r["result"] for r in self.history()], [result])
+
+    def test_before_never_changes_the_task(self):
+        for exit_code, want, result in (("0", 0, "pass"), ("1", 5, "fail"), ("75", 5, "unknown")):
+            self.setup_card(exit_code)
+            code, out, _ = self.verify("--phase", "before")
+            self.assertEqual((code, out["result"]), (want, result))
+            self.assertEqual(out["steps"][1], "STEP 2 phase: pass before")
+            self.assertNotIn("verified", out)
+            self.assertTrue(out["log"].endswith("T1-verify-before.log"))
+            self.assertEqual(self.fx.text(), self.before)
+            self.assertEqual([(r["phase"], r["exit"]) for r in self.history()],
+                             [("before", int(exit_code))])
+
+    def test_timeout_is_unknown(self):
+        self.setup_card(script="#!/bin/sh\nsleep 30\n")
+        code, out, _ = self.verify("--timeout", "1")
+        self.assertEqual((code, out["result"], out["timed_out"]), (5, "unknown", True))
+        self.assertEqual(self.history()[0]["result"], "unknown")
+
+    def test_history_appends(self):
+        self.setup_card("1")
+        self.verify("--phase", "before")
+        self.verify()
+        self.assertEqual([r["phase"] for r in self.history()], ["before", "after"])
+
+    def test_cmd_has_no_before_phase(self):
+        fx = Fixture(self, line(1, "repo . · tier haiku · gate pr · verify cmd:true · status done",
+                                checked=True))
+        code, _, err = run("verify", fx.path, "T1", "--phase", "before")
+        self.assertEqual(code, 1)
+        self.assertIn("before", err)
+        self.assertNotIn("verified", fx.text())
 
 
 class VerifyOutcomes(unittest.TestCase):

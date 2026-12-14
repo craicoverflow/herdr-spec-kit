@@ -26,6 +26,7 @@ Exit codes: 0 ok, 1 usage error or unreadable spec/config.
 """
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -334,6 +335,22 @@ def history(kb):
         if isinstance(row, dict):
             rows.append(row)
     return rows
+
+
+def append_history(kb, row):
+    """Add one row to <kb>/history.jsonl, under an exclusive lock on the file."""
+    path = os.path.join(kb, "history.jsonl")
+    data = (json.dumps(row) + "\n").encode("utf-8")
+    try:
+        os.makedirs(kb, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            os.write(fd, data)
+        finally:
+            os.close(fd)  # releases the lock
+    except OSError as e:
+        raise Error("cannot write %s: %s" % (path, e))
 
 
 def evidence(kb, card_name):
