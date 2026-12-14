@@ -6,9 +6,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCRIPT = os.path.join(ROOT, "skills", "review", "scripts", "profiles.py")
+SCRIPTS = os.path.join(ROOT, "skills", "review", "scripts")
+SCRIPT = os.path.join(SCRIPTS, "profiles.py")
+sys.path.insert(0, SCRIPTS)
+import profiles  # noqa: E402
+
+REPO = "github.com/acme/app"
 
 
 def profile(tags, extra="", typ="profile", desc=""):
@@ -35,6 +41,7 @@ class Base(unittest.TestCase):
 
     def run_cli(self, *args):
         env = dict(os.environ, HOME=self.home)
+        env.pop("HSK_CONFIG_JSON", None)  # agents the kit starts carry one
         r = subprocess.run([sys.executable, SCRIPT, "--config", self.config, "--cwd", self.cwd]
                            + list(args), capture_output=True, text=True, env=env)
         return r
@@ -113,6 +120,116 @@ class Show(Base):
     def test_bad_section(self):
         self.assertEqual(self.run_cli("show", "--spec", self.spec(["x"]),
                                       "--section", "Other").returncode, 1)
+
+
+class Cards(Base):
+    KB = "home/.config/herdr-spec-kit/kb"
+
+    def card(self, name, status="approved", tags="", repos=REPO, paths="", typ="check", kb=None):
+        return self.write("%s/checks/%s.md" % (kb or self.KB, name),
+                          "---\ntype: %s\nstatus: %s\ntags: [%s]\nrepos: [%s]\npaths: [%s]\n"
+                          "when: w\nrun: %s.sh\nparams: [key]\nmerge_advice: ask\n---\n\n1. Step.\n\n"
+                          % (typ, status, tags, repos, paths, name))
+
+    def checks(self, paths="x.go", repo=REPO, *extra):
+        return self.js("checks", "--repo", repo, "--paths", paths, *extra)
+
+    def names(self, *args, **kw):
+        return [c["name"] for c in self.checks(*args, **kw)]
+
+
+class CheckMatching(Cards):
+    def glob(self, pattern, path):
+        return profiles.path_matches(pattern, path)
+
+    def test_double_star(self):
+        self.assertTrue(self.glob("internal/argocd/**", "internal/argocd/a/b.go"))
+        self.assertTrue(self.glob("api/**/labels*.go", "api/labels.go"))
+        self.assertTrue(self.glob("api/**/labels*.go", "api/v1/labels_x.go"))
+        self.assertTrue(self.glob("**/*.go", "a.go"))
+        self.assertFalse(self.glob("internal/argocd/**", "internal/argocdx/a.go"))
+        self.assertFalse(self.glob("api/**/labels*.go", "api/v1/other.go"))
+
+    def test_single_star_question_mark_and_literals(self):
+        self.assertTrue(self.glob("a/*.go", "a/b.go"))
+        self.assertFalse(self.glob("a/*.go", "a/b/c.go"))
+        self.assertTrue(self.glob("a?c", "abc"))
+        self.assertFalse(self.glob("a?c", "a/c"))
+        self.assertTrue(self.glob("p/[id].ts", "p/[id].ts"))
+        self.assertFalse(self.glob("a.go", "axgo"))
+
+    def test_directory_and_wildcard_paths(self):
+        for given in ("internal/", "internal/argocd/x/", "internal/*.go", "int?"):
+            self.assertTrue(self.glob("internal/argocd/**", given), given)
+        for given in ("cmd/", "cmd/**"):
+            self.assertFalse(self.glob("internal/argocd/**", given), given)
+
+    def test_rank_order_and_omissions(self):
+        self.card("z-path", paths='"internal/argocd/**"')
+        self.card("m-repo")
+        self.card("a-tag", tags="EKS", repos="github.com/acme/other")
+        self.card("b-miss", tags="eks", paths="cmd/**")
+        self.card("c-draft", status="draft", tags="eks")
+        self.card("d-retired", status="retired", tags="eks")
+        self.card("e-note", typ="note", tags="eks")
+        got = self.checks("README.md,internal/argocd/a.go", REPO, "--tags", "#eks",
+                          "--verified-edge")
+        self.assertEqual([(c["name"], c["rank"]) for c in got],
+                         [("z-path", "repo+path"), ("m-repo", "repo"), ("a-tag", "possible")])
+
+    def test_name_order_within_a_rank(self):
+        self.card("b")
+        self.card("a")
+        self.assertEqual(self.names(), ["a", "b"])
+
+    def test_fields(self):
+        path = self.card("one", tags="t")
+        self.assertEqual(self.checks(), [{
+            "name": "one", "path": path, "rank": "repo", "status": "approved", "tags": ["t"],
+            "repos": [REPO], "paths": [], "when": "w", "run": "one.sh", "params": ["key"],
+            "merge_advice": "ask", "sha256": "", "steps": "1. Step."}])
+
+    def test_bare_strings_are_one_item_lists(self):
+        self.write(self.KB + "/checks/s.md", "---\ntype: check\nstatus: approved\n"
+                   "repos: %s\npaths: a/**\ntags: t\n---\n" % REPO)
+        got = self.checks("a/b")[0]
+        self.assertEqual((got["rank"], got["repos"], got["paths"], got["tags"]),
+                         ("repo+path", [REPO], ["a/**"], ["t"]))
+
+    def test_repo_compare_ignores_case_and_git_suffix(self):
+        self.card("one", repos="GitHub.com/Acme/App.git/")
+        self.assertEqual(self.names(), ["one"])
+
+    def test_repo_and_paths_are_required(self):
+        r = self.run_cli("checks", "--paths", "a")
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue(r.stderr.startswith("profiles.py: "), r.stderr)
+
+
+class KbDir(Cards):
+    def test_default_is_under_home(self):
+        with mock.patch.dict(os.environ, {"HOME": self.home, "XDG_CONFIG_HOME": "/nope"}):
+            self.assertEqual(profiles.kb_dir({}),
+                             os.path.join(self.home, ".config/herdr-spec-kit/kb"))
+        self.card("h")
+        self.assertEqual(self.names(), ["h"])
+
+    def test_configured_folder(self):
+        with mock.patch.dict(os.environ, {"HOME": self.home}):
+            self.assertEqual(profiles.kb_dir({"kb": {"dir": "~/k"}}), os.path.join(self.home, "k"))
+        self.card("ignored")
+        self.card("c", kb="home/k")
+        self.write("config.toml", '[kb]\ndir = "~/k"\n')
+        self.assertEqual(self.names(), ["c"])
+
+    def test_missing_folder_lists_nothing(self):
+        self.assertEqual(self.checks(), [])
+
+    def test_read_card(self):
+        self.card("one", status="draft")
+        kb = os.path.join(self.cwd, self.KB)
+        self.assertEqual(profiles.read_card(kb, "one")["status"], "draft")
+        self.assertIsNone(profiles.read_card(kb, "none"))
 
 
 if __name__ == "__main__":

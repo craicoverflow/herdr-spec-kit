@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Finds user-written profile files and matches them to a spec by tag.
+"""Finds user-written profile files and matches them to a spec by tag, and lists check cards.
 
   profiles.py list [--config F] [--cwd D]
   profiles.py match (--spec FILE | --tags a,b) [--config F] [--cwd D]
   profiles.py show --spec FILE --section Spec|Review|Plan|Build [--config F] [--cwd D]
+  profiles.py checks --repo R --paths a,b [--tags t,u] [--verified-edge] [--config F] [--cwd D]
 
 A profile is a .md file under the profile dirs (searched recursively, hidden folders skipped)
 whose frontmatter has `type: profile` and a `tags` list. Profile dirs come from `[profiles] dirs`
 in the config; unset means ~/.config/herdr-spec-kit/profiles/ and profiles/ in the current folder.
+
+A check card is <kb>/checks/<name>.md with `type: check`; <kb> is `[kb] dir` in the config, else
+~/.config/herdr-spec-kit/kb/. `checks` lists the approved cards for a repo (host/org/name), ranked
+repo+path, repo (card without paths), then possible (shares a tag only).
 
 Exit codes: 0 ok, 1 usage error or unreadable spec/config.
 """
@@ -19,6 +24,8 @@ import re
 import sys
 
 DEFAULT_CONFIG = "~/.config/herdr-spec-kit/config.toml"
+DEFAULT_KB = "~/.config/herdr-spec-kit/kb"
+RANKS = ("repo+path", "repo", "possible")
 SECTIONS = ("Spec", "Review", "Plan", "Build")
 
 
@@ -161,6 +168,114 @@ def section(body, name):
     return "\n".join(out).strip() if inside else None
 
 
+def kb_dir(config):
+    section = config.get("kb", {})
+    d = section.get("dir") if isinstance(section, dict) else None
+    if d and not isinstance(d, str):
+        raise Error("kb.dir must be a string")
+    return os.path.expanduser(d or DEFAULT_KB)
+
+
+def as_list(value):
+    if isinstance(value, str):
+        return [value] if value else []
+    return value or []
+
+
+def read_card(kb, name):
+    """The check card <kb>/checks/<name>.md, or None when there is no readable card of that name."""
+    path = os.path.abspath(os.path.join(kb, "checks", name + ".md"))
+    try:
+        with open(path, encoding="utf-8") as f:
+            meta, body = frontmatter(f.read())
+    except (OSError, UnicodeDecodeError):
+        return None
+    if meta.get("type") != "check":
+        return None
+    card = {"name": name, "path": path, "steps": body.strip()}
+    for key in ("status", "when", "run", "merge_advice", "sha256"):
+        value = meta.get(key, "")
+        card[key] = value if isinstance(value, str) else ""
+    for key in ("repos", "paths", "params"):
+        card[key] = as_list(meta.get(key))
+    card["tags"] = tags_of(meta)
+    return card
+
+
+def cards(kb):
+    try:
+        files = os.listdir(os.path.join(kb, "checks"))
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise Error("cannot read %s: %s" % (kb, e))
+    found = (read_card(kb, f[:-3]) for f in sorted(files) if f.endswith(".md"))
+    return [c for c in found if c]
+
+
+def glob_regex(glob):
+    """`*` and `?` stay within one path segment; `**` crosses any number of them, including none."""
+    out, i = [], 0
+    while i < len(glob):
+        at_start = i == 0 or glob[i - 1] == "/"
+        if at_start and glob.startswith("**/", i):
+            out.append("(?:[^/]*/)*")
+            i += 3
+        elif glob[i:] == "/**":
+            out.append("(?:/.*)?")
+            i += 3
+        elif glob.startswith("**", i):
+            out.append(".*")
+            i += 2
+        else:
+            out.append({"*": "[^/]*", "?": "[^/]"}.get(glob[i]) or re.escape(glob[i]))
+            i += 1
+    return "".join(out)
+
+
+def path_matches(glob, path):
+    """Whether a card glob matches a path. A folder (`x/`) or wildcard path matches when the glob
+    could match a file under it: their literal prefixes agree."""
+    if path.endswith("/") or re.search(r"[*?\[]", path):
+        a = re.split(r"[*?\[]", path)[0]
+        b = re.split(r"[*?]", glob)[0]
+        n = min(len(a), len(b))
+        return a[:n] == b[:n]
+    return re.fullmatch(glob_regex(glob), path) is not None
+
+
+def norm_repo(repo):
+    repo = repo.strip().lower().rstrip("/")
+    return repo[:-4] if repo.endswith(".git") else repo
+
+
+def match_cards(found, repo, paths, tags):
+    """The approved cards for a repo, paths and tags, each with its `rank`, best first."""
+    repo = norm_repo(repo)
+    wanted = {norm(t) for t in tags}
+    hits = []
+    for c in found:
+        if c["status"] != "approved":
+            continue
+        if repo in {norm_repo(r) for r in c["repos"]}:
+            if not c["paths"]:
+                rank = "repo"
+            elif any(path_matches(g, p) for g in c["paths"] for p in paths):
+                rank = "repo+path"
+            else:
+                continue
+        elif wanted & {norm(t) for t in c["tags"]}:
+            rank = "possible"
+        else:
+            continue
+        hits.append(dict(c, rank=rank))
+    return sorted(hits, key=lambda c: (RANKS.index(c["rank"]), c["name"]))
+
+
+def split_list(value):
+    return [v.strip() for v in (value or "").split(",") if v.strip()]
+
+
 def public(p, keys):
     return {k: p[k] for k in keys}
 
@@ -181,17 +296,29 @@ def main(argv=None):
             p.add_argument("--tags")
         else:
             p.add_argument("--section", required=True)
+    p = sub.add_parser("checks", parents=[common])
+    p.add_argument("--repo")
+    p.add_argument("--paths")
+    p.add_argument("--tags")
+    p.add_argument("--verified-edge", action="store_true")
     args = ap.parse_args(argv)
     try:
         cwd = os.path.abspath(args.cwd or os.getcwd())
         config = load_config(os.path.expanduser(args.config or DEFAULT_CONFIG), bool(args.config))
+        if args.cmd == "checks":
+            if not args.repo or args.paths is None:
+                raise Error("give --repo REPO and --paths a,b")
+            out = match_cards(cards(kb_dir(config)), args.repo, split_list(args.paths),
+                              split_list(args.tags))
+            print(json.dumps(out, indent=2))
+            return 0
         profiles = discover(profile_dirs(config, cwd))
         if args.cmd == "list":
             out = [public(p, ("file", "path", "tags", "description")) for p in profiles]
             print(json.dumps(out, indent=2))
             return 0
         if args.cmd == "match" and args.tags is not None:
-            tags = [t.strip() for t in args.tags.split(",") if t.strip()]
+            tags = split_list(args.tags)
         elif args.spec:
             tags = spec_tags(args.spec)
         else:
