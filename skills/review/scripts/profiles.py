@@ -12,7 +12,8 @@ in the config; unset means ~/.config/herdr-spec-kit/profiles/ and profiles/ in t
 
 A check card is <kb>/checks/<name>.md with `type: check`; <kb> is `[kb] dir` in the config, else
 ~/.config/herdr-spec-kit/kb/. `checks` lists the approved cards for a repo (host/org/name), ranked
-repo+path, repo (card without paths), then possible (shares a tag only).
+repo+path, repo (card without paths), then possible (shares a tag only). --repo also takes a
+folder, resolved from its `origin` remote.
 
 Exit codes: 0 ok, 1 usage error or unreadable spec/config.
 """
@@ -21,7 +22,9 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
+import urllib.parse
 
 DEFAULT_CONFIG = "~/.config/herdr-spec-kit/config.toml"
 DEFAULT_KB = "~/.config/herdr-spec-kit/kb"
@@ -249,6 +252,34 @@ def norm_repo(repo):
     return repo[:-4] if repo.endswith(".git") else repo
 
 
+def url_repo(url):
+    """host/org/name from a git remote URL (scp-like, ssh:// or https://), or None."""
+    if "://" in url:
+        parts = urllib.parse.urlsplit(url)
+        host, path = parts.hostname, parts.path
+    else:
+        m = re.match(r"^(?:[^@/]+@)?([^/:]+):(.+)$", url)
+        host, path = m.groups() if m else (None, "")
+    path = norm_repo(path.strip("/"))
+    return "%s/%s" % (host.lower(), path) if host and path else None
+
+
+def resolve_repo(repo, cwd):
+    """A folder becomes the repo of its `origin` remote; anything else is already host/org/name."""
+    folder = os.path.join(cwd, os.path.expanduser(repo))
+    if not os.path.isdir(folder):
+        return repo
+    try:
+        r = subprocess.run(["git", "-C", folder, "remote", "get-url", "origin"],
+                           capture_output=True, text=True)
+    except OSError as e:
+        raise Error("cannot run git: %s" % e)
+    found = url_repo(r.stdout.strip()) if r.returncode == 0 else None
+    if not found:
+        raise Error("no usable origin remote in %s" % repo)
+    return found
+
+
 def match_cards(found, repo, paths, tags):
     """The approved cards for a repo, paths and tags, each with its `rank`, best first."""
     repo = norm_repo(repo)
@@ -308,8 +339,8 @@ def main(argv=None):
         if args.cmd == "checks":
             if not args.repo or args.paths is None:
                 raise Error("give --repo REPO and --paths a,b")
-            out = match_cards(cards(kb_dir(config)), args.repo, split_list(args.paths),
-                              split_list(args.tags))
+            out = match_cards(cards(kb_dir(config)), resolve_repo(args.repo, cwd),
+                              split_list(args.paths), split_list(args.tags))
             print(json.dumps(out, indent=2))
             return 0
         profiles = discover(profile_dirs(config, cwd))

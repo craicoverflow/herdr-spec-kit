@@ -231,6 +231,33 @@ class KbDir(Cards):
         self.assertEqual(profiles.read_card(kb, "one")["status"], "draft")
         self.assertIsNone(profiles.read_card(kb, "none"))
 
+    def git_repo(self, origin=None):
+        d = os.path.join(self.cwd, "clone")
+        env = dict(os.environ, HOME=self.home)
+        subprocess.run(["git", "init", "-q", d], check=True, env=env)
+        if origin:
+            subprocess.run(["git", "-C", d, "remote", "add", "origin", origin], check=True, env=env)
+        return d
+
+    def test_repo_folder_uses_origin(self):
+        self.card("one")
+        d = self.git_repo("git@github.com:acme/app.git")
+        self.assertEqual(self.names(repo=d), ["one"])
+        self.assertEqual(self.names(repo="clone"), ["one"])  # relative to --cwd
+
+    def test_origin_url_forms(self):
+        for url in ("git@github.com:acme/app.git", "git@github.com:acme/app",
+                    "ssh://git@github.com/acme/app.git", "ssh://git@github.com:22/acme/app",
+                    "https://github.com/acme/app.git", "https://github.com/acme/app/"):
+            self.assertEqual(profiles.url_repo(url), REPO, url)
+        self.assertIsNone(profiles.url_repo("/srv/git/app.git"))
+
+    def test_folder_without_origin_errors(self):
+        r = self.run_cli("checks", "--repo", self.git_repo(), "--paths", "a")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(len(r.stderr.strip().splitlines()), 1)
+        self.assertTrue(r.stderr.startswith("profiles.py: "), r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
