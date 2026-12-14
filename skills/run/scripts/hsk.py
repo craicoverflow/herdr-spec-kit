@@ -1564,6 +1564,35 @@ def set_status(path, value):
     raise Fail("%s has no status line" % path)
 
 
+def check_cards(tasks_file):
+    """Fail, listing each one, when a `verify check:` task names a card that is not approved: such a task
+    could never verify."""
+    tf = tasks.TasksFile(tasks_file)
+    bad = []
+    for t in tf.lines:
+        verify = t.get("verify") or ""
+        if t.id is None or not verify.startswith("check:"):
+            continue
+        try:
+            name = shlex.split(verify[6:])[0]
+        except (ValueError, IndexError):
+            bad.append("%s: bad verify check %r" % (t.id, verify[6:]))
+            continue
+        if "/" in name or ".." in name:
+            bad.append("%s: bad card name %r" % (t.id, name))
+            continue
+        try:
+            card = tasks.profiles.read_card(tasks.kb_config()[1], name)
+        except tasks.profiles.Error as e:
+            raise Fail(str(e))
+        if card is None:
+            bad.append("%s: card %s is missing" % (t.id, name))
+        elif card["status"] != "approved":
+            bad.append("%s: card %s is %s" % (t.id, name, card["status"] or "without a status"))
+    if bad:
+        raise Fail("nothing approved; %s" % "; ".join(bad))
+
+
 def cmd_approve(a, cfg):
     path = os.path.abspath(a.path)
     name = os.path.basename(path)
@@ -1577,6 +1606,8 @@ def cmd_approve(a, cfg):
             raise Fail("%s is not plans/<prefix>-plan.md" % path)
         prefix = name[:-len("-plan.md")]
         files = [path] + ([os.path.join(os.path.dirname(path), prefix + "-tasks.md")] if a.tasks else [])
+        if a.tasks:
+            check_cards(files[1])
     for f in files:
         set_status(f, "approved")
     ended = None
