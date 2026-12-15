@@ -23,6 +23,9 @@ commit, 7 to 40 hex characters) record a merge. A recorded `merged` satisfies `n
 `needs T<n>@verified` is met only when T<n> has both `merged` and `verified` recorded; `--merged` never counts as verified.
 pr.toml's `[merge] policy` can only tighten the line's `merge` (`effective_merge`; omitted means never), and
 `after_merge` is main_ci if either says so; `get` shows both as `effective_merge` and `effective_after_merge`.
+A `verify check:` task is capped further, never raised, by its check card's `merge_advice` (`ask` when the card
+or the value cannot be read) and by runner key `trial pass|fail|unknown`, the check's result before the change
+(`pass` and `unknown` cap at `ask`). When a cap lowers the value, `get` adds `effective_merge_reason`.
 `next` stays in `wait` (never `complete`) while an unmerged PR still has a merge or post-merge step ahead, listed
 in `merge_watch` as {id, pr, why}.
 
@@ -88,9 +91,10 @@ import profiles  # noqa: E402
 
 SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
-KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "carry", "clear", "code", "merge", "after_merge", "merged", "merge_sha")
-RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "verified", "merged", "merge_sha")
+KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "trial", "carry", "clear", "code", "merge", "after_merge", "merged", "merge_sha")
+RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "verified", "trial", "merged", "merge_sha")
 MERGE_POLICIES = ("never", "ask", "auto")  # strictest wins: min index
+TRIALS = ("pass", "fail", "unknown")  # a check's result before the change
 AFTER_MERGE = ("none", "main_ci")
 TRIAGE_CLASSES = ("brief", "environment", "flaky", "capability")
 STATUSES = ("pending", "running", "waiting", "done", "accepted", "blocked")
@@ -325,6 +329,8 @@ class TasksFile:
         # The live agent of a group is the one the latest earlier member ran on.
         earlier = [x for x in group if x.n < t.n and x.get("term")]
         eff_merge, eff_after = merge_settings(self, t)
+        uncapped = effective_merge(t.get("merge"), pr_toml(self, t)[0]["merge"]["policy"])
+        lowered = {"effective_merge_reason": merge_cap(self, t)[1]} if eff_merge != uncapped else {}
         return {
             "id": t.id,
             "n": t.n,
@@ -366,6 +372,7 @@ class TasksFile:
             "merge": t.get("merge"),
             "after_merge": t.get("after_merge"),
             "effective_merge": eff_merge,
+            **lowered,
             "effective_after_merge": eff_after,
             "merged": t.get("merged") or None,
             "merge_sha": t.get("merge_sha") or None,
@@ -444,19 +451,52 @@ def fail_grammar(tf):
     return 2
 
 
-def effective_merge(task_merge, toml_policy=None):
-    """Who may merge: the task line's `merge` (omitted means never); pr.toml's `[merge] policy` only tightens."""
-    base = task_merge or "never"
-    if toml_policy is None:
-        return base
-    return MERGE_POLICIES[min(MERGE_POLICIES.index(base), MERGE_POLICIES.index(toml_policy))]
+def effective_merge(task_merge, toml_policy=None, cap=None):
+    """Who may merge: the task line's `merge` (omitted means never); pr.toml's `[merge] policy` and the
+    `cap` from merge_cap only tighten it."""
+    policies = [task_merge or "never", toml_policy, cap]
+    return MERGE_POLICIES[min(MERGE_POLICIES.index(p) for p in policies if p is not None)]
+
+
+def card_cap(spec):
+    """(policy, reason) from the card of a `check:<card> <args>`: its merge_advice, or `ask` when that
+    cannot be read. None when the card says auto, which caps nothing."""
+    try:
+        name = shlex.split(spec)[0]
+        if "/" in name or ".." in name:
+            raise ValueError("bad card name %r" % name)
+        card = profiles.read_card(kb_config()[1], name)
+    except (ValueError, IndexError, profiles.Error) as e:
+        return "ask", "cannot read the check card: %s" % e
+    if card is None:
+        return "ask", "check card %s is missing" % name
+    advice = card["merge_advice"]
+    if advice not in MERGE_POLICIES:
+        return "ask", "check card %s has no valid merge_advice" % name
+    return None if advice == "auto" else (advice, "check card %s says %s" % (name, advice))
+
+
+def merge_cap(tf, t):
+    """(policy, reason) the check card and the pre-merge trial cap task t's merge at, or (None, None).
+    Only a `verify check:` task has a cap. An unrecognised trial value counts as unknown."""
+    verify = t.get("verify") or ""
+    if not verify.startswith("check:"):
+        return None, None
+    caps = [card_cap(verify[6:])]
+    trial = t.get("trial")
+    if trial == "pass":
+        caps.append(("ask", "check passes before the change, proves nothing"))
+    elif trial not in (None, "fail"):
+        caps.append(("ask", "cannot evaluate"))
+    caps = [c for c in caps if c]
+    return min(caps, key=lambda c: MERGE_POLICIES.index(c[0])) if caps else (None, None)
 
 
 def merge_settings(tf, t):
     """(effective merge, effective after_merge) for task t: main_ci if the task line or pr.toml says so."""
     merge = pr_toml(tf, t)[0]["merge"]
     after = "main_ci" if "main_ci" in (t.get("after_merge"), merge["after_merge"]) else "none"
-    return effective_merge(t.get("merge"), merge["policy"]), after
+    return effective_merge(t.get("merge"), merge["policy"], merge_cap(tf, t)[0]), after
 
 
 def edge_met(tf, nid, kind, merged=()):
@@ -620,6 +660,8 @@ def cmd_set(tf, tid, pairs):
             check_tiers(value[1:] if value.startswith("+") else value)
         elif key == "triage" and value and value not in TRIAGE_CLASSES:
             raise Usage("bad triage class %r (one of %s)" % (value, ", ".join(TRIAGE_CLASSES)))
+        elif key == "trial" and value and value not in TRIALS:
+            raise Usage("bad trial %r (one of %s)" % (value, ", ".join(TRIALS)))
         elif key == "merge_sha" and value and not OID_RE.match(value):
             raise Usage("merge_sha must be a commit id of 7 to 40 hex characters")
         elif key in ("started", "verified", "merged") and value:
@@ -958,6 +1000,9 @@ def lint(tf, plan=False):
         code = t.get("code")
         if code is not None and code not in ("on", "off"):
             err("bad code %r (on or off)" % code)
+        trial = t.get("trial")
+        if trial is not None and trial not in TRIALS:
+            err("bad trial %r (%s)" % (trial, ", ".join(TRIALS)))
         merge = t.get("merge")
         if merge is not None and merge not in MERGE_POLICIES:
             err("bad merge %r (%s)" % (merge, ", ".join(MERGE_POLICIES)))

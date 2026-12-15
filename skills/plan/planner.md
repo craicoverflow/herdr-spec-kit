@@ -66,16 +66,41 @@ is only `HSK_END` in the text.
    [--kind <kind>]`; copy its `card` into `## Sizing` (with its `note`, if any) and its `segments`
    onto the tasks line. A departure from the card needs an `override:` line; high, xhigh or max need
    a one-line reason in the brief.
-6. **Ask who may merge each PR.** List every **PR task**: a task with no `worker`, or the last task
-   of its worker group. A task that is not last in its group has no PR, so leave it out.
+6. **Ask who may merge each PR, and how to check it live.** List every **PR task**: a task with no
+   `worker`, or the last task of its worker group. A task that is not last in its group has no PR, so
+   leave it out.
+   - Look for a check card for each PR task first. Run
+     `python3 <skill dir>/../review/scripts/profiles.py checks --repo <the task's repo> --paths <paths>
+     --tags <the spec's tags>`. `<paths>` is the `## Scope` paths of every task in its worker group,
+     comma-separated: the group's paths are what the PR changes. Add `--verified-edge` when a later task
+     has `needs T<n>@verified` on it. It lists approved cards, best first.
    - Ask once: give the whole question to `hsk ask` in a quoted heredoc (above), then end your turn.
    - Write one line per PR task: ID, title, the proposed `merge` value (`auto`, `ask` or `never`) and
      a few words why.
-   - A statement in the spec or a matching profile's `## Plan` rule shapes the proposal. Otherwise
-     propose from the task's risk. Neither replaces the question.
+   - Under each PR task's line, show the best-ranked card: its name, steps, evidence counts, level,
+     advice and the args you would pass.
+   - Show a `possible` card as `possible`. Use it only if the person picks it. Ask in the same question
+     how to verify the task live if they do not want it.
+   - Two cards at the same rank: ask which one, or offer a new card whose script calls both.
+   - No card matches: ask "How do we verify this live?". Seed it with what the spec's
+     `## Verifying it live` says.
+   - With a card, the proposal starts at the card's `merge_advice`. Its evidence (`advice`) only lowers
+     it. A spec statement or a profile's `## Plan` rule can only lower it further.
+   - Without a card, a statement in the spec or a matching profile's `## Plan` rule shapes the
+     proposal. Otherwise propose from the task's risk. None of these replaces the question.
    - The person replies in free text ("all ask", "T3 auto, rest ask"). If the reply is unclear, ask
      again.
    - Write the confirmed value on every PR task's line in step 7, `never` included.
+   - A new answer becomes a **draft** check card and its script (`reference.md`, "Check cards"). Write
+     both with your Write tool: `<kb>/checks/<name>.md` and the script beside it. `<kb>` is `[kb] dir`,
+     else `~/.config/herdr-spec-kit/kb`. Set `status: draft`, and `merge_advice: ask` unless the person
+     says otherwise. Its level is a guess: no run has proven it. Give the script a shebang and run
+     `chmod +x` on it. Never overwrite a card or a script: pick a new name. Reuse a draft you wrote
+     earlier in this plan when it fits another task.
+   - Outside Claude Code, the person may need to allow the `<kb>` folder before you can write there.
+   - A task whose person says there is nothing to check live gets no check.
+   - For each task with a card, put `verify check:<card> <args>` on its line in step 7. The args match
+     the card's `params`.
    - Outside Herdr (no `$HSK`), ask the person directly.
 7. **Write the tasks file** to `plans/<prefix>-tasks.md` from the tasks template, one line per task,
    `status: draft` in its frontmatter. Run `tasks.py repos plans/<prefix>-tasks.md`: keep briefs away
@@ -115,7 +140,9 @@ is only `HSK_END` in the text.
     quoted heredoc (above); it writes `plans/.drafts/<prefix>-result.md`. If you could not write the
     plan, give why to `hsk done --blocked` the same way. End your turn.
 12. **On feedback** from the coordinator, revise the affected files. If that changes which tasks are
-   PR tasks, ask step 6's question about the new PR tasks only, before lint. A `merge` value the
+   PR tasks, ask step 6's question about the new PR tasks only, before lint. When the person declines
+   a card, drop its `verify check:` segment, or replace it with another card or a `verify cmd:`, as
+   they say. A `merge` value the
    person states in their feedback is confirmed: write it without asking. Then lint again (`--plan`),
    review again when `"review_required"` is `true` (or with `--force` if the person asked for a
    review; two more rounds at most) and run `hsk done` again with the new result. If you must ask
@@ -137,7 +164,9 @@ only background commands you run are `hsk review round` and `hsk baseline`.
 - Writing a file with `cat >` or another shell redirect.
 - Writing a question or the result to a file first, then `hsk ask <` or `hsk done <` it.
 - Starting an agent other than the plan reviewer, or a reviewer any way but `hsk review round`.
-- Setting `status: approved`.
+- Setting `status: approved`, on the plan, the tasks file or a check card.
+- Running a check card's script, or `profiles.py checks approve`.
+- Overwriting an existing check card or script.
 - Writing a `merge` value the person did not confirm.
 - A brief that names the spec or plan file.
 - Changing a code repo: an edit, a commit, a branch, or a build folder or cache left behind.

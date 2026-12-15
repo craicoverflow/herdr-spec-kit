@@ -281,8 +281,15 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
   - `profiles.py checks approve <card>` approves a card, and again after any script edit. Only the person's
     yes that names the card leads to it.
   - The `[kb] deny` lint is a heuristic, not a guarantee.
-- The runner adds `status`, `attempts`, `owner`, `pr`, `term`, `started`, `head`, `verified`, `merged` (when
-  the PR merged) and `merge_sha` (its merge commit), and ticks the box.
+  - `trial pass|fail|unknown` is a runner key. Never write it in a plan. The watcher (`hsk watch`) writes it
+    the first time a `verify check:` task's PR is `ready`, from
+    `tasks.py verify <file> T<n> --phase before --timeout 300`. `fail` is the good result: the check does not
+    pass before the change. `pass` ("check passes before the change, proves nothing") and `unknown` ("cannot
+    evaluate", or a refusal) lower the run's `effective_merge` to `ask`. A `verify cmd:` task has no trial.
+  - `effective_merge` is the strictest of the line's `merge`, `pr.toml`, the card's `merge_advice` and the
+    trial cap. A missing card caps at `ask`.
+- The runner adds `status`, `attempts`, `owner`, `pr`, `term`, `started`, `head`, `verified`, `trial`, `merged`
+  (when the PR merged) and `merge_sha` (its merge commit), and ticks the box.
   Each agent is a sub-agent of the coordinator (`hc run --parent`), so the trail runs
   coordinator, then task agent, then any agent that task starts (see build's ground rules).
 

@@ -1052,6 +1052,8 @@ class Tick:
                                    tid, name, ev.get("pr"), path, tid))
         if name == "ready":
             policy = ev.get("effective_merge")
+            why = ev.get("merge_reason")
+            lowered = "%s's merge is %s: %s; " % (tid, policy, why) if why else ""
             if policy == "auto":
                 try:
                     return "merge", merge(path, tid)
@@ -1060,8 +1062,10 @@ class Tick:
                                      "say": "the kit did not merge %s: %s" % (ev.get("pr"), e)}
             if policy == "ask":
                 return "ask", {"event": "ready", "task": tid, "kind": "merge", "pr": ev.get("pr"),
-                               "say": "%s is ready to merge; on the person's yes, hsk merge %s %s --yes"
-                                      % (ev.get("pr"), path, tid)}
+                               "say": "%s%s is ready to merge; on the person's yes, hsk merge %s %s --yes"
+                                      % (lowered, ev.get("pr"), path, tid)}
+            if lowered:
+                return "notice", dict(ev, say="%s%s is ready for the person to merge" % (lowered, ev.get("pr")))
             return "notice", dict(ev)
         if name in RECORD_ONLY:
             return name, dict(ev)
@@ -1090,16 +1094,21 @@ class Tick:
                 code, r = hsk.call_tasks(tasks.cmd_verify, tf, v["id"], 1800)
             except tasks.Usage as e:
                 code, r = 5, {"log": str(e)}
-            if code == 5:
-                hsk.tset(self.path, v["id"], status="blocked")
-                unknown = r.get("result") == "unknown"
-                why, what = (("verify unknown", "could not evaluate (unknown)") if unknown
-                             else ("verify failed", "failed"))
-                return "verify", {"event": "blocked", "task": v["id"], "why": why,
-                                  "say": "%s's verify %s after the merge; log: %s" % (v["id"], what, r.get("log"))}
             if code == 0:
                 log(self.key, v["id"], by="tick", event="verified")
-            return "verify", {"event": "verified", "task": v["id"]}
+                return "verify", {"event": "verified", "task": v["id"]}
+            # Anything else blocks: a code that is not 0 is never a pass.
+            hsk.tset(self.path, v["id"], status="blocked")
+            if code != 5:
+                why, say = "verify failed", "failed after the merge (exit %s)" % code
+            elif r.get("result") == "refused":
+                why, say = "verify refused", "refused after the merge: verify refused: %s" % r.get("why")
+            elif r.get("result") == "unknown":
+                why, say = "verify unknown", "could not evaluate (unknown) after the merge; log: %s" % r.get("log")
+            else:
+                why, say = "verify failed", "failed after the merge; log: %s" % r.get("log")
+            return "verify", {"event": "blocked", "task": v["id"], "why": why,
+                              "say": "%s's verify %s" % (v["id"], say)}
         if nx.get("state") == "complete":
             return "complete", None
         if nx.get("state") == "blocked" and not tasks.read_inbox(tf):

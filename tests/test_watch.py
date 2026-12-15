@@ -4,6 +4,7 @@ Run from the repo root: python3 -m unittest tests.test_watch -v
 """
 
 import datetime
+import hashlib
 import json
 import os
 import sys
@@ -28,6 +29,27 @@ SHA = "a" * 40
 
 def waiting(n, status="waiting"):
     return "repo . · tier haiku · effort low · gate pr · status %s · pr %s" % (status, URL % n)
+
+
+def check_card(case, exit_code=0, status="approved", advice="auto"):
+    """Card `c` in a temp KB; its script marks a run in `ran` and exits `exit_code`. Returns the KB folder."""
+    kb = os.path.join(case.e.root, "kb")
+    script = '#!/bin/sh\necho "$HSK_VERIFY_PHASE" >> "$(dirname "$0")/ran"\nexit %d\n' % exit_code
+    path = os.path.join(kb, "checks", "c.sh")
+    write(path, script)
+    os.chmod(path, 0o755)
+    write(os.path.join(kb, "checks", "c.md"),
+          "---\ntype: check\nstatus: %s\nrun: c.sh\nmerge_advice: %s\nsha256: %s\n---\n1. step\n"
+          % (status, advice, hashlib.sha256(script.encode()).hexdigest()))
+    case.e.env["HSK_CONFIG_JSON"] = json.dumps({"kb": {"dir": kb}})
+    return kb
+
+
+def read_lines(path):
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return f.read().splitlines()
 
 
 class WatchCase(unittest.TestCase):
@@ -825,6 +847,121 @@ class Ready(WatchCase):
         self.assertEqual(self.watch("--once"), self.ready(2))
         self.assertEqual(self.sidecar(2)["ready_notified_sha"], SHA)
         self.assertEqual(self.watch("--once")["event"], "pending")
+
+
+class CardReady(WatchCase):
+    """The `ready` event's effective_merge is capped by the check card and the trial."""
+
+    records, ready = Ready.records, Ready.ready
+
+    def check_line(self, advice, extra=""):
+        kb = os.path.join(self.e.root, "kb")
+        write(os.path.join(kb, "checks", "c.md"),
+              "---\ntype: check\nstatus: approved\nrun: c.sh\nmerge_advice: %s\n---\n" % advice)
+        self.e.env["HSK_CONFIG_JSON"] = json.dumps({"kb": {"dir": kb}})
+        self.tasksfile([waiting(1, "done") + " · merge auto · verify check:c" + extra])
+        self.records(1)
+
+    def test_card_that_says_ask_caps_ready(self):
+        self.check_line("ask", " · trial fail")
+        self.assertEqual(self.watch("--once"),
+                         dict(self.ready(1, policy="ask"), merge_reason="check card c says ask"))
+        self.assertEqual([e["effective_merge"] for e in self.events() if e.get("event") == "ready"], ["ask"])
+
+    def test_trial_pass_caps_ready(self):
+        self.check_line("auto", " · trial pass")
+        self.assertEqual(self.watch("--once"), dict(
+            self.ready(1, policy="ask"), merge_reason="check passes before the change, proves nothing"))
+
+    def test_trial_fail_leaves_auto(self):
+        self.check_line("auto", " · trial fail")
+        self.assertEqual(self.watch("--once"), self.ready(1, policy="auto"))
+
+
+class Trial(WatchCase):
+    """The first `ready` of a `verify check:` task runs the card once with --phase before."""
+
+    records, ready, toml = Ready.records, Ready.ready, Ready.toml
+    PROVES_NOTHING = "check passes before the change, proves nothing"
+
+    def setUp(self):
+        super().setUp()
+        self.gates = os.path.join(self.xdg, "herdr-spec-kit", "gates")
+
+    def done(self, verify="check:c", merge="auto", **card):
+        self.kb = check_card(self, **card)
+        self.tasksfile([waiting(1, "done") + " · merge %s · verify %s" % (merge, verify)])
+        self.records(1)
+
+    def runs(self):
+        return read_lines(os.path.join(self.kb, "checks", "ran"))
+
+    def history(self):
+        return [json.loads(x) for x in read_lines(os.path.join(self.kb, "history.jsonl"))]
+
+    def logged(self, name):
+        return [{k: v for k, v in e.items() if k not in ("time", "task", "by", "event")}
+                for e in self.events() if e.get("event") == name]
+
+    def assert_trial(self, result, reason, policy, merge_reason=None):
+        expected = self.ready(1, policy=policy)
+        if merge_reason:
+            expected["merge_reason"] = merge_reason
+        self.assertEqual(self.watch("--once"), expected)
+        self.assertEqual(self.task(1).get("trial"), result)
+        self.assertEqual(self.logged("trial"), [{"result": result, "reason": reason}])
+        names = [e.get("event") for e in self.events()]
+        self.assertLess(names.index("trial"), names.index("ready"))
+        self.assertEqual(self.logged("ready")[0].get("merge_reason"), merge_reason)
+
+    def test_fail_leaves_the_policy_and_runs_once(self):
+        self.done(exit_code=1)
+        self.assert_trial("fail", None, "auto")
+        self.records(1, headRefOid="b" * 40)
+        self.set_sidecar(1, expect_new_head=True)
+        self.watch("--once")
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assertEqual(self.sidecar(1)["ready_notified_sha"], "b" * 40)
+        self.assertEqual(self.runs(), ["before"])
+        self.assertEqual([(h["phase"], h["result"]) for h in self.history()], [("before", "fail")])
+
+    def test_pass_caps_auto_to_ask(self):
+        self.done(exit_code=0)
+        self.assert_trial("pass", self.PROVES_NOTHING, "ask", self.PROVES_NOTHING)
+        self.assertIsNone(self.task(1).get("verified"))
+
+    def test_unknown_caps_to_ask(self):
+        self.done(exit_code=75)
+        self.assert_trial("unknown", "cannot evaluate", "ask", "cannot evaluate")
+
+    def test_refused_is_unknown_with_the_why(self):
+        self.done(status="draft")
+        why = "card c is draft, not approved"
+        self.assert_trial("unknown", why, "ask", why)
+        self.assertEqual((self.runs(), self.history()), ([], []))
+
+    def test_a_usage_error_is_unknown_with_its_message(self):
+        self.done(verify="check:c 'open")
+        out = self.watch("--once")
+        self.assertEqual((out["effective_merge"], self.task(1).get("trial")), ("ask", "unknown"))
+        self.assertIn("bad verify check", self.logged("trial")[0]["reason"])
+
+    def test_no_reason_when_nothing_was_lowered(self):
+        self.done(merge="ask", exit_code=0)
+        self.assert_trial("pass", self.PROVES_NOTHING, "ask")
+
+    def test_verify_cmd_gets_no_trial(self):
+        self.done(verify="cmd:false")
+        self.assertEqual(self.watch("--once"), self.ready(1, policy="auto"))
+        self.assertIsNone(self.task(1).get("trial"))
+        self.assertEqual(self.logged("trial"), [])
+
+    def test_merged_before_ready_gets_no_trial(self):
+        self.done()
+        self.records(1, state="MERGED")
+        self.assertEqual(self.watch("--once")["event"], "merged")
+        self.assertIsNone(self.task(1).get("trial"))
+        self.assertEqual((self.runs(), self.history(), self.logged("trial")), ([], [], []))
 
 
 class MainCi(WatchCase):

@@ -140,10 +140,13 @@ Find out what the person wants, not what they think they should want.
 5. **If the scope is open** (a problem but no chosen direction), run the `idea-refine` skill, with
    its questions asked as above, and bring its recommended direction and Not Doing list back here.
    Skip this for a scoped ask.
-6. **Stop test** (medium). You are done asking when you can predict the person's answer to your
+6. **Ask about live proof.** Ask one question: "How will we know this worked live?" Add your
+   `GUESS:` and why. Write the answer under `## Verifying it live` in the spec, or `n/a: <why>`.
+   Match no check cards: the repos and paths are not settled yet.
+7. **Stop test** (medium). You are done asking when you can predict the person's answer to your
    next three questions. If many rounds pass and you still cannot, tell them something foundational is missing
    and ask to step back.
-7. **Restate** in the person's words, in five to eight lines:
+8. **Restate** in the person's words, in five to eight lines:
 
    ```
    - Outcome:
@@ -163,7 +166,7 @@ Find out what the person wants, not what they think they should want.
      Propose the tags that fit. With no profiles found, say so and propose none.
 
    Ask "Yes, no or refine?"
-8. **Get an explicit yes** to the restate, the name and the tags. "Whatever you think", "sounds
+9. **Get an explicit yes** to the restate, the name and the tags. "Whatever you think", "sounds
    good" and silence are not yes. Re-ask with two concrete options, or ask what to refine. Loop
    until you get one. Write no spec before it.
 

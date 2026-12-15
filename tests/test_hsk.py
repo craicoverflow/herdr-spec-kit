@@ -50,7 +50,9 @@ class Env:
         write(os.path.join(self.bin, "claude"), "#!/bin/sh\nexit 0\n", 0o755)
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("HSK", "HC_", "HERDR_", "CLAUDE", "ANTHROPIC"))}
-        self.env.update(XDG_STATE_HOME=self.state, CLAUDE_CONFIG_DIR=self.claude, HSK_CONFIG=self.conf,
+        # HOME too: a planner's start creates the default KB folder under it. A subfolder, so the
+        # temp repos stay outside it.
+        self.env.update(HOME=os.path.join(self.root, "home"), XDG_STATE_HOME=self.state, CLAUDE_CONFIG_DIR=self.claude, HSK_CONFIG=self.conf,
                         HSK_WORKTREES=self.worktrees,
                         PATH=self.bin + os.pathsep + os.environ.get("PATH", ""),
                         CLAUDE_CODE_SESSION_ID=COORD)
@@ -529,6 +531,121 @@ class Overrides(unittest.TestCase):
         self.rejects("spec=sonnet:fast")
         self.rejects("effort=fast")
         self.rejects("low")
+
+
+class ApproveCards(unittest.TestCase):
+    """approve plan --tasks refuses, changing nothing, while a named check card is not approved."""
+
+    def setUp(self):
+        self.e = Env(self)
+        self.kb = os.path.join(self.e.root, "kb")
+        self.plan = os.path.join(self.e.root, "work", "plans", "p-plan.md")
+        self.tasks = os.path.join(self.e.root, "work", "plans", "p-tasks.md")
+        write(self.plan, "---\nstatus: draft\n---\n# Plan\n")
+        self.env = {"HSK_CONFIG_JSON": json.dumps({"kb": {"dir": self.kb}})}
+
+    def card(self, name, status):
+        write(os.path.join(self.kb, "checks", name + ".md"),
+              "---\ntype: check\nstatus: %s\nrun: %s.sh\n---\n1. step\n" % (status, name))
+
+    def name_in_tasks(self, *verifies):
+        write(self.tasks, "---\nstatus: draft\n---\n\n# Tasks\n\n" + "".join(
+            "- [ ] [[p-briefs/T%d]] · T%d · repo . · tier haiku · gate pr · status pending · verify %s\n"
+            % (n, n, v) for n, v in enumerate(verifies, 1)))
+
+    def texts(self):
+        res = []
+        for path in (self.plan, self.tasks):
+            with open(path) as f:
+                res.append(f.read())
+        return res
+
+    def approve(self, *extra):
+        return self.e.hsk("approve", "plan", self.plan, *extra, env=self.env)
+
+    def assert_refused(self, *reasons):
+        before = self.texts()
+        code, _, err = self.approve("--tasks")
+        self.assertEqual(code, 1, err)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        for reason in reasons:
+            self.assertIn(reason, err)
+        self.assertEqual(self.texts(), before)
+        self.assertFalse(os.path.exists(self.e.state))
+
+    def test_lists_every_draft_retired_and_missing_card(self):
+        self.card("a", "draft")
+        self.card("b", "retired")
+        self.card("ok", "approved")
+        self.name_in_tasks("check:a x", "check:b", "check:ok", "check:gone")
+        self.assert_refused("T1: card a is draft", "T2: card b is retired", "T4: card gone is missing")
+        self.assertNotIn("T3", self.approve("--tasks")[2])
+
+    def test_a_card_that_cannot_be_read_from_the_line_refuses(self):
+        self.name_in_tasks("check:../x", "check:c 'open")
+        self.assert_refused('T1: bad card name', "T2: bad verify check")
+
+    def test_a_missing_tasks_file_refuses(self):
+        code, _, err = self.approve("--tasks")
+        self.assertEqual(code, 1, err)
+        with open(self.plan) as f:
+            self.assertIn("status: draft", f.read())
+
+    def test_approved_cards_pass(self):
+        self.card("ok", "approved")
+        self.name_in_tasks("check:ok x", "cmd:true")
+        code, out, err = self.approve("--tasks")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["approved"], [self.plan, self.tasks])
+        self.assertEqual([t.count("status: approved") for t in self.texts()], [1, 1])
+
+    def test_without_tasks_nothing_is_checked(self):
+        self.name_in_tasks("check:gone")
+        code, _, err = self.approve()
+        self.assertEqual(code, 0, err)
+        self.assertIn("status: draft", self.texts()[1])
+
+
+class PlannerKb(unittest.TestCase):
+    """The planner writes draft check cards into the KB, which is outside its folder: --add-dir."""
+
+    def setUp(self):
+        self.e = Env(self)
+        self.kb = os.path.join(self.e.root, "kb")
+        self.e.config('[kb]\ndir = "%s"\n' % self.kb)
+
+    def argv(self, role, *extra):
+        code, r, err = self.e.hsk("argv", "--role", role, "--run", "x", "--prompt", "Plan it", *extra)
+        self.assertEqual(code, 0, err)
+        return r["argv"]
+
+    def assert_added(self, argv):
+        i = argv.index("--add-dir")
+        self.assertEqual(argv[i - 1], os.path.join(self.e.bin, "claude"))
+        self.assertEqual(argv[i + 1], self.kb)
+        self.assertTrue(argv[i + 2].startswith("-"), argv[i + 2])
+        self.assertEqual(argv[-1], "Plan it")
+        self.assertEqual(argv.count("--add-dir"), 1)
+        self.assertTrue(os.path.isdir(os.path.join(self.kb, "checks")))
+
+    def test_planner_may_write_the_kb(self):
+        self.assert_added(self.argv("planner"))
+
+    def test_without_a_tool_list_an_option_still_follows(self):
+        self.e.config('[kb]\ndir = "%s"\n[lean.planner]\ntools = false\n' % self.kb)
+        argv = self.argv("planner")
+        self.assertNotIn("--tools", argv)
+        self.assert_added(argv)
+
+    def test_other_roles_are_unchanged(self):
+        for role in ("spec", "plan-review", "worker", "triage"):
+            extra = ["--model", "haiku"] if role == "worker" else []
+            self.assertNotIn("--add-dir", self.argv(role, *extra), role)
+        self.assertFalse(os.path.exists(self.kb))
+
+    def test_another_cli_gets_nothing(self):
+        self.e.config('[kb]\ndir = "%s"\n[planner]\nargv = ["agent", "--model", "gpt-5.6-sol-medium"]\n' % self.kb)
+        self.assertNotIn("--add-dir", self.argv("planner"))
 
 
 class Windows(unittest.TestCase):

@@ -64,7 +64,9 @@ plans/<prefix>-handoffs/          (created by tasks.py when a task starts, fille
    exists, ask the person before overwriting either. **Exception:** if the plan is `approved` and the
    tasks file is still `draft`, do not plan again: run
    `python3 <skill dir>/../run/scripts/tasks.py lint plans/<prefix>-tasks.md`, show the tasks lines,
-   ask, and on an explicit yes set `status: approved` on the tasks file. Then go to step 7.
+   ask, and on an explicit yes set `status: approved` on the tasks file. Then go to step 7. Before
+   you set it, do the card review in step 7. Do not set it while `tasks.py lint` reports a missing,
+   draft or retired card.
 3. **Write the brief** to `plans/.drafts/<prefix>-brief.md` with your Write tool: the absolute spec
    path, the prefix, and the repos the spec touches (absolute paths, from the spec). Nothing else,
    with one exception: when the person gave an override, add the line `Overrides: <string>` as the
@@ -99,9 +101,21 @@ plans/<prefix>-handoffs/          (created by tasks.py when a task starts, fille
    untrusted repo and accept the prompt before `run`, and approve the plan and the tasks file, the
    plan only, or say what to change. To revise, send the person's words as in step 5. "Looks fine"
    about one part is not approval of the whole; ask once more if unsure.
+   If the tasks file names a draft check card, say that each card needs its own yes (step 7).
 7. **Approve.** On an explicit yes: `hsk approve plan plans/<prefix>-plan.md --dispatch <dispatch>`,
    with `--tasks` when the yes covers the tasks file too. It sets `status: approved` (the only edit to
    those files), ends the planner, deletes its draft files and freezes the phase's cost.
+   With `--tasks`, do the card review first. `hsk` refuses while a named card is not approved.
+
+   **Card review.** A task's `verify check:<name>` names a check card. List each draft card the tasks
+   file names. For each, run `python3 <skill dir>/../review/scripts/profiles.py checks lint <name>`.
+   Show the person the card's steps (its body) and its whole script. A card that fails the lint cannot
+   be approved: say why. On a yes that names the card, run `profiles.py checks approve <name>`. A
+   general "approve the plan" is not a yes for a card.
+   - A declined card: send the person's words to the planner as a revision (step 5). The planner drops
+     the `verify check:` segment, or replaces it with another card or a `verify cmd:`.
+   - A script edited after approval needs `profiles.py checks approve <name>` again. Show the new
+     script first. Run it only on a yes that names the card. Until then `verify` refuses that card.
 8. **Next step.** Run `hsk coordinator`: it prints one shell line. Tell the person that the
    untrusted repos (if any) must be trusted first, and: "Type `/clear`, then run
    `/herdr-spec-kit:run`. Better still, run it in a new session started with
@@ -113,6 +127,7 @@ the planner's pending event at once, or waits for it.
 ## Red flags
 
 - Setting `status: approved` without an explicit yes.
+- Approving a card without a yes that names it.
 - Summing up, paraphrasing or trimming the planner's result, or the person's reply.
 - Answering the planner's question yourself, or sending the person to its tab.
 - Writing the plan body, or reading the planner's review or transcript.
