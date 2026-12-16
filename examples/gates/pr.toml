@@ -32,6 +32,10 @@ feedback = "humans"
 bots = []
 # Whether a push clears an approval. Unset: the forge's branch rules decide (unreadable counts as true).
 # cleared_by_push = true
+# A regular expression with a named group `level` that reads a bot's risk rating from its review body, so
+# `hsk watch` reports it (`bot_assessed`) even on a COMMENTED review. The last match counts. "medium" and
+# "high" also count as review feedback, like a review that requests changes; no match is "unknown".
+# assessment_pattern = 'Risk:\s*(?P<level>low|medium|high)'
 # Optional per-bot command run once per new head after a fix push, for bots that do not run on push.
 # Placeholders, shell-quoted (60 s limit): {pr}, {head_sha}, {task}, {repo}, {tasks_file}.
 # [approval.rerequest."review-bot"]

@@ -487,6 +487,102 @@ class Fix(WatchCase):
         self.assertEqual(self.task(1).get("status"), "blocked")
 
 
+class FixWithoutPush(WatchCase):
+    """A fix round that pushes nothing: after pr_rule_failed the rule decides; after checks or feedback it blocks."""
+
+    state, failed, agent, hsk, fix = Fix.state, Fix.failed, Fix.agent, Fix.hsk, Fix.fix
+
+    def setUp(self):
+        super().setUp()
+        self.e.env.update(HSK_POLL="0.01", HSK_START_SECONDS="0.3")
+        self.report = os.path.join(self.handoffs, ".T1.report")
+        self.handoff = os.path.join(self.handoffs, "T1.md")
+        write(os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.md"), "The description of {pr} says why.\n")
+        self.gate_file = os.path.join(self.handoffs, "T1-gate.md")
+
+    def green_pr(self):
+        rec = dict(contexts=self.green(), headRefName="p/T1", headRefOid=SHA)
+        write(self.gh_state, json.dumps({"prs": {URL % 1: fake_gh.pr(URL % 1, **rec)}}))
+
+    def rule_agent(self, result, why):
+        writes = [[self.gate_file, "gate: %s %s\n" % (result, why)],
+                  [os.path.join(self.handoffs, ".T1-gate.md.ok"), {"gate": result}]]
+        with open(self.hc_state) as f:
+            s = json.load(f)
+        s["rules"] = [{"on": "run", "match": "Evaluate this rule once", "status": "done", "turn_add": 1,
+                       "write": writes}]
+        write(self.hc_state, json.dumps(s))
+
+    def description_fix(self):
+        """pr.md fails on the description, and a fix round edits it (as gh pr edit would): no commit."""
+        self.tasksfile([waiting(1)])
+        self.green_pr()
+        self.set_sidecar(1, stage="pr_rule", head_sha=SHA)
+        self.rule_agent("fail", "the description is empty")
+        self.assertEqual(self.hsk("pr-rule", self.tasks, "T1")["event"], "pr_rule_failed")
+        self.agent(push=False)
+        self.assertEqual(self.fix()["event"], "started")
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual((out["event"], out["sha"]), ("waiting", SHA))
+        self.assertIn("re-runs the pr.md rule", out["why"])
+        self.assertEqual(self.task(1).get("status"), "waiting")
+        w = self.sidecar(1)
+        self.assertEqual((w["stage"], w["rule_recheck"], w["stage_event"]["event"]), ("pr_rule", True, "pr_rule_ready"))
+        # The watcher hands the rule back to the coordinator, the same event as any pr.md turn.
+        self.assertEqual(self.watch("--once")["event"], "pr_rule_ready")
+
+    def test_a_description_fix_passes_when_the_rule_passes_again(self):
+        self.description_fix()
+        self.rule_agent("pass", "says what and why")
+        self.assertEqual(self.hsk("pr-rule", self.tasks, "T1"), {"event": "checks_passed", "task": "T1"})
+        self.assertEqual(self.task(1).get("status"), "done")
+        w = self.sidecar(1)
+        self.assertEqual(w["stage"], "done")
+        self.assertNotIn("rule_recheck", w)
+        # The watch goes on from the same head: the PR waits for approval, with no person needed before.
+        self.assertEqual(self.watch("--once")["event"], "awaiting_approval")
+        self.assertIn(("T1", "pr_rule_recheck"), [(e["task"], e.get("why")) for e in self.events()])
+
+    def test_a_description_fix_blocks_with_the_rules_reason_when_it_still_fails(self):
+        self.description_fix()
+        self.rule_agent("fail", "the description still has no why")
+        out = self.hsk("pr-rule", self.tasks, "T1")
+        self.assertEqual((out["event"], out["task"], out["why"]), ("blocked", "T1", "the description still has no why"))
+        self.assertIn("still fails: the description still has no why", out["say"])
+        self.assertEqual(self.task(1).get("status"), "blocked")
+        w = self.sidecar(1)
+        self.assertEqual((w["stage"], w["stage_event"]["event"]), ("fix_needed", "pr_rule_failed"))
+        self.assertNotIn("rule_recheck", w)
+        self.assertIn(("T1", "blocked", "pr_rule_still_failed"),
+                      [(e["task"], e.get("status"), e.get("why")) for e in self.events()])
+
+    def test_a_feedback_round_that_pushed_nothing_blocks(self):
+        self.tasksfile([waiting(1)])
+        self.green_pr()
+        th = {"author": "alice", "bot": False, "path": "a.py", "line": 1, "body": "rename", "url": URL % 1 + "#c1"}
+        self.set_sidecar(1, stage="fix_needed", head_sha=SHA, stage_event={
+            "event": "feedback_found", "task": "T1", "pr": URL % 1, "sha": SHA, "threads": [th], "reviews": []})
+        self.agent(push=False)
+        self.assertEqual(self.fix()["event"], "started")
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual(out["event"], "blocked")
+        self.assertIn("pushed nothing", out["why"])
+        self.assertEqual(self.task(1).get("status"), "blocked")
+        self.assertEqual(self.sidecar(1)["stage"], "fix_needed")
+
+    def test_a_checks_round_that_pushed_nothing_blocks(self):
+        self.failed()
+        self.agent(push=False)
+        self.fix()
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual(out["event"], "blocked")
+        self.assertIn("pushed nothing", out["why"])
+        self.assertNotIn("rule_recheck", self.sidecar(1))
+
+
 class Merge(WatchCase):
     """hsk merge: refuses never and ask without --yes, re-checks the PR on the forge, then enqueues on a merge
     queue or merges on the exact head SHA. No logged gh call ever carries --admin or --auto."""
@@ -806,6 +902,32 @@ class Trial(TickCase):
         out = self.tick()
         self.assertEqual(out["step"], "notice", out)
         self.assertIn("T1's merge is never: check card c says never", out["say"])
+
+
+class ReviewGateNotices(TickCase):
+    """hsk tick tells the person a watcher notice's say line, without stopping the run or using the inbox."""
+
+    def test_awaiting_approval_is_a_notice(self):
+        self.tasksfile([waiting(1, "done")])
+        self.pr_records({1: dict(contexts=self.green(), reviewDecision="REVIEW_REQUIRED", headRefName="p/T1",
+                                 headRefOid=SHA)})
+        out = self.tick()
+        self.assertEqual((out["step"], out["event"], out["task"]), ("notice", "awaiting_approval", "T1"), out)
+        self.assertIn("waits for approval on `aaaaaaa`", out["say"])
+        self.assertNotIn("inbox", out)
+        self.assertFalse(os.path.exists(self.inbox))
+
+    def test_bot_assessed_is_a_notice(self):
+        write(os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.toml"),
+              '[approval]\nbots = ["review-bot"]\nassessment_pattern = "Risk:\\\\s*(?P<level>\\\\w+)"\n')
+        self.tasksfile([waiting(1)])
+        self.pr_records({1: dict(contexts=self.green(), headRefName="p/T1", headRefOid=SHA, reviews=[
+            fake_gh.review("review-bot", "COMMENTED", bot=True, commit=SHA, body="Risk: low")])})
+        out = self.tick()
+        self.assertEqual((out["step"], out["event"]), ("notice", "bot_assessed"), out)
+        self.assertEqual(out["say"], "review-bot rated risk low on `aaaaaaa` (PR #1). Approval is still needed "
+                                     "before ready.")
+        self.assertFalse(os.path.exists(self.inbox))
 
 
 class VerifyBlocks(TickCase):

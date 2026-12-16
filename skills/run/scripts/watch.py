@@ -7,8 +7,10 @@ Watched: tasks with a `pr` whose status is `waiting`, or `done` without `merged`
 
 Sidecar `plans/<prefix>-handoffs/.T<n>.watch.json` (written atomically): `head_sha`, `head_seen_at`,
 `merge_seen_at`, `stage` (checks, pr_rule, fix_needed, done, queued, main_ci, merged), `fix_rounds`,
-`extra_fix_rounds`, `handled_shas` (also `conflict:<sha>`, `ask:<sha>` and `dequeued:<sha>`), `handled_comments`,
-`rerun_shas`, `ready_notified_sha`, `no_checks_alerted_sha`, `on_merged_sha`, `summary`, `polled_at`,
+`extra_fix_rounds`, `handled_shas` (also `conflict:<sha>`, `ask:<sha>`, `dequeued:<sha>` and
+`assessed:<bot>:<sha>`), `handled_comments`, `rerun_shas`, `ready_notified_sha`, `awaiting_approval_sha`,
+`on_ready_sha`, `no_checks_alerted_sha`, `on_merged_sha`, `rule_recheck` (set by hsk settle: the next pr.md
+turn re-checks a fix round that pushed nothing), `summary`, `polled_at`,
 `cost_recorded_attempt` (the number of `attempts` when a cost line was last written: one line per attempt),
 `expect_new_head` (the kit pushed: take the next head SHA without an event; set by `mark_kit_push`), plus
 `pending_events` (events found but not yet printed, each with the once-only mark to set when it is) and
@@ -37,6 +39,12 @@ Ready: a `done` task's PR whose checks pass on the current head and whose approv
 `effective_merge` (capped by `tasks.merge_cap`), once per head SHA (`ready_notified_sha`), for every policy; the PR stays watched for `merged`.
 When a cap lowered it, the event also has `merge_reason`. Before the first `ready` of a `verify check:` task
 the card runs once with `--phase before` (at most 300 s), recorded as `trial` and in a `trial` event.
+Clean but not approved: `awaiting_approval` once per head SHA. `[hooks] on_ready` runs once per head SHA when
+it first reaches the clean state; a failure is `on_ready_failed`, and a head that moves while it runs kills it.
+
+Bot assessment: with pr.toml's `[approval] assessment_pattern`, each bot's latest review on the head is read
+for a risk `level` (the last match; `unknown` when none): `bot_assessed` once per bot and head SHA, and a
+`medium` or `high` level is feedback like `CHANGES_REQUESTED`.
 
 Merge queue: after `hsk merge` enqueues a PR (stage `queued`), the summary carries its queue entry (state,
 position, eta) and a `RemovedFromMergeQueueEvent` after the last push emits `dequeued`, once per head SHA,
@@ -52,7 +60,9 @@ import hashlib
 import io
 import json
 import os
+import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -69,6 +79,9 @@ FAIL_CONCLUSIONS = ("FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACT
 FAIL_STATES = ("FAILURE", "ERROR")
 SUBMITTED_REVIEWS = ("APPROVED", "CHANGES_REQUESTED", "COMMENTED")
 HOOK_TIMEOUT = 60
+HOOK_HEAD_CHECK = 10.0  # seconds between head checks while on_ready runs (scaled down by HSK_WATCH_POLL)
+HOOK_STOPPED = "stopped: the PR's head moved"
+RISK_LEVELS = ("low", "medium", "high")
 TRIAL_TIMEOUT = 300  # seconds a check card may take before the first `ready`
 TRIAL_REASONS = {"pass": "check passes before the change, proves nothing", "unknown": "cannot evaluate"}
 FLOOR, MAX_CEILING = 30.0, 900.0
@@ -95,6 +108,37 @@ def reviews_of(snap):
     return snap.get("all_reviews") if snap.get("all_reviews") is not None else (snap.get("reviews") or [])
 
 
+def latest_bot_reviews(snap, sha, bots):
+    """The latest review on `sha` of each bot in scope, in first-seen order: the listed [approval] bots, or
+    with none listed any bot author (whose review may also carry no commit)."""
+    listed = {login_key(b) for b in bots or []}
+    latest, order = {}, []
+    for r in reviews_of(snap):
+        login = r.get("login")
+        if not login:
+            continue
+        key = login_key(login)
+        if not (key in listed or r.get("bot")) or (listed and key not in listed):
+            continue
+        c = r.get("commit")
+        if c == sha or (c is None and not listed):
+            if key not in latest:
+                order.append(key)
+            latest[key] = r
+    return [(key, latest[key]) for key in order]
+
+
+def assessment(body, pattern):
+    """The risk level in a review body under pr.toml's `[approval] assessment_pattern`: the `level` group of
+    the last match (so a body quoting an earlier rating reads right), lower-cased; `unknown` when nothing
+    matches or the level is not low, medium or high."""
+    level = None
+    for m in re.finditer(pattern, body or ""):
+        level = m.group("level")
+    level = (level or "").strip().lower()
+    return level if level in RISK_LEVELS else "unknown"
+
+
 def missing_bots(snap, sha, bots):
     """Configured [approval] bots that have no submitted review on `sha` yet."""
     if not bots:
@@ -104,21 +148,41 @@ def missing_bots(snap, sha, bots):
     return [b for b in bots if login_key(b) not in seen]
 
 
-def run_hook(cmd, cwd, values):
+def kill_group(p):
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    p.communicate()
+
+
+def run_hook(cmd, cwd, values, stop=None, every=HOOK_HEAD_CHECK):
     """Run a pr.toml command ([hooks], [approval.rerequest]) with shell-quoted placeholders and a 60s cap.
-    Returns None on exit 0, else a one-line reason."""
+    Returns None on exit 0, else a one-line reason. With `stop`, a callable asked every `every` seconds while
+    the command runs: when it says True, the command and its children are killed and HOOK_STOPPED returned."""
     for k, v in values.items():
         cmd = cmd.replace("{%s}" % k, shlex.quote(str(v or "")))
     try:
-        p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=HOOK_TIMEOUT,
-                           stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        return "timed out after %ds" % HOOK_TIMEOUT
+        p = subprocess.Popen(cmd, shell=True, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
     except OSError as e:
         return str(e)
+    deadline = time.monotonic() + HOOK_TIMEOUT
+    while True:
+        left = deadline - time.monotonic()
+        try:
+            stdout, stderr = p.communicate(timeout=max(0.0, min(every, left) if stop else left))
+            break
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                kill_group(p)
+                return "timed out after %ds" % HOOK_TIMEOUT
+            if stop():
+                kill_group(p)
+                return HOOK_STOPPED
     if p.returncode == 0:
         return None
-    tail = (p.stderr or p.stdout or "").strip().splitlines()
+    tail = (stderr or stdout or "").strip().splitlines()
     return "exit %d%s" % (p.returncode, (": " + tail[-1][:200]) if tail else "")
 
 
@@ -427,15 +491,34 @@ class Watch:
                 "merge_sha": merge_sha or "", "tasks_file": self.tf.path}
 
     def run_on_ready(self, t, w, pr, sha, settings):
+        """`[hooks] on_ready` once per head SHA. While it runs the head is checked every few seconds: when it
+        moves, the hook is killed (`on_ready_stopped`) and the next head starts a new run. Returns "stopped",
+        an `on_ready_failed` event (its exit status in `why`), or None when it passed or did not run."""
         cmd = settings["hooks"]["on_ready"]
-        if not cmd or w.get("on_ready_pr") == pr:
-            return
-        w["on_ready_pr"] = pr
-        why = run_hook(cmd, self.repo_cwd(t), self.hook_values(t, pr, head_sha=sha))
+        if not cmd or w.get("on_ready_sha") == sha:
+            return None
+        w["on_ready_sha"] = sha
+        forge = forges.forge_for(pr)
+
+        def moved():
+            try:
+                head = forge.pr(pr).get("head_sha")
+            except forges.ForgeError:
+                return False
+            return bool(head) and head != sha
+        every = HOOK_HEAD_CHECK * min(1.0, max(self.floor / FLOOR, 0.1))
+        why = run_hook(cmd, self.repo_cwd(t), self.hook_values(t, pr, head_sha=sha), stop=moved, every=every)
+        if why == HOOK_STOPPED:
+            self.log(t, event="on_ready_stopped", pr=pr, sha=sha)
+            return "stopped"
         if why:
             self.log(t, event="on_ready_failed", pr=pr, sha=sha, why=why)
-        else:
-            self.log(t, event="on_ready", pr=pr, sha=sha)
+            num = forges.parse_url(pr)[3] if forges.parse_url(pr) else "?"
+            say = ("PR #%s's [hooks] on_ready failed on `%s`: %s. The watch goes on; check the hook."
+                   % (num, sha[:7], why))
+            return {"event": "on_ready_failed", "task": t.id, "pr": pr, "sha": sha, "why": why, "say": say}
+        self.log(t, event="on_ready", pr=pr, sha=sha)
+        return None
 
     def run_on_merged(self, t, w, pr, merge_sha, settings):
         cmd = settings["hooks"]["on_merged"]
@@ -515,6 +598,37 @@ class Watch:
         return ("event", ({"event": "bot_timeout", "task": t.id, "pr": pr, "sha": sha, "bots": missing, "say": say},
                           {"bot_timeout_sha": sha}))
 
+    def assess_bots(self, t, w, pr, snap, sha, settings):
+        """With `[approval] assessment_pattern`, `bot_assessed` once per bot and head SHA: the risk level read
+        from the bot's latest review body on `sha`, with the line the coordinator tells the person. Returns
+        (event, mark) or None. A medium or high level is also feedback (check_feedback)."""
+        pattern = settings["approval"].get("assessment_pattern")
+        if not pattern:
+            return None
+        done = w.get("handled_shas") or []
+        for key, r in latest_bot_reviews(snap, sha, settings["approval"]["bots"]):
+            tag = "assessed:%s:%s" % (key, sha)
+            if tag in done:
+                continue
+            level = assessment(r.get("body"), pattern)
+            bot, short, num = r.get("login"), sha[:7], snap.get("number")
+            if level == "low":
+                say = "%s rated risk low on `%s` (PR #%s)." % (bot, short, num)
+                if settings["approval"]["require"] == "forge" and not approved(snap):
+                    say += " Approval is still needed before ready."
+            elif level in ("medium", "high"):
+                say = "%s rated risk %s on `%s` (PR #%s)" % (bot, level, short, num)
+                if settings["approval"]["feedback"] in ("bots", "all"):
+                    say += ": that counts as review feedback, so a fix round follows."
+                else:
+                    say += ". [approval] feedback leaves bot reviews out, so no fix round follows: check it."
+            else:
+                say = "%s's review on `%s` (PR #%s) has no risk rating. Check it." % (bot, short, num)
+            self.log(t, event="bot_assessed", bot=bot, level=level, sha=sha)
+            return ({"event": "bot_assessed", "task": t.id, "pr": pr, "sha": sha, "bot": bot, "level": level,
+                     "review": r.get("url"), "say": say}, {"handled_shas": tag})
+        return None
+
     def check_feedback(self, t, w, forge, pr, snap, sha, settings, top):
         """Check [approval] feedback on `sha`: ("clean", None), ("rate_limited", None),
         ("waiting_fix", None), ("awaiting_resolve", threads) or ("event", (event, mark))."""
@@ -553,28 +667,18 @@ class Watch:
                 else:
                     actionable_threads.append(th)
         bot_reviews = []
+        pattern = settings["approval"].get("assessment_pattern")
         if mode in ("bots", "all"):
-            latest_by_bot, order = {}, []
-            for r in reviews_of(snap):
-                login = r.get("login")
-                if not login:
-                    continue
-                key = login_key(login)
-                is_listed = key in listed_bots
-                is_bot = is_listed or bool(r.get("bot"))
-                if not is_bot or (listed_bots and not is_listed):
-                    continue
-                c = r.get("commit")
-                if c == sha or (c is None and not listed_bots):
-                    if key not in latest_by_bot:
-                        order.append(key)
-                    latest_by_bot[key] = r
-            for key in order:
-                r = latest_by_bot[key]
+            for key, r in latest_bot_reviews(snap, sha, settings["approval"]["bots"]):
                 has_thread = any(login_key(th.get("author")) == key for th in actionable_threads)
-                if r.get("state") == "CHANGES_REQUESTED" and ((r.get("body") or "").strip() or not has_thread):
-                    bot_reviews.append({"author": r.get("login"), "bot": True, "body": r.get("body") or "",
-                                        "url": r.get("url")})
+                level = assessment(r.get("body"), pattern) if pattern else None
+                if not (r.get("state") == "CHANGES_REQUESTED" or level in ("medium", "high")):
+                    continue
+                if (r.get("body") or "").strip() or not has_thread:
+                    item = {"author": r.get("login"), "bot": True, "body": r.get("body") or "", "url": r.get("url")}
+                    if level:
+                        item["bot_assessment"] = level
+                    bot_reviews.append(item)
         if actionable_threads or bot_reviews:
             fb_hash = hashlib.sha1(json.dumps([actionable_threads, bot_reviews],
                                               sort_keys=True).encode()).hexdigest()[:12]
@@ -885,6 +989,9 @@ class Watch:
             return bev
         if bstate != "clean":
             return None
+        found = self.assess_bots(t, w, pr, snap, sha, settings)
+        if found:
+            return found
         fstate, fev = self.check_feedback(t, w, forges.forge_for(pr), pr, snap, sha, settings, top)
         if fstate == "event":
             return fev
@@ -925,24 +1032,44 @@ class Watch:
 
     def ready(self, t, w, snap, sha, ev, settings, top):
         """`ready` once per head SHA: a done task's PR with its checks green on that head, bots clean, no
-        unresolved in-scope threads, and its approval satisfied. `[hooks] on_ready` runs once per PR when
-        the PR first reaches that clean state, before the merge decision."""
+        unresolved in-scope threads, and its approval satisfied. `[hooks] on_ready` runs once per head SHA
+        when that head first reaches the clean state, before the merge decision. Clean but not approved:
+        `awaiting_approval` once per head SHA."""
         pr = t.get("pr")
-        if not sha or ev["result"] != "passed" or snap.get("merge_state") == "DIRTY":
+        if not sha or snap.get("state") != "OPEN" or ev["result"] != "passed" or snap.get("merge_state") == "DIRTY":
             return None
         bstate, bev = self.wait_bots(t, w, pr, snap, sha, ev, settings)
         if bstate == "event":
             return bev
         if bstate != "clean":
             return None
+        found = self.assess_bots(t, w, pr, snap, sha, settings)
+        if found:
+            return found
         fstate, fev = self.check_feedback(t, w, forges.forge_for(pr), pr, snap, sha, settings, top)
         if fstate == "event":
             return fev
         if fstate != "clean":
             return None
-        self.run_on_ready(t, w, pr, sha, settings)
-        if w.get("ready_notified_sha") == sha or not approval_satisfied(snap, settings["approval"]):
+        hook = self.run_on_ready(t, w, pr, sha, settings)
+        if hook == "stopped":
+            return None  # the head moved: the next poll takes it, and its own on_ready run
+        if hook:
+            return hook, {}
+        if w.get("ready_notified_sha") == sha:
             return None
+        if not approval_satisfied(snap, settings["approval"]):
+            if w.get("awaiting_approval_sha") == sha:
+                return None
+            decision = REVIEW_WORDS.get(snap.get("review_decision") or "") or "no approving review"
+            bots = settings["approval"]["bots"]
+            clean = "its checks passed" + (" and %s reviewed it" % ", ".join(bots) if bots else "")
+            say = ("PR #%s waits for approval on `%s`: %s, and [approval] require = \"forge\" needs an approving "
+                   "review on the forge (now: %s)." % (snap.get("number"), sha[:7], clean, decision))
+            self.log(t, event="awaiting_approval", sha=sha)
+            return ({"event": "awaiting_approval", "task": t.id, "pr": pr, "sha": sha,
+                     "review_decision": snap.get("review_decision") or None, "say": say},
+                    {"awaiting_approval_sha": sha})
         why = None
         if (t.get("verify") or "").startswith("check:") and not t.get("trial") and not t.get("merged"):
             why = self.trial(t)

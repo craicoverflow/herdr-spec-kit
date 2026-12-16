@@ -1919,6 +1919,7 @@ PR_TOML = {
         "feedback": ("choice", ("humans", "bots", "all", "none"), "humans"),
         "bots": ("nonempty_strings", None, []),
         "cleared_by_push": ("bool", None, None),
+        "assessment_pattern": ("level_pattern", None, None),
     },
     "merge": {
         "policy": ("choice", MERGE_POLICIES, None),
@@ -2013,6 +2014,12 @@ def pr_toml_section(table, spec, where, path):
         elif kind == "nonempty_string":
             ok = isinstance(v, str) and bool(v.strip())
             want = "a non-empty string"
+        elif kind == "level_pattern":
+            try:
+                ok = isinstance(v, str) and "level" in re.compile(v).groupindex
+            except re.error:
+                ok = False
+            want = "a regular expression with a named group `level`, such as \"Risk:\\s*(?P<level>low|medium|high)\""
         else:  # duration
             ok = isinstance(v, str) and bool(DURATION_RE.match(v))
             want = 'a duration such as "15m", "4h" or "1d"'

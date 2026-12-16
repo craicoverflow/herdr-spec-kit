@@ -198,23 +198,25 @@ becomes `done`), removes the group's Herdr worktree and stops watching; a closed
 
 **Bot reviews and feedback.** Once the counted checks pass on the head SHA:
 - For each login in `[approval] bots`, `hsk watch` waits at zero tokens (stage `bot_review`, backoff ceiling from `[timing] bot_review`, default `20m`) until that bot has a submitted review (`APPROVED`, `CHANGES_REQUESTED` or `COMMENTED`) whose commit SHA equals the current head. If `[timing] bot_review` expires first, the task blocks with `bot_timeout`: "no bot review yet" is never treated as clean. On a new head after a fix push, `[approval.rerequest."<bot>"] cmd` (if set; 60s limit, shell-quoted `{pr}`, `{head_sha}`, `{task}`, `{repo}`, `{tasks_file}`) runs once per head to trigger bots that do not run on push.
-- With `[approval] feedback` (`"humans"`, `"bots"`, `"all"` or `"none"`, default `"humans"`), unresolved review threads from authors in scope (plus a bot's `CHANGES_REQUESTED` review body on the head) move the task to `fix_needed` and emit `feedback_found` (or `ask` with `kind: feedback_found` when `[checks] on_fail = "ask"`, or `kind: push_clears_approval` under the approval guard).
+- With `[approval] assessment_pattern` (a regular expression with a named group `level`, such as `Risk:\s*(?P<level>low|medium|high)`), each bot's latest review on the head is read for a risk rating, whatever its state (`COMMENTED` included). The last match in the body counts, so a body that quotes an earlier rating reads right; no match, or a level other than `low`, `medium` or `high`, is `unknown`. `hsk watch` emits `bot_assessed` once per bot and head SHA, with `bot`, `level` and a `say` line: `low` says approval is still needed before ready (under `require = "forge"`); `unknown` says the review has no rating and to check it; `medium` and `high` also count as review feedback, like a `CHANGES_REQUESTED` review (the review in `feedback_found` carries `bot_assessment`).
+- With `[approval] feedback` (`"humans"`, `"bots"`, `"all"` or `"none"`, default `"humans"`), unresolved review threads from authors in scope (plus a bot's `CHANGES_REQUESTED` review body on the head, or a `medium` or `high` rating) move the task to `fix_needed` and emit `feedback_found` (or `ask` with `kind: feedback_found` when `[checks] on_fail = "ask"`, or `kind: push_clears_approval` under the approval guard).
 - Fail closed: unreadable review or thread data blocks immediately (`event: blocked`, `why: unreadable_reviews` or `unreadable_threads`) and never passes.
 
 **Events.** `checks_passed` (no pr.md rule: `status=done` and the cost line), `checks_failed` (the
 failing checks), `feedback_found` (unresolved in-scope threads and bot `CHANGES_REQUESTED` bodies),
-`pr_rule_ready` (a pr.md rule applies after checks, bots and feedback are clean), `merged`, `closed`,
+`pr_rule_ready` (a pr.md rule applies after checks, bots and feedback are clean), `bot_assessed` (a bot's
+risk rating, above), `merged`, `closed`,
 `head_moved`, `conflict`, `no_checks`, `bot_timeout`, `blocked` (`unreadable_reviews` or
 `unreadable_threads`), and `ask` with `kind: push_clears_approval` in place of a
 failure or feedback round on an approved PR that a push would clear, or `kind: checks_failed` /
 `feedback_found` when `[checks] on_fail` is `ask`. A `pr_rule` or `fix_needed` stage repeats its event
 while no other task runs in the same repo. The merge events (`ready`, `dequeued`, `main_passed`,
-`main_failed`) are below.
+`main_failed`, plus `awaiting_approval` and `on_ready_failed`) are below.
 
 **Sidecars.** Each watched task has `plans/<prefix>-handoffs/.T<n>.watch.json`, written atomically:
 the head SHA and when it was seen, the stage (`checks`, `bot_review`, `pr_rule`, `fix_needed`, `fixing`,
 `done`, `queued`, `main_ci`, `merged`), fix rounds, once-only marks (`handled_shas`, `handled_comments`,
-`rerequested_shas`, `no_checks_alerted_sha`, `bot_timeout_sha`, `ready_notified_sha`, `on_ready_pr`,
+`rerequested_shas`, `no_checks_alerted_sha`, `bot_timeout_sha`, `ready_notified_sha`, `awaiting_approval_sha`, `on_ready_sha`,
 `on_merged_sha`, ...), the board's
 summary, and events found but not yet printed (`pending_events`). A mark is set only for the event
 actually printed; the next call prints a queued event before it polls again.
@@ -258,7 +260,13 @@ when its author is in `[approval] bots` and only after pushing the fix; it never
 `ready` waits until the human resolves them).
 The coordinator waits on it and settles it like any worker. A round that pushed sets the task back to
 `waiting` for the watcher. A round that pushed nothing, exited, went silent or timed out blocks the
-task: no retry, triage or escalation on a pushed branch.
+task: no retry, triage or escalation on a pushed branch. One exception: after `pr_rule_failed`, a round
+that pushed nothing may still have fixed the PR (a description edited with `gh pr edit` makes no commit), so
+`hsk settle` hands the PR back to the rule instead (`waiting`, stage `pr_rule`): the watcher says
+`pr_rule_ready`, and `hsk pr-rule` re-runs the rule on the PR as it is now. A pass is `checks_passed` and the
+watch goes on; a fail blocks the task with the rule's reason (`why: pr_rule_still_failed` in
+`events.jsonl`). After `checks_failed` or `feedback_found`, a round that pushed nothing has fixed nothing,
+and it blocks.
 
 - **Round cap.** `[checks] max_fix_rounds` rounds per task (default 2). At the cap the task blocks
   with `fix_round_cap`; `--yes` on the person's yes grants one more.
@@ -295,12 +303,20 @@ coordinator keeps `hsk watch` running.
 
 For a `done` task whose PR is not merged, once the counted checks pass on the current head, the PR has no
 merge conflict, `[approval] bots` have reviewed that head and there are no unresolved in-scope threads,
-`hsk watch` runs `[hooks] on_ready` once per PR (if set; shell-quoted `{task}`, `{repo}`, `{pr}`,
-`{head_sha}`, `{tasks_file}`, 60s limit; failure logs `on_ready_failed` and does not block) before the
-merge decision. When `[approval] require` is also met (`forge`: the forge says approved; `none`: no wait),
+`hsk watch` runs `[hooks] on_ready` once per head SHA (if set; shell-quoted `{task}`, `{repo}`, `{pr}`,
+`{head_sha}`, `{tasks_file}`, 60s limit) before the merge decision, so a hook can act on the current head.
+A failure does not block: it emits `on_ready_failed` once, with the exit status in `why` and a `say` line,
+and the next poll goes on. While the hook runs, the watcher reads the PR's head every 10 seconds; if the
+head moves (the hook's own gate pushed, say), it kills the hook and its children, logs `on_ready_stopped`
+and emits nothing for the old head. The next poll takes the new head as any other (the kit's push, or
+`head_moved`), and the new head gets its own `on_ready` run once it is clean.
+When `[approval] require` is also met (`forge`: the forge says approved; `none`: no wait),
 it emits `{"event":"ready","task","pr","sha","effective_merge"}` once per head SHA. It fires
 for every policy, `never` included; the coordinator acts on `effective_merge` from the event. A new
-head after a fix push is a new `ready` once it is green and clean, without re-running `on_ready`.
+head after a fix push is a new `ready` once it is green and clean. When the PR is green and clean but
+`require = "forge"` is not met, it emits `awaiting_approval` once per head SHA, with `review_decision` and a
+`say` line naming the PR and what it waits for. `[timing] approval` only paces the polls while it waits;
+it never times out.
 When a check card or its trial lowered the value, the event also carries `merge_reason`.
 When the kit records a merge (at once, or after `main_passed` under `main_ci`), `[hooks] on_merged` runs
 once with `{task}`, `{repo}`, `{pr}`, `{merge_sha}`, `{tasks_file}`; failure logs `on_merged_failed` and

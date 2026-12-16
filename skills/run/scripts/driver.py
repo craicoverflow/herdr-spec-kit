@@ -235,6 +235,7 @@ def settle(path, tid, got, head_before):
     except hsk.Fail:
         snap = {}
     w = watch.read_sidecar(tf, t)
+    recheck = w.pop("rule_recheck", None)
     n = len([a for a in (t.get("attempts") or "").split(">") if a])
     moved = bool(snap.get("head_sha")) and bool(head_before) and snap["head_sha"] != head_before
 
@@ -268,13 +269,20 @@ def settle(path, tid, got, head_before):
         hsk.tset(path, tid, status="waiting")
         log(key, tid, status="waiting", was="running", stage="checks", why="fix_pushed", sha=snap.get("head_sha"))
         return {"event": "fix_pushed", "task": tid}
-    hsk.tset(path, tid, status="waiting")
     hsk.write_text(os.path.join(os.path.dirname(tf.handoff_path(t)), "%s-gate.tail.log" % tid), why + "\n")
     write_cost("fail")
     event = {"event": "pr_rule_failed", "task": tid, "why": why}
     w["stage"] = "fix_needed"
     w["stage_event"] = dict(event, pr=pr)
     watch.write_sidecar(tf, t, w)
+    if recheck:
+        # The re-check after a fix round that needed no push: the fix did not satisfy the rule.
+        hsk.tset(path, tid, status="blocked")
+        log(key, tid, status="blocked", was="running", stage="fix_needed", why="pr_rule_still_failed")
+        return {"event": "blocked", "task": tid, "pr": pr, "why": why,
+                "say": "%s's fix round %s changed %s without a push, and its pr.md rule still fails: %s"
+                       % (tid, w.get("fix_rounds"), pr, why)}
+    hsk.tset(path, tid, status="waiting")
     log(key, tid, status="waiting", was="running", stage="fix_needed", why="pr_rule_failed")
     return event
 
@@ -749,6 +757,22 @@ def settle_fix(path, tid):
         log(key, tid, by="fix", status="waiting", was="running", stage="checks", why="fix_pushed", sha=head)
         return {"event": "waiting", "task": tid, "pr": pr, "why": "fix pushed; hsk watch follows its checks",
                 "sha": head, "restored": rr.get("restored")}
+    prev = w.get("stage_event") or {}
+    if prev.get("event") == "pr_rule_failed" and head and head == w.get("head_sha"):
+        # A pr.md failure can be fixed without a commit (the PR's description, say): the rule itself decides,
+        # re-run on the PR as it is now. Pass: done, and the watch goes on; fail: blocked with its reason.
+        code, rule = hsk.call_tasks(tasks.cmd_gate_rule, tf, tid, None)
+        path_rule = rule.get("path")
+        if path_rule:
+            w.update(stage="pr_rule", rule_recheck=True,
+                     stage_event={"event": "pr_rule_ready", "task": tid, "pr": pr, "rule": path_rule})
+            watch.write_sidecar(tf, t, w)
+            hsk.tset(path, tid, status="waiting")
+            log(key, tid, by="fix", status="waiting", was="running", stage="pr_rule", why="pr_rule_recheck",
+                sha=head)
+            return {"event": "waiting", "task": tid, "pr": pr, "sha": head,
+                    "why": "the fix round pushed nothing; hsk watch re-runs the pr.md rule on the PR as it is now",
+                    "restored": rr.get("restored")}
     w["stage"] = "fix_needed"
     write_cost(path, tid, w, "fail")
     watch.write_sidecar(tf, t, w)
@@ -910,6 +934,8 @@ PERSON_EVENTS = ("blocked", "dialog", "trust", "ask", "closed", "head_moved", "c
                  "idle")
 # Watcher events whose record is the whole step.
 RECORD_ONLY = ("main_passed", "merged", "checks_passed")
+# Watcher events the coordinator tells the person (their `say` line) without stopping the run.
+NOTICES = ("bot_assessed", "awaiting_approval", "on_ready_failed")
 
 
 def inbox_write(key, event, tid, kind, say):
@@ -1069,6 +1095,8 @@ class Tick:
             return "notice", dict(ev)
         if name in RECORD_ONLY:
             return name, dict(ev)
+        if name in NOTICES:
+            return "notice", dict(ev)
         if name == "ask":
             return "ask", dict(ev, say=ev.get("say") or "%s: %s on %s needs your yes" % (tid, ev.get("kind"),
                                                                                          ev.get("pr")))
@@ -1323,7 +1351,7 @@ def resume_task(path, tid):
             if w.get(sha_key) == head:
                 w.pop(sha_key)
         for k in ("stage_event", "expect_new_head", "term", "pr_rule_head", "pr_rule_since", "pr_rule_turn",
-                  "pr_rule_nudged", "bot_seen_at", "bot_seen_sha"):
+                  "pr_rule_nudged", "bot_seen_at", "bot_seen_sha", "rule_recheck"):
             w.pop(k, None)
         watch.write_sidecar(tf, t, w)
         hsk.tset(path, tid, status="waiting")

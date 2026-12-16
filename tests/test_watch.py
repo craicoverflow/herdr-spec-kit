@@ -208,6 +208,8 @@ class Checks(WatchCase):
         self.assertEqual((w["stage"], w["head_sha"]), ("done", SHA))
         self.assertTrue(w["summary"].startswith("PR #1: checks 2/2"), w["summary"])
         self.assertTrue(w["polled_at"])
+        # Green and clean but not approved (require = "forge"): said once for the head, then pending.
+        self.assertEqual(self.watch("--once")["event"], "awaiting_approval")
         again = self.watch("--once")
         self.assertEqual(again["event"], "pending")
         self.assertEqual(again["tasks"][0]["task"], "T1")
@@ -531,7 +533,7 @@ class PrToml(WatchCase):
         self.assertEqual(settings, {
             "checks": {"require": "all", "on_fail": "fix", "max_fix_rounds": 2, "rerun_failed_actions": False},
             "approval": {"require": "forge", "feedback": "humans", "bots": [], "cleared_by_push": None,
-                         "rerequest": {}},
+                         "assessment_pattern": None, "rerequest": {}},
             "merge": {"policy": None, "method": "squash", "delete_branch": False, "when": None,
                       "after_merge": "none", "on_verify_fail": "block"},
             "timing": {"no_checks": 900, "checks": 900, "bot_review": 1200, "approval": 14400, "queue": 1800,
@@ -784,6 +786,13 @@ class Ready(WatchCase):
     def test_forge_waits_for_approval(self):
         self.tasksfile([waiting(1, "done")])
         self.records(1, reviewDecision="REVIEW_REQUIRED")
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["task"], out["pr"], out["sha"], out["review_decision"]),
+                         ("awaiting_approval", "T1", URL % 1, SHA, "REVIEW_REQUIRED"))
+        self.assertEqual(out["say"], 'PR #1 waits for approval on `aaaaaaa`: its checks passed, and [approval] '
+                                     'require = "forge" needs an approving review on the forge (now: review '
+                                     'required).')
+        self.assertEqual(self.sidecar(1)["awaiting_approval_sha"], SHA)
         self.assertEqual(self.watch("--once")["event"], "pending")
         self.assertNotIn("ready_notified_sha", self.sidecar(1))
         self.records(1, reviewDecision=None, latestReviews=[fake_gh.review("ana"),
@@ -795,6 +804,7 @@ class Ready(WatchCase):
     def test_forge_is_the_default_and_none_skips_the_wait(self):
         self.tasksfile([waiting(1, "done")])
         self.records(1, reviewDecision=None)
+        self.assertEqual(self.watch("--once")["event"], "awaiting_approval")
         self.assertEqual(self.watch("--once")["event"], "pending")
         self.toml('[approval]\nrequire = "none"\n')
         self.assertEqual(self.watch("--once"), self.ready(1))
@@ -1208,7 +1218,7 @@ class BotReviewsAndFeedback(WatchCase):
         with open(marker) as f:
             self.assertEqual(f.read().splitlines(), ["%s %s" % (URL % 1, NEW_SHA)])
 
-    def test_on_ready_runs_once_across_two_heads_and_failure_does_not_block(self):
+    def test_on_ready_runs_once_per_head(self):
         marker = os.path.join(self.e.root, "ready.log")
         self.toml('[approval]\nrequire = "none"\n[hooks]\n'
                   'on_ready = "printf \'%%s %%s %%s\\n\' {task} {pr} {head_sha} >> %s"\n' % marker)
@@ -1216,6 +1226,7 @@ class BotReviewsAndFeedback(WatchCase):
         self.state()
         out = self.watch("--once")
         self.assertEqual((out["event"], out["sha"]), ("ready", SHA))
+        self.assertEqual(self.watch("--once")["event"], "pending")  # not again on the same head
         import tasks
         tf = tasks.TasksFile(self.tasks)
         watch.mark_kit_push(tf, tf.task("T1"))
@@ -1223,16 +1234,40 @@ class BotReviewsAndFeedback(WatchCase):
         out = self.watch("--once")
         self.assertEqual((out["event"], out["sha"]), ("ready", NEW_SHA))
         with open(marker) as f:
-            self.assertEqual(f.read().splitlines(), ["T1 %s %s" % (URL % 1, SHA)])
-        # A failing on_ready hook logs on_ready_failed and still emits ready.
+            self.assertEqual(f.read().splitlines(), ["T1 %s %s" % (URL % 1, SHA), "T1 %s %s" % (URL % 1, NEW_SHA)])
+        self.assertEqual(self.sidecar(1)["on_ready_sha"], NEW_SHA)
+
+    def test_a_failing_on_ready_is_an_event_and_does_not_block(self):
         self.toml('[approval]\nrequire = "none"\n[hooks]\non_ready = "echo boom >&2; exit 2"\n')
         self.tasksfile([waiting(1, "done")])
-        self.set_sidecar(1, on_ready_pr=None, ready_notified_sha=None, head_sha=SHA)
         self.state()
         out = self.watch("--once")
-        self.assertEqual(out["event"], "ready")
+        self.assertEqual((out["event"], out["task"], out["sha"], out["why"]),
+                         ("on_ready_failed", "T1", SHA, "exit 2: boom"))
+        self.assertEqual(out["say"], "PR #1's [hooks] on_ready failed on `aaaaaaa`: exit 2: boom. The watch goes on; "
+                                     "check the hook.")
+        self.assertEqual(self.watch("--once")["event"], "ready")  # the hook is not re-run on the same head
         self.assertEqual(self.task(1).get("status"), "done")
         self.assertIn(("T1", "on_ready_failed"), [(e.get("task"), e.get("event")) for e in self.events()])
+
+    def test_on_ready_stops_when_the_head_moves(self):
+        moved = os.path.join(self.e.root, "moved.json")
+        rec = dict(contexts=self.green(), headRefName="p/T1", headRefOid=NEW_SHA)
+        write(moved, json.dumps({"prs": {URL % 1: fake_gh.pr(URL % 1, **rec)}}))
+        # The hook's own gate pushes a new head, then would run on for 30 s.
+        self.toml('[approval]\nrequire = "none"\n[hooks]\non_ready = "cp %s %s; sleep 30"\n'
+                  % (moved, self.gh_state))
+        self.tasksfile([waiting(1, "done")])
+        self.state()
+        import time
+        began = time.monotonic()
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assertLess(time.monotonic() - began, 15)
+        self.assertIn(("T1", "on_ready_stopped", SHA),
+                      [(e.get("task"), e.get("event"), e.get("sha")) for e in self.events()])
+        self.assertNotIn("ready_notified_sha", self.sidecar(1))
+        # The kit did not push the new head: the watcher says so, as for any foreign push.
+        self.assertEqual(self.watch("--once")["event"], "head_moved")
 
     def test_on_merged_runs_once_and_failure_does_not_block(self):
         marker = os.path.join(self.e.root, "merged.log")
@@ -1268,6 +1303,132 @@ class BotReviewsAndFeedback(WatchCase):
         out = self.watch("--once")
         self.assertEqual((out["event"], out["task"], out["why"]), ("blocked", "T1", "unreadable_threads"))
         self.assertEqual(self.task(1).get("status"), "blocked")
+
+
+class BotAssessment(WatchCase):
+    """[approval] assessment_pattern: bot_assessed once per head, and awaiting_approval."""
+
+    PATTERN = 'assessment_pattern = "Risk:\\\\s*(?P<level>low|medium|high)"\n'
+
+    def setUp(self):
+        super().setUp()
+        self.gates = os.path.join(self.xdg, "herdr-spec-kit", "gates")
+
+    def toml(self, require="forge", feedback="bots"):
+        write(os.path.join(self.gates, "pr.toml"), '[approval]\nrequire = "%s"\nbots = ["review-bot"]\nfeedback = '
+              '"%s"\n%s' % (require, feedback, self.PATTERN))
+
+    def state(self, body, state="COMMENTED"):
+        rec = dict(contexts=self.green(), headRefName="p/T1", headRefOid=SHA,
+                   reviews=[fake_gh.review("review-bot[bot]", state, bot=True, commit=SHA, body=body,
+                                           url=URL % 1 + "#r1")])
+        write(self.gh_state, json.dumps({"prs": {URL % 1: fake_gh.pr(URL % 1, **rec)}}))
+
+    def test_assessment_reads_the_last_rating(self):
+        pattern = r"Risk:\s*(?P<level>low|medium|high)"
+        self.assertEqual(watch.assessment("Risk: high\n> was Risk: low", pattern), "low")
+        self.assertEqual(watch.assessment("> earlier: Risk: low\nRisk: high", pattern), "high")
+        self.assertEqual(watch.assessment("Looks fine.", pattern), "unknown")
+        self.assertEqual(watch.assessment("", pattern), "unknown")
+        self.assertEqual(watch.assessment("Risk: High", r"(?i)risk:\s*(?P<level>\w+)"), "high")
+        self.assertEqual(watch.assessment("Risk: critical", r"Risk:\s*(?P<level>\w+)"), "unknown")
+
+    def test_a_pattern_without_a_level_group_is_refused(self):
+        write(os.path.join(self.gates, "pr.toml"), '[approval]\nassessment_pattern = "Risk: (low|high)"\n')
+        self.tasksfile([waiting(1)])
+        self.state("Risk: low")
+        code, out, err = self.e.hsk("watch", self.tasks, "--once")
+        self.assertNotEqual(code, 0)
+        self.assertIn("[approval] assessment_pattern", err + json.dumps(out))
+
+    def test_low_rating_is_assessed_then_awaits_approval(self):
+        self.toml()
+        self.tasksfile([waiting(1)])
+        self.state("Summary of the change.\n\nRisk: low")
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["task"], out["pr"], out["sha"], out["bot"], out["level"]),
+                         ("bot_assessed", "T1", URL % 1, SHA, "review-bot[bot]", "low"))
+        self.assertEqual(out["say"], "review-bot[bot] rated risk low on `aaaaaaa` (PR #1). Approval is still needed "
+                                     "before ready.")
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["sha"]), ("awaiting_approval", SHA))
+        self.assertIn("review-bot reviewed it", out["say"])
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assertEqual([e.get("level") for e in self.events() if e.get("event") == "bot_assessed"], ["low"])
+        self.assertEqual(self.hc_runs(), [])
+
+    def test_low_rating_with_require_none_is_ready_without_awaiting(self):
+        self.toml(require="none")
+        self.tasksfile([waiting(1)])
+        self.state("Risk: low")
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["level"]), ("bot_assessed", "low"))
+        self.assertEqual(out["say"], "review-bot[bot] rated risk low on `aaaaaaa` (PR #1).")
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+        self.assertEqual(self.watch("--once")["event"], "ready")
+        self.assertEqual(self.watch("--once")["event"], "pending")
+        self.assertNotIn("awaiting_approval", [e.get("event") for e in self.events()])
+
+    def test_high_rating_is_assessed_then_feedback_for_a_fix_round(self):
+        self.toml()
+        self.tasksfile([waiting(1)])
+        self.state("Risk: high. The migration drops a column.")
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["level"]), ("bot_assessed", "high"))
+        self.assertEqual(out["say"], "review-bot[bot] rated risk high on `aaaaaaa` (PR #1): that counts as review "
+                                     "feedback, so a fix round follows.")
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["threads"]), ("feedback_found", []))
+        self.assertEqual(out["reviews"], [{"author": "review-bot[bot]", "bot": True, "url": URL % 1 + "#r1",
+                                           "body": "Risk: high. The migration drops a column.",
+                                           "bot_assessment": "high"}])
+        w = self.sidecar(1)
+        self.assertEqual((w["stage"], w["stage_event"]["event"]), ("fix_needed", "feedback_found"))
+        self.assertEqual(self.task(1).get("status"), "waiting")
+
+    def test_medium_on_a_done_task_sends_it_back_to_a_fix_round(self):
+        self.toml()
+        self.tasksfile([waiting(1, "done")])
+        self.state("Risk: medium")
+        self.assertEqual(self.watch("--once")["level"], "medium")
+        self.assertEqual(self.watch("--once")["event"], "feedback_found")
+        self.assertEqual(self.task(1).get("status"), "waiting")
+
+    def test_no_rating_is_unknown_and_said(self):
+        self.toml()
+        self.tasksfile([waiting(1)])
+        self.state("I had a look. Nice work.")
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["level"]), ("bot_assessed", "unknown"))
+        self.assertEqual(out["say"], "review-bot[bot]'s review on `aaaaaaa` (PR #1) has no risk rating. Check it.")
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+
+    def test_a_new_head_is_assessed_again(self):
+        self.toml(require="none")
+        self.tasksfile([waiting(1)])
+        self.state("Risk: low")
+        self.assertEqual(self.watch("--once")["event"], "bot_assessed")
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+        self.assertEqual(self.watch("--once")["event"], "ready")
+        import tasks
+        tf = tasks.TasksFile(self.tasks)
+        watch.mark_kit_push(tf, tf.task("T1"))
+        rec = dict(contexts=self.green(), headRefName="p/T1", headRefOid=NEW_SHA,
+                   reviews=[fake_gh.review("review-bot[bot]", "COMMENTED", bot=True, commit=NEW_SHA,
+                                           body="Risk: low")])
+        write(self.gh_state, json.dumps({"prs": {URL % 1: fake_gh.pr(URL % 1, **rec)}}))
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["sha"]), ("bot_assessed", NEW_SHA))
+        self.assertEqual(self.watch("--once")["event"], "ready")
+
+    def test_without_a_pattern_commented_reviews_are_not_assessed(self):
+        write(os.path.join(self.gates, "pr.toml"), '[approval]\nrequire = "none"\nbots = ["review-bot"]\n'
+              'feedback = "bots"\n')
+        self.tasksfile([waiting(1)])
+        self.state("Risk: high")
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+        self.assertEqual(self.watch("--once")["event"], "ready")
 
 
 if __name__ == "__main__":

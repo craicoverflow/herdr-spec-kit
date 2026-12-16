@@ -96,12 +96,17 @@ end your turn.
 | `checks_failed`, `pr_rule_failed`, `feedback_found` | `hsk fix <file> T<n>` |
 | `repo_busy` | loop: `hsk watch` brings the task back when its repo is free |
 | `ask` (`push_clears_approval`) | tell the person its `say` line. Only on their explicit yes, `hsk fix <file> T<n> --yes` |
+| `bot_assessed` | the review bot's risk rating on this head (`level`: `low`, `medium`, `high` or `unknown`): tell the person its `say` line word for word, then loop. A `medium` or `high` comes back as `feedback_found` |
+| `awaiting_approval` | the PR is green and clean and waits for an approving review: tell the person its `say` line word for word, then loop |
+| `on_ready_failed` | `[hooks] on_ready` failed on this head: tell the person its `say` line word for word, then loop |
 | `no_checks`, `bot_timeout`, `closed`, `head_moved`, `conflict`, `blocked` | tell the person its `say` line (or `why` and PR). Stop |
 | `none` | nothing is left to watch: tell the person what is waiting. Stop. Do not loop |
 
 `hsk fix` returns `started`: a fix round is a normal worker, so `hsk wait`, then `hsk settle`. A
 `blocked` with `why: fix_round_cap` is like `ask`: tell the person, and run `--yes` only on their yes.
-A failed fix round blocks; it never retries, triages or escalates.
+A failed fix round blocks; it never retries, triages or escalates. A round after `pr_rule_failed` that
+pushed nothing (it edited the PR's description, say) settles as `waiting`: `hsk watch` then says
+`pr_rule_ready` and the rule decides. A pass is `checks_passed`; a fail blocks with the rule's reason.
 
 ## Merging
 
