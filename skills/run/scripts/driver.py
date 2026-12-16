@@ -1273,6 +1273,28 @@ def stop(path, by="stop"):
     return res
 
 
+def stop_task(path, tid):
+    """End one task's agent and block the task. Its branch and worktree are left as they are, so a retry
+    carries on from them."""
+    tf = load_run(path)
+    t = tf.task(tid)
+    w = watch.read_sidecar(tf, t)
+    term = t.get("term")
+    if w.get("stage") == "pr_rule_running":
+        raise hsk.Fail("%s's PR is in its pr.md turn: stop the whole run instead" % tid)
+    if t.get("status") != "running" and not (t.get("status") == "blocked" and term and hsk.hcio.alive(term)):
+        raise hsk.Fail("%s is %s with no agent to stop" % (tid, t.get("status") or "pending"))
+    ledger.record_run(tf)
+    key = hsk.run_key(tf)
+    # Blocked before the agent ends, so that a wait on it sees it is no longer this task's.
+    hsk.tset(path, tid, status="blocked", term="", owner="", started="")
+    log(key, tid, by="stop", status="blocked", was=t.get("status"), why="stopped")
+    if term and hsk.hcio.alive(term):
+        hsk.hcio.end(term)
+    inbox_clear(key, tid)
+    return {"ok": True, "task": tid, "status": "blocked", "ended": [term] if term else []}
+
+
 def resume(path, tid=None, cfg=None, add_budget=None):
     """Lift the pause, clear the inbox and restart the idle clock; with tid, unblock that task: done after
     the merge (post-merge checks run again), waiting on its PR's current head, or pending with no PR and no

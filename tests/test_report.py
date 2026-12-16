@@ -134,10 +134,10 @@ class RunMeta(unittest.TestCase):
 PR = "https://github.com/o/r/pull/87"
 RUNNING_HERE = ("repo . · tier haiku · effort low · gate cmd:true · status running · term f1 · owner t0"
                 " · attempts haiku:low")
-RUN_KEYS = {"key", "title", "tasks_file", "spec", "paused", "pause_why", "budget", "cost", "coordinator", "live",
+RUN_KEYS = {"supports", "key", "title", "tasks_file", "spec", "paused", "pause_why", "budget", "cost", "coordinator", "live",
             "changed_at", "finished_at"}
 GROUP_KEYS = {"worker", "worktree", "branch", "pr", "pr_number", "pr_state"}
-TASK_KEYS = {"id", "title", "summary", "tier", "effort", "status", "worker", "needs", "pr", "pr_number", "pr_state", "merge",
+TASK_KEYS = {"brief", "handoff", "id", "title", "summary", "tier", "effort", "status", "worker", "needs", "pr", "pr_number", "pr_state", "merge",
              "merged", "verified", "term", "started", "ctx_pct", "cost", "waiting_on", "triage", "attempts",
              "last_handoff_line"}
 ATTEMPT_KEYS = {"tier", "effort", "result", "cost", "started", "ended", "triage"}
@@ -209,6 +209,46 @@ class ModInstall(unittest.TestCase):
     def test_coordinator_creates_no_missing_link(self):
         self.coordinator()
         self.assertFalse(os.path.exists(os.path.join(self.e.root, ".config")))
+
+    def sync(self):
+        code, data, err = self.e.hsk("mod", "sync")
+        self.assertEqual((code, data, err), (0, None, ""))
+
+    def test_sync_leaves_a_machine_without_the_app_alone(self):
+        self.sync()
+        self.assertFalse(os.path.exists(os.path.join(self.e.root, ".config")))
+
+    def test_sync_installs_where_the_app_is_then_changes_nothing(self):
+        os.makedirs(os.path.dirname(self.mods))
+        self.sync()
+        self.assert_installed()
+        os.utime(self.kit_json, (1, 1))
+        self.sync()
+        self.assertEqual(os.stat(self.kit_json).st_mtime, 1)
+
+    def test_sync_updates_a_link_left_by_an_older_plugin_version(self):
+        self.stale_link()
+        self.sync()
+        self.assert_installed()
+
+    def test_sync_is_silent_about_a_real_folder_and_leaves_it(self):
+        mine = os.path.join(self.link, "main.js")
+        write(mine, "mine")
+        self.sync()
+        with open(mine) as f:
+            self.assertEqual(f.read(), "mine")
+
+    def test_the_session_start_hook_runs_sync(self):
+        root = os.path.dirname(HERE)
+        with open(os.path.join(root, "hooks", "hooks.json")) as f:
+            [group] = json.load(f)["hooks"]["SessionStart"]
+        [hook] = group["hooks"]
+        os.makedirs(os.path.dirname(self.mods))
+        env = {k: v for k, v in self.e.env.items() if v is not None}
+        p = subprocess.run(["sh", "-c", hook["command"]], capture_output=True, text=True,
+                           env=dict(env, CLAUDE_PLUGIN_ROOT=root))
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
+        self.assert_installed()
 
     def test_a_real_folder_is_refused_and_nothing_changes(self):
         mine = os.path.join(self.link, "main.js")

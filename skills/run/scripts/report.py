@@ -8,6 +8,7 @@ or other program and never touches the network, so it never calls tf.obj() or an
 import datetime
 import os
 import re
+import subprocess
 
 import ledger
 import tasks
@@ -74,7 +75,8 @@ def run_info(tf, cfg, events):
 
     key = tf.prefix
     info = run_state(tf, events)
-    info.update(pause_why=pause_why(ledger.read_drive(key), info["paused"]),
+    # What this kit's coordinator can be asked to do, so an older control room or kit offers no dead button.
+    info.update(supports=["retry", "stop", "escalate", "diff"], pause_why=pause_why(ledger.read_drive(key), info["paused"]),
                 budget={"cap": driver.run_cap(key, cfg), "spent": driver.run_spend(tf, cfg)},
                 cost=ledger.run_cost(key, cfg.billing())[0]["dollars"])
     return info
@@ -184,6 +186,59 @@ def attempts(tf, t, lines, starts):
     return out
 
 
+def existing(path):
+    return path if os.path.isfile(path) else None
+
+
+DIFF_LINES = 4000
+
+
+def diff(tf, tid):
+    """What task `tid` changed, from where its group stood before it: its recorded head once passed, else
+    its branch as it stands, uncommitted edits to tracked files included. Reads only. `why` says why
+    there is nothing to show."""
+    t = tf.task(tid)
+    res = {"v": VERSION, "task": tid, "branch": None, "text": "", "truncated": False, "why": None}
+
+    def none(why):
+        return dict(res, why=why)
+
+    repo = tasks.work_git_repo(tf, t)
+    if repo is None:
+        return none("not a git repo")
+    if not t.get("attempts"):
+        return none("not started yet")
+    base, why = tasks.reset_target(tf, t)
+    if base is None:
+        return none(why)
+    res["branch"] = branch = tf.branch_name(t)
+
+    def git(*args):
+        r = subprocess.run(["git", "--no-optional-locks", "-C", repo] + list(args), capture_output=True)
+        return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+
+    head = t.get("head") if t.get("status") in tasks.PASSED else None
+    working = not head and tasks.current_branch(repo) == branch
+    if not head and not working:
+        head = "refs/heads/" + branch
+    start = (git("merge-base", base, head or "HEAD") or "").strip()
+    if not start:
+        return none("its branch or base commit is gone")
+    paths = tasks.own_files_excluded(tf, repo)
+    text = git("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--stat=100", "--patch",
+               start, *([head] if head else []), *paths)
+    if text is None:
+        return none("git diff failed")
+    if working:
+        new = git("ls-files", "--others", "--exclude-standard", "--full-name", *paths)
+        if new:
+            text += "\nUntracked files, not in this diff:\n" + new
+    if not text.strip():
+        return none("no changes yet")
+    lines = text.split("\n")
+    return dict(res, text="\n".join(lines[:DIFF_LINES]), truncated=len(lines) > DIFF_LINES)
+
+
 def task_list(tf, events, sidecars):
     dollars, seen = tasks.ledger_dollars(tf)
     waits = tasks.waits(tf)
@@ -199,7 +254,8 @@ def task_list(tf, events, sidecars):
                     "merged": t.get("merged") or None, "verified": t.get("verified") or None,
                     "term": t.get("term") or None, "started": t.get("started") or None, "ctx_pct": pct,
                     "cost": cost, "waiting_on": waits.get(t.id), "triage": t.get("triage") or None,
-                    "attempts": attempts(tf, t, lines, starts), "last_handoff_line": last_handoff_line(tf, t)})
+                    "attempts": attempts(tf, t, lines, starts), "last_handoff_line": last_handoff_line(tf, t),
+                    "brief": existing(tf.brief_path(t)), "handoff": existing(tf.handoff_path(t))})
     return out
 
 

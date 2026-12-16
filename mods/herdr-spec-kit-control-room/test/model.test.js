@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { card, graph, diff, matchRun, others, timeAgo, tabShown, peekable, MOD } from "../model.js";
+import {
+  card, graph, diff, matchRun, others, timeAgo, tabShown, peekable, shellModal, taskModal, MOD,
+  taskActions, taskDocs, taskContext,
+} from "../model.js";
 
 const load = (name) => JSON.parse(readFileSync(new URL(`../fixtures/${name}.json`, import.meta.url)));
 const FIXTURES = ["empty", "mockup", "mockup-prev", "30-task", "finished", "paused"];
@@ -213,4 +216,71 @@ test("a hover card names the task and says what it is for", () => {
     { heading: "T3 · Add the report", summary: "Writes it, so that it shows.", note: null });
   assert.deepEqual(card({ id: "T3", title: null }, "no handoff yet"),
     { heading: "T3", summary: null, note: "no handoff yet" });
+});
+
+test("a click on a running task opens its own terminal, typeable, under a title bar", () => {
+  const node = { status: "running 1m2s", chips: [], pill: null,
+    task: { id: "T1", title: "Login", term: "box/t2" } };
+  const spec = taskModal(node, [{ address: "box/t2", state: "live" }]);
+  assert.equal(spec.kind, "dialog");
+  assert.deepEqual(spec.layout.children.map((c) => c.content), [
+    { mod: MOD, props: { bar: { term: "box/t2", title: "T1 · Login", keep: true, task: null } } },
+    { terminal: "box/t2" },
+  ]);
+});
+
+test("a click on a task with no live terminal opens what is known of it", () => {
+  const node = { status: "done ✓", chips: [{ text: "sonnet ✓" }], pill: null,
+    task: { id: "T1", title: "Login", summary: "Adds login.", term: "t2",
+      last_handoff_line: "merged" } };
+  const spec = taskModal(node, [{ address: "t2", state: "finished" }]);
+  assert.equal(spec.layout, undefined);
+  assert.deepEqual(spec.props.detail, { heading: "T1 · Login", status: "done ✓",
+    summary: "Adds login.", note: "merged", attempts: [{ text: "sonnet ✓" }], pill: null, task: null });
+});
+
+test("the coordinator's shell offers no tab: it has one", () => {
+  assert.equal(shellModal("t1", "Coordinator").layout.children[0].content.props.bar.keep, false);
+});
+
+const REPORT = {
+  run: { coordinator: { term: "t1", window_open: true }, supports: ["retry", "stop", "escalate", "diff"],
+    spec: "/w/specs/p-spec.md", tasks_file: "/w/plans/p-tasks.md", paused: false },
+};
+const TASK = { id: "T1", status: "running", term: "t2", tier: "haiku", pr: null, brief: "/w/plans/p-briefs/T1.md",
+  handoff: null, attempts: [{ tier: "haiku" }] };
+const LIVE = [{ address: "t1" }, { address: "t2" }];
+const kinds = (task, report = REPORT, terminals = LIVE) =>
+  taskActions(report, task, terminals).map((a) => a.kind);
+
+test("each task action is offered only where hsk would take it", () => {
+  assert.deepEqual(kinds(TASK), ["stop", "escalate"]);
+  assert.deepEqual(kinds({ ...TASK, status: "blocked", term: null }), ["retry", "escalate"]);
+  assert.deepEqual(kinds({ ...TASK, status: "blocked" }), ["stop", "escalate"]);
+  assert.deepEqual(kinds({ ...TASK, pr: "https://x/pull/1" }), ["stop"]);
+  assert.deepEqual(kinds({ ...TASK, attempts: [{ tier: "opus" }] }), ["stop"]);
+  assert.deepEqual(kinds({ ...TASK, status: "done" }), []);
+  assert.deepEqual(kinds({ ...TASK, status: "pending", term: null, attempts: [] }), []);
+  const paused = { run: { ...REPORT.run, paused: true } };
+  assert.deepEqual(kinds({ ...TASK, status: "blocked", term: null }, paused), []);
+  assert.deepEqual(kinds(TASK, { run: { ...REPORT.run, supports: undefined } }), []); // an older kit
+});
+
+test("an action's sentence, and which ask first", () => {
+  assert.deepEqual(taskActions(REPORT, TASK, LIVE).map((a) => [a.sentence, a.confirm]),
+    [["Stop T1.", true], ["Escalate T1.", true]]);
+  const [retry] = taskActions(REPORT, { ...TASK, status: "blocked", term: null }, LIVE);
+  assert.deepEqual([retry.sentence, retry.confirm], ["Retry T1.", false]);
+});
+
+test("a task's documents: what it has, the diff once it started, and the spec", () => {
+  assert.deepEqual(taskDocs(REPORT, TASK).map((d) => d.kind), ["brief", "diff", "spec"]);
+  assert.deepEqual(taskDocs(REPORT, TASK)[1],
+    { kind: "diff", label: "Diff", tasksFile: "/w/plans/p-tasks.md", id: "T1" });
+  assert.deepEqual(taskDocs({ run: { spec: null } }, { id: "T1", attempts: [] }), []);
+});
+
+test("no coordinator listening leaves a task's actions with nowhere to go", () => {
+  assert.equal(taskContext(REPORT, TASK, { terminals: LIVE }).coordinator, "t1");
+  assert.equal(taskContext(REPORT, TASK, { terminals: [{ address: "t2" }] }).coordinator, null);
 });

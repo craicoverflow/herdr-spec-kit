@@ -13,8 +13,8 @@ for the default config). It uses `[coordinator] model` (unset: the haiku tier's 
 `strict_mcp = false` keep your MCP servers. `--effort low` fits a coordinator that runs `hsk` and relays
 text, and it has worked well in use: it relays word for word and picks the right `hsk` command.
 `hsk coordinator --effort medium` is there if yours starts misrouting. It keeps slash commands, since you type the
-kit's skills there. `hsk mod install` adds the control room to Herdr, once; `hsk coordinator` re-points its link
-after a plugin update. A default `claude --model haiku` session carries every tool, plugin and connector,
+kit's skills there. Starting a Claude Code session installs or updates the control room where the Herdr app is
+(see [Control room](#control-room)). A default `claude --model haiku` session carries every tool, plugin and connector,
 about 41–55k tokens per request, against about 13k for this one, and runs at your saved effort for Haiku.
 
 ## Tools and cache per role
@@ -394,6 +394,20 @@ After a fix on `main`, `tasks set <file> T<n> status=done` puts the task back un
 `tasks gate` writes the full log to `T<n>-gate.log` and a tail to `T<n>-gate.tail.log`: the
 error-looking lines and the last 80 lines. Retries and triage get the tail first.
 
+## Task actions
+
+The person can act on one task, from the control room or by saying it to the coordinator:
+
+- `hsk stop <file> T<n>` ends the task's agent and blocks the task. Its branch, worktree and uncommitted
+  edits stay, so a retry carries on from them.
+- `hsk resume <file> T<n>` unblocks it (the retry).
+- `hsk escalate <file> T<n>` is a tier-up without triage: end the agent, `tasks reset` (the attempt goes
+  to a backup branch) and dispatch one tier up at the same effort. Refused for a paused run, a task with a
+  PR, a task that never started and one already on `opus`.
+
+A `hsk wait` whose agent was stopped or escalated returns `stale`. `hsk diff <file> T<n>` prints what one
+task changed and changes nothing.
+
 ## Ending an agent
 
 `hcio.end`: close its tab or pane if it has one, `hc kill`, `hc wait --timeout 10`, `hc rm` (retried
@@ -404,8 +418,12 @@ once on "still running"). Only agents the kit started are ended.
 `mods/herdr-spec-kit-control-room/` is a Herdr mod: one run in a near full-screen dialog, the focused
 space's run first, with a chip per other live run.
 
-Install: `hsk mod install` links the folder into Herdr's mods and records which `python3` and `hsk` to call;
-`hsk coordinator` re-points that link when a plugin update moves the folder. Open:
+Install: nothing to do on a machine with the Herdr app. The plugin's `SessionStart` hook
+(`hooks/hooks.json`) runs `hsk mod sync` when a Claude Code session starts, which links the folder into
+Herdr's mods, records which `python3` and `hsk` to call, and re-points both after a plugin update. It is
+silent, changes nothing when they are current, leaves a real folder at the link's path alone and does
+nothing where `~/.config/herdr-app` does not exist. `hsk mod install` does the same by hand, and says what
+it did. Open:
 `herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'`, the command palette, or a key bound to
 `mod.open:herdr-spec-kit-control-room` in Herdr's `keys.json`.
 
@@ -414,7 +432,15 @@ It shows:
 - the graph: tasks left to right by `needs`, framed by worker group, with a PR pill that opens the PR;
 - the needs-you bar: the report's `needs_you` rows, and any worker Herdr sees at a permission dialog;
 - hover card: a task's title and the opening paragraph of its brief;
-- peek: a click on a task with a live agent (or `Show agent`) opens it over the tab;
+- task actions: `Retry`, `Stop` and `Escalate` in a task's dialog (the last two ask first), each a sentence
+  to the coordinator;
+- reading: a task's brief, handoff and diff, and the run's spec, in a read-only viewer;
+- shell: a click on a task with a live agent (or `Show agent`) opens that agent's own terminal in a dialog,
+  to watch or type in. ✕ closes it and leaves the agent running (Esc goes to the terminal); `Keep as tab`
+  gives the agent its own pane;
+- task details: a click on a task with no live agent opens its status, summary, last handoff line, attempts
+  and PR;
+- coordinator shell: a header button opens the coordinator's terminal the same way, to talk to it from here;
 - attempt trails: one chip per attempt (`tier:effort`, result, cost, triage class), start and duration on hover;
 - the ticker: the report's last 50 events, newest first. The tick's step record is hidden beside the line it
   repeats.
@@ -426,9 +452,11 @@ opens the dialog on that run.
 On another connected machine it runs `hsk` there, the newest one in `~/.claude/plugins/cache`, through
 herdr-core. Nothing is installed on that machine beyond the plugin.
 
-It only reads `hsk runs` and `hsk report`, every 2 seconds while shown. It never runs a state-changing `hsk`
-or `tasks.py` command or writes to the run folder. Every action on the run is a sentence sent with `hc send`
-to the coordinator's terminal, which acts on it as your word:
+It only reads `hsk runs` and `hsk report`, every 2 seconds while shown, and `hsk diff` and a task's files
+when you open them. It never runs a state-changing `hsk`
+or `tasks.py` command or writes to the run folder. What you type in a shell it opens goes to that agent, as
+in any pane. Each needs-you button and task action is a sentence sent with `hc send` to the
+coordinator's terminal, which acts on it as your word:
 
 | Button | Sentence |
 |---|---|
@@ -436,5 +464,8 @@ to the coordinator's terminal, which acts on it as your word:
 | Fix | `T3: send the code-review findings back to the worker and fix them.` |
 | Answer | `Answer for T3: <your words>` |
 | Resume | `Resume the run.` |
+| Retry | `Retry T3.` |
+| Stop (asks first) | `Stop T3.` |
+| Escalate (asks first) | `Escalate T3.` |
 
 With no coordinator running the buttons are off.

@@ -1,0 +1,17 @@
+{
+  "description": "Keeps the control room, the kit's Herdr app mod, installed and at this plugin's version",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/run/scripts/hsk.py\" mod sync >/dev/null 2>&1 || true",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

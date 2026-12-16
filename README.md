@@ -18,7 +18,8 @@ As a Claude Code plugin:
 /plugin install herdr-spec-kit --marketplace craicoverflow/herdr-spec-kit
 ```
 
-Then run `python3 <plugin>/skills/run/scripts/hsk.py mod install` to add the control room to Herdr.
+Where the Herdr app is, the plugin's `SessionStart` hook installs the control room and keeps it at the
+plugin's version.
 
 The skills are namespaced by the plugin: `/herdr-spec-kit:interview`, `:spec`, `:review`, `:plan`,
 `:run`, `:build`, `:idea-refine` and `:config`. They refer to each other by short name (`plan`); Claude resolves them. The runner needs Herdr Core
@@ -172,14 +173,17 @@ A near full-screen dialog in Herdr that shows one run live:
 - **The graph:** a box per task, left to right by its `needs`, framed by worker group.
 - **The needs-you bar:** what waits on you: a PR to merge, checks to fix, a blocked task's question, a paused
   run, an agent at a permission dialog.
-- **Peek:** click a task with a live agent to see it over the tab.
+- **Shells:** click a task with a live agent to open its terminal and type in it; a header button does the same
+  for the coordinator.
+- **Actions:** retry, stop or escalate a task.
+- **Reading:** a task's brief, handoff and diff, and the run's spec.
 - **Attempt trails:** one chip per attempt (tier and effort, result, cost, triage class); hover for its start
   time and duration.
 - **Ticker:** the run's last events, newest first.
 
-Install it once with `python3 <plugin>/skills/run/scripts/hsk.py mod install`, then open it with
+It installs itself when a Claude Code session starts (`hsk mod install` does it by hand). Open it with
 `herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'`, a dialog over your work; a toast tells you
-when a run needs you. It only reads `hsk runs` and `hsk report`.
+when a run needs you. It only reads the run.
 Every action on a run is one sentence typed into the coordinator's terminal, so it needs a running
 coordinator. More in [docs/run.md](docs/run.md#control-room).
 

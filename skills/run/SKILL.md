@@ -71,13 +71,27 @@ per event. Never add `sleep`, a loop or a second wait.
 | wait | `blocked` | tell the person `why`. Stop. |
 | wait | `over_budget` | tell the person its `say` line, start `hsk wait` again |
 | wait | `failed` | run its `next` command |
+| wait | `stale` | the person stopped or escalated that task meanwhile: nothing to do, end your turn |
 | settle, triage | `pass` | loop |
 | settle | `retry` | start `hsk wait` |
-| settle, triage | `escalated` | tell the person the class and what `reset` did (`backup`, `untracked`, or `reason`), start `hsk wait` |
+| settle, triage, escalate | `escalated` | tell the person the class and what `reset` did (`backup`, `untracked`, or `reason`), start `hsk wait` |
 | settle, triage, pr-rule, fix, watch | `blocked` | tell the person `why` (and `say`, `class`, `triage` path). Stop. |
 | settle | `waiting` | a `pr` gate (it has `pr`), or a fix round that pushed: loop. Otherwise tell the person `why`; for a manual gate, when they confirm it passed, `hsk settle <file> T<n> --gate-result pass`. |
 
 Run `hsk settle` and `hsk triage` in the background too: they run the gate or the triage agent.
+
+## Task sentences
+
+The control room's buttons type these. They are the person's word, so act on them without asking again.
+`T<n>` is a task of this run.
+
+| They say | Do |
+|---|---|
+| `Retry T<n>.` | `hsk resume <file> T<n>`, then loop |
+| `Stop T<n>.` | `hsk stop <file> T<n>`: ends that task's agent and blocks it. Say so, and leave it blocked until they ask |
+| `Escalate T<n>.` | `hsk escalate <file> T<n>`, then act on its event |
+
+A refusal exits non-zero: tell the person its line and stop.
 
 ## PRs
 

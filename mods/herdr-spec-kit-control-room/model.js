@@ -87,13 +87,107 @@ function prPill(task) {
   };
 }
 
-/** What a task's box offers: {term} of its live agent to peek at, else the {tip} to show instead.
+/** What a task's box offers: {term} of its live agent to open, else the {tip} to show instead.
  *  `terminals` are Herdr's. */
 export function peekable(task, terminals) {
-  const live = terminals.some((t) => t.address === task.term && t.state !== "finished");
-  return live
+  return isLive(task.term, terminals)
     ? { term: task.term, tip: null }
     : { term: null, tip: task.last_handoff_line || "no handoff yet" };
+}
+
+// ---- modals: what a click opens above the control room
+
+export const BAR = 34; // the shell modal's title bar, in px
+
+export const isLive = (term, terminals) =>
+  Boolean(term) && terminals.some((t) => t.address === term && t.state !== "finished");
+
+/** The openOverlay() spec for terminal `term` itself, under a title bar this mod draws. It is typed
+ *  into like any pane. `keep` offers to give it a tab, for an agent that has no pane. */
+export function shellModal(term, title, keep = false, task = null) {
+  return {
+    kind: "dialog",
+    width: 0.92,
+    height: 0.88,
+    layout: {
+      type: "column",
+      children: [
+        { type: "block", size: { px: BAR }, content: { mod: MOD, props: { bar: { term, title, keep, task } } } },
+        { type: "block", content: { terminal: term } },
+      ],
+    },
+  };
+}
+
+/** What a click on a graph node opens: its worker's shell while that runs, else what is known of it. */
+export function taskModal(node, terminals, task = null) {
+  const { heading, summary, note } = card(node.task, peekable(node.task, terminals).tip);
+  if (isLive(node.task.term, terminals)) return shellModal(node.task.term, heading, true, task);
+  const { status, chips: attempts, pill } = node;
+  return {
+    mod: MOD,
+    kind: "dialog",
+    width: 560,
+    height: 420,
+    props: { detail: { heading, status, summary, note, attempts, pill, task } },
+  };
+}
+
+/** The dialog that reads `docs` (taskDocs() or specDocs()), showing `open` first. */
+export function readerModal(title, docs, open, machine = null) {
+  return { mod: MOD, kind: "dialog", width: 0.8, height: 0.9, props: { reader: { title, docs, open, machine } } };
+}
+
+const can = (report, what) => Boolean(report.run.supports?.includes(what));
+
+/** The run's spec, as a list for readerModal(). */
+export const specDocs = (report) =>
+  (report?.run?.spec ? [{ kind: "spec", label: "Spec", path: report.run.spec }] : []);
+
+/** What can be read about a task. The diff needs a kit that has `hsk diff`. */
+export function taskDocs(report, task) {
+  const file = (kind, label, path) => (path ? [{ kind, label, path }] : []);
+  const diffs = can(report, "diff") && task.attempts?.length;
+  return [
+    ...file("brief", "Brief", task.brief),
+    ...file("handoff", "Handoff", task.handoff),
+    ...(diffs ? [{ kind: "diff", label: "Diff", tasksFile: report.run.tasks_file, id: task.id }] : []),
+    ...specDocs(report),
+  ];
+}
+
+const ACTIONS = { retry: "Retry", stop: "Stop", escalate: "Escalate" };
+
+/** The sentences a task can send its coordinator now. Retry unblocks a task with no agent left, Stop
+ *  ends an agent, Escalate moves a task with no PR up a tier. Stop and Escalate ask first. */
+export function taskActions(report, task, terminals) {
+  const { status } = task;
+  const live = isLive(task.term, terminals);
+  const paused = Boolean(report.run.paused);
+  const tier = task.attempts?.length ? task.attempts.at(-1).tier ?? task.tier : null;
+  const allowed = {
+    retry: status === "blocked" && !live && !paused,
+    stop: status === "running" || (status === "blocked" && live),
+    escalate: (status === "running" || status === "blocked") && !task.pr && !paused
+      && Boolean(tier) && tier !== "opus",
+  };
+  return Object.keys(ACTIONS).filter((kind) => allowed[kind] && can(report, kind)).map((kind) => ({
+    kind,
+    label: ACTIONS[kind],
+    sentence: sentence({ kind, task: task.id }),
+    confirm: kind !== "retry",
+  }));
+}
+
+/** What a task's dialog can do and read. `coordinator` is null while none listens. */
+export function taskContext(report, task, { terminals, machine = null }) {
+  const { term, window_open } = report.run.coordinator ?? {};
+  return {
+    machine,
+    coordinator: window_open === true && terminals.some((t) => t.address === term) ? term : null,
+    actions: taskActions(report, task, terminals),
+    docs: taskDocs(report, task),
+  };
 }
 
 function group(g, tasks) {
@@ -358,6 +452,9 @@ export function sentence(item, text) {
   if (kind === "merge") return pr_number == null ? null : `Merge ${task}'s PR #${pr_number}.`;
   if (kind === "fix") return `${task}: send the code-review findings back to the worker and fix them.`;
   if (kind === "resume") return "Resume the run.";
+  if (kind === "retry") return `Retry ${task}.`;
+  if (kind === "stop") return `Stop ${task}.`;
+  if (kind === "escalate") return `Escalate ${task}.`;
   const answer = kind === "answer" ? text?.trim() : "";
   return answer ? `Answer for ${task}: ${answer}` : null;
 }
