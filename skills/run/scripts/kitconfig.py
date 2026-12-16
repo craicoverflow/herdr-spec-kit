@@ -24,6 +24,8 @@ BILLING = ("subscription", "api", "cursor")
 DEFAULTS = {
     "agent_timeout_minutes": 60,
     "tiers": {"haiku": {"model": "haiku"}, "sonnet": {"model": "sonnet"}, "opus": {"model": "opus"}},
+    # The person's own session. model unset: the haiku tier's.
+    "coordinator": {"effort": "low"},
     "planner": {"model": "sonnet", "effort": "high"},
     "triage": {"model": "haiku", "effort": "medium"},
     "spec": {"model": "opus", "effort": "medium"},
@@ -238,7 +240,8 @@ class Config:
 
     def role_model(self, role):
         """(model, effort) for a role agent the kit starts."""
-        table = {"spec": "spec", "idea": "idea", "planner": "planner", "triage": "triage"}[role]
+        table = {"spec": "spec", "idea": "idea", "planner": "planner", "triage": "triage",
+                 COORDINATOR: COORDINATOR}[role]
         effort = self.get(table, "effort")
         if effort is not None and effort not in EFFORTS:
             raise ConfigError("[%s] effort must be one of %s" % (table, ", ".join(EFFORTS)))

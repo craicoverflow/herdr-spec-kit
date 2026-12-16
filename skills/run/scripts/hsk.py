@@ -234,12 +234,15 @@ def cmd_argv(a, cfg):
     return 0
 
 
-def coordinator_argv(cfg, effort="low"):
-    """The argv of the person's coordinator session: the haiku tier's model, low effort and the
+def coordinator_argv(cfg, effort=None):
+    """The argv of the person's coordinator session: [coordinator] model and effort (else the haiku
+    tier's model and low; `effort` beats both) and the
     coordinator's lean start ([lean.coordinator] overrides it), built by the agents' own code so the
     two cannot drift. Never --disable-slash-commands: the person types the kit's skills there."""
     lean = cfg.lean(kitconfig.COORDINATOR)
-    base = ["claude", "--model", cfg.tier_model("haiku")]
+    model, configured = cfg.role_model(kitconfig.COORDINATOR)
+    effort = effort or configured
+    base = ["claude", "--model", model or cfg.tier_model("haiku")]
     try:
         argv, _ = adapters.build(base, kitconfig.COORDINATOR, None, effort=effort, lean=lean,
                                  # It waits on agents for long stretches: an hour on every login.
@@ -1914,8 +1917,8 @@ def parser():
     s.set_defaults(fn=cmd_argv)
 
     s = sub.add_parser("coordinator", help="print the shell line that starts your lean coordinator session")
-    s.add_argument("--effort", choices=kitconfig.EFFORTS, default="low",
-                   help="default low; use medium if it starts misrouting")
+    s.add_argument("--effort", choices=kitconfig.EFFORTS, default=None,
+                   help="default [coordinator] effort, else low; use medium if it starts misrouting")
     s.set_defaults(fn=cmd_coordinator)
 
     s = sub.add_parser("cost", help="what a run, or a coordinator session, cost by role")

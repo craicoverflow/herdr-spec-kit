@@ -43,7 +43,8 @@ CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude --tools
 ```
 
 That is about 13k tokens per request instead of 41–55k for `claude --model haiku`, and low effort whatever
-you saved for Haiku. `[lean.coordinator]` changes it (see [docs/run.md](docs/run.md)).
+you saved for that model. `[coordinator] model` and `effort` in your config pick another (for example
+`sonnet` at `low`), and `[lean.coordinator]` changes the rest (see [docs/run.md](docs/run.md)).
 
 After you change the skills, reinstall the plugin or bump its version first.
 

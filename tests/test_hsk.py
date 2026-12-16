@@ -472,6 +472,15 @@ class ToolsAndCache(unittest.TestCase):
         self.assertNotIn("--disable-slash-commands", self.coordinator())
         self.assertNotIn("SLASH_COMMAND_TOOL_CHAR_BUDGET", self.coordinator())
 
+    def test_coordinator_model_and_effort_from_config(self):
+        self.e.config('[tiers.haiku]\nmodel = "claude-haiku-5-5"\n\n[coordinator]\nmodel = "sonnet"\neffort = "medium"\n')
+        self.assertIn("--model sonnet --effort medium ", self.coordinator())
+        self.assertIn("--model sonnet --effort high ", self.coordinator("--effort", "high"))
+        self.e.config('[coordinator]\nmodel = "sonnet"\n')
+        self.assertIn("--model sonnet --effort low ", self.coordinator())
+        self.e.config('[coordinator]\neffort = "tiny"\n')
+        self.assertIn("[coordinator] effort", self.coordinator(code=2))
+
     def test_coordinator_line_follows_config(self):
         # The config skill writes every [lean] key out: the coordinator's own defaults still hold.
         self.e.config('[tiers.haiku]\nmodel = "claude-haiku-5-5"\n\n[lean]\nconnectors = false\nskill_budget = 1500\n'

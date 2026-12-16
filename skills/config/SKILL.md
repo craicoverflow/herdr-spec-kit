@@ -15,6 +15,7 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `tiers.haiku.model` | Model the `run` skill uses for the trivial tier | `haiku` |
 | `tiers.sonnet.model` | Model for the standard tier | `sonnet` |
 | `tiers.opus.model` | Model for the complex tier | `opus` |
+| `coordinator.model`, `coordinator.effort` | Model and effort of your own session, in the line `hsk coordinator` prints. After a change, start a new session with the new line | the haiku tier's model, `low` |
 | `planner.model` | Model the `plan` skill starts its planner agent on (`--model`) | `sonnet` |
 | `planner.effort` | Effort the planner starts with (`--effort`; `[planner] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `high` |
 | `planner.argv` | Command that starts the planner on another agent CLI instead of claude. `{prompt}`, at most once, marks where the prompt goes (else it is last). `planner.model` is then not used; a `--model` from the `plan` skill replaces the one in it | unset (claude); for example `["agy","--model","gemini-4-carbon-high","--prompt-interactive","{prompt}"]` |
@@ -44,7 +45,7 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 The skills never read this file: `hsk` (`skills/run/scripts/hsk.py`) and `tasks.py` read it each time they run, so
 a change applies to the next agent started.
 
-Role effort (`[planner] effort`, `[spec] effort`, `[idea] effort`, `[triage] effort`) is in config. Worker effort is not: the `plan` skill
+Role effort (`[coordinator] effort`, `[planner] effort`, `[spec] effort`, `[idea] effort`, `[triage] effort`) is in config. Worker effort is not: the `plan` skill
 sets it on each task. Always use the current model of each
 tier, never an older one. See `../run/cost-guidance.md` for rates, and re-verify the pricing there
 before relying on it.
@@ -59,7 +60,7 @@ you write the file.
 1. Read the file. If it does not exist, say so and start from the defaults above.
 2. Show the current values as one table.
 3. Ask, with `AskUserQuestion` (or a numbered list when you don't have that tool), one question per group:
-   - **Models:** for each of the haiku, sonnet and opus tiers, the planner and the spec agent, the model to use, and the planner's and spec agent's effort. Offer the default first, marked
+   - **Models:** for each of the haiku, sonnet and opus tiers, the coordinator, the planner and the spec agent, the model to use, and the coordinator's, planner's and spec agent's effort. Offer the default first, marked
      "(Recommended)", and free text for any other model ID, for example one for the Cursor CLI.
    - **Reviewer command:** keep the current value, or type a new argv (a TOML array of strings, with no
      `{prompt}`). If there are `[[review.rounds]]`, say spec reviews use those instead.
@@ -96,8 +97,8 @@ you write the file.
      when you write the file.
    - `cache.<role>`: `5m` or `1h`, for one of the roles in the table above.
    - `ledger.billing`: one of `api`, `subscription`, `cursor`. To go back to the login's value, remove the key.
-   - `planner.effort`, `spec.effort` and `triage.effort`: one of `low`, `medium`, `high`, `xhigh`, `max`. Per-task effort is
-     not config: refuse any other key ending in `effort` (not `triage.effort`) and say `plan` sets it on each task.
+   - `coordinator.effort`, `planner.effort`, `spec.effort` and `triage.effort`: one of `low`, `medium`, `high`, `xhigh`, `max`. Per-task effort is
+     not config: refuse any other key ending in `effort` and say `plan` sets it on each task.
 3. Show the old and new value, write the file (step 6), and confirm.
 
 ## Step 6: write the file
@@ -105,7 +106,8 @@ you write the file.
 Read the file first, so existing values are kept. Then write the whole file with the **Write tool** (never a
 shell redirect or `cat`: in this person's shell `cat` is an alias for `bat`, and a redirect has written empty
 files before). Use this layout, with every key set explicitly except `[ledger] billing`: write that table only
-when the person set it, so the default keeps following their login:
+when the person set it, so the default keeps following their login. Write `[coordinator]` (`model`, `effort`)
+only with the keys the person set:
 
 ```toml
 # Machine-local herdr-spec-kit settings. Written by the config skill. Never commit this file.
