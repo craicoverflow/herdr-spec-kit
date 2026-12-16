@@ -178,6 +178,10 @@ backup branch. If it refuses, the task blocks and the coordinator says what git 
 
 ## hsk watch
 
+One watcher runs per run: a second `hsk watch` (without `--once`) prints `already_watching` and exits. The
+coordinator therefore starts one at every stop, so no PR goes unwatched while a task is blocked or a
+question waits for the person.
+
 `hsk watch <tasks>` polls the PR of every task with a `pr` whose status is `waiting`, or `done` without
 `merged`. It spends no tokens, starts no agent and never touches a checkout. It prints one line of
 JSON for the first event that needs the coordinator and exits. `--once` polls once and prints
@@ -303,6 +307,7 @@ coordinator keeps `hsk watch` running.
 
 For a `done` task whose PR is not merged, once the counted checks pass on the current head, the PR has no
 merge conflict, `[approval] bots` have reviewed that head and there are no unresolved in-scope threads,
+`hsk on-ready <tasks> T<n>` runs the same hook on demand, on the PR's current head, even if it already ran.
 `hsk watch` runs `[hooks] on_ready` once per head SHA (if set; shell-quoted `{task}`, `{repo}`, `{pr}`,
 `{head_sha}`, `{tasks_file}`, 60s limit) before the merge decision, so a hook can act on the current head.
 A failure does not block: it emits `on_ready_failed` once, with the exit status in `why` and a `say` line,
@@ -364,7 +369,8 @@ Then a repo with a merge queue (or `method = "queue"`) gets the PR enqueued: sta
 exits 1 (`merge_failed` or `enqueue_failed` in `events.jsonl`) and leaves the stage as it was, so
 `hsk merge` can run again once the watcher sees green.
 
-In the queue, `hsk watch` shows the position and estimate in the board's summary. A merge records
+A `done` task's PR that someone else queued is detected the same way: stage `queued`, event `enqueued`
+(once per head, with a `say` line), and no `ready`. In the queue, `hsk watch` shows the position and estimate in the board's summary. A merge records
 `merged` as usual. A PR the queue drops gets `dequeued` once per head; the task stays `done` at stage
 `fix_needed` for the person.
 

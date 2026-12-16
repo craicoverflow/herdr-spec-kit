@@ -859,6 +859,37 @@ class Ready(WatchCase):
         self.assertEqual(self.watch("--once")["event"], "pending")
 
 
+class OutsideTheKit(WatchCase):
+    def test_outside_enqueue_is_recorded_once_instead_of_ready(self):
+        self.tasksfile([waiting(1, "done")])
+        self.pr_records({1: {"contexts": [fake_gh.check_run("ci")], "reviewDecision": "APPROVED",
+                             "mergeQueueEntry": {"state": "QUEUED", "position": 1, "estimatedTimeToMerge": None}}})
+        self.assertEqual(self.watch("--once")["event"], "enqueued")
+        self.assertEqual(self.sidecar(1)["stage"], "queued")
+        self.assertEqual(self.watch("--once")["event"], "pending")
+
+    def test_second_watch_leaves_the_first_alone(self):
+        import fcntl
+        self.tasksfile([waiting(1)])
+        folder = os.path.join(self.e.state, "herdr-spec-kit", "runs", "p")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "watch.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(self.watch(), {"event": "already_watching"})
+
+    def test_on_ready_runs_again_on_demand(self):
+        self.tasksfile([waiting(1, "done")])
+        self.pr_records({1: {}})
+        mark = os.path.join(self.e.root, "ran")
+        write(os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.toml"), '[hooks]\non_ready = "echo {task} >> %s"\n' % mark)
+        for _ in range(2):
+            code, out, err = self.e.hsk("on-ready", self.tasks, "T1")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(out["event"], "on_ready")
+        self.assertEqual(read_lines(mark), ["T1", "T1"])
+        self.assertEqual(self.sidecar(1)["on_ready_sha"], out["sha"])
+
+
 class CardReady(WatchCase):
     """The `ready` event's effective_merge is capped by the check card and the trial."""
 

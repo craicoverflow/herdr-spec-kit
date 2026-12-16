@@ -48,7 +48,12 @@ for a risk `level` (the last match; `unknown` when none): `bot_assessed` once pe
 
 Merge queue: after `hsk merge` enqueues a PR (stage `queued`), the summary carries its queue entry (state,
 position, eta) and a `RemovedFromMergeQueueEvent` after the last push emits `dequeued`, once per head SHA,
-setting the stage to `fix_needed`. A merge from the queue is recorded as `merged` like any other.
+setting the stage to `fix_needed`. A merge from the queue is recorded as `merged` like any other. A done
+task's PR found in the queue that the kit did not enqueue is recorded the same way (stage `queued`) and
+emits `enqueued` once per head instead of `ready`.
+
+One watcher per run: without `--once`, `hsk watch` holds runs/<key>/watch.lock; a second one prints
+`already_watching` and exits, so the coordinator may start one at every stop.
 
 Delivery: a once-only mark (`handled_shas`, `no_checks_alerted_sha`, ...) means "the event reached the
 caller", so it is set only for the event actually printed. Other events found in the same poll wait in
@@ -56,6 +61,7 @@ caller", so it is set only for the event actually printed. Other events found in
 """
 
 import contextlib
+import fcntl
 import hashlib
 import io
 import json
@@ -520,6 +526,33 @@ class Watch:
         self.log(t, event="on_ready", pr=pr, sha=sha)
         return None
 
+    def on_demand_ready(self, tid):
+        """`hsk on-ready`: run `[hooks] on_ready` now on the PR's current head, whatever ran before.
+        Returns the event."""
+        t = self.task(tid)
+        pr = t and t.get("pr")
+        forge = forges.forge_for(pr) if pr else None
+        if forge is None:
+            raise tasks.Usage("%s has no PR the kit can read" % tid)
+        settings = tasks.pr_toml(self.tf, t)[0]
+        if not settings["hooks"]["on_ready"]:
+            raise tasks.Usage("no [hooks] on_ready in pr.toml")
+        try:
+            sha = forge.pr(pr).get("head_sha")
+        except forges.ForgeError as e:
+            raise tasks.Usage(str(e))
+        hook = self.run_on_ready(t, {}, pr, sha, settings)
+        if hook == "stopped":
+            raise tasks.Usage("on_ready %s; run it again" % HOOK_STOPPED)
+        # Read the sidecar only now: a running watch may have written it while the hook ran.
+        w = read_sidecar(self.tf, t)
+        w["on_ready_sha"] = sha
+        write_sidecar(self.tf, t, w)
+        if hook:
+            return hook
+        say = "[hooks] on_ready ran for %s's PR on `%s`." % (tid, (sha or "?")[:7])
+        return {"event": "on_ready", "task": tid, "pr": pr, "sha": sha, "say": say}
+
     def run_on_merged(self, t, w, pr, merge_sha, settings):
         cmd = settings["hooks"]["on_merged"]
         mark = merge_sha or pr
@@ -818,6 +851,8 @@ class Watch:
                 found = self.guard(t, snap, sha, w["stage_event"], {}, settings)
         elif t.get("status") == "waiting" and stage in ("checks", "bot_review"):
             found = self.decide(t, w, snap, sha, ev, settings, top)
+        elif t.get("status") == "done" and snap.get("queue") and stage != "queued":
+            found = self.joined_queue(t, w, sha)
         elif t.get("status") == "done" and stage == "queued":
             found = self.queued(t, w, snap, sha)
         elif t.get("status") == "done":
@@ -1084,6 +1119,18 @@ class Watch:
         return (dict({"event": "ready", "task": t.id, "pr": pr, "sha": sha, "effective_merge": policy}, **lowered),
                 {"ready_notified_sha": sha})
 
+    def joined_queue(self, t, w, sha):
+        """A done task's PR that someone else put in the merge queue: stage `queued`, and `enqueued` once
+        per head SHA."""
+        self.set_stage(t, w, "queued")
+        tag = "enqueued:%s" % sha
+        if tag in (w.get("handled_shas") or []):
+            return None
+        self.log(t, event="enqueued", sha=sha)
+        say = ("%s's PR is in the merge queue, put there outside the kit: there is nothing to merge."
+               % t.id)
+        return {"event": "enqueued", "task": t.id, "pr": t.get("pr"), "say": say}, {"handled_shas": tag}
+
     def queued(self, t, w, snap, sha):
         """A PR hsk merge enqueued: `dequeued` once per head SHA when it left the queue after its last push
         without a merge; the stage becomes fix_needed."""
@@ -1140,6 +1187,19 @@ class Watch:
         return {"event": "pending", "tasks": rows}
 
     def run(self, once=False):
+        if once:
+            return self.follow(True)
+        folder = ledger.run_dir(self.key)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "watch.lock"), "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                out({"event": "already_watching"})
+                return 0
+            return self.follow(False)
+
+    def follow(self, once):
         event = self.deliver_pending()
         if event:
             out(event)
@@ -1164,5 +1224,6 @@ class Watch:
                 return 0
             self.load()
             wake = min((self.pace.get(t.id, {}).get("due", 0.0) for t in self.active()), default=now)
-            time.sleep(max(0.0, wake - time.monotonic()))
+            # Wake at least every floor: a task another command set waiting is picked up without its delay.
+            time.sleep(min(self.floor, max(0.0, wake - time.monotonic())))
             self.load()

@@ -85,9 +85,17 @@ A `pr` gate task is `waiting` once its worker pushed. `hsk watch <file>` polls i
 and returns one event. Start `hsk watch`, `hsk pr-rule` and `hsk fix` with the background option and
 end your turn.
 
+Once a task has a PR, keep a watch running: whenever you end your turn on a question or a "Stop" below,
+also start `hsk watch` in the background, so other PRs and outside merges are still seen. "Stop" means
+stop acting on that task. Only `none` and the end of the run need no watch.
+
+When the person asks to run the on_ready actions (assign reviewers, post to chat): `hsk on-ready <file>
+T<n>`, then tell them its `say` line.
+
 | `event` | Do |
 |---|---|
-| `checks_passed`, `merged`, `fix_pushed`, `enqueued`, `merge_requested`, `main_passed` | loop |
+| `checks_passed`, `merged`, `fix_pushed`, `enqueued`, `merge_requested`, `main_passed` | if it has a `say` line, tell the person. Loop |
+| `already_watching` | a watch is running and will wake you: end your turn |
 | `ready` | see Merging |
 | `dequeued` | the merge queue dropped the PR: tell the person the task and PR. Stop. Do not `hsk fix` it |
 | `main_failed` | the merge commit's CI failed: tell the person the task and the `failed` checks. Stop |

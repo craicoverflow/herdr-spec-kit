@@ -1194,6 +1194,11 @@ def cmd_watch(a, cfg):
     return watch.Watch(a.file, cfg).run(once=a.once)
 
 
+def cmd_on_ready(a, cfg):
+    out(watch.Watch(a.file, cfg).on_demand_ready(a.id))
+    return 0
+
+
 def cmd_pr_rule(a, cfg):
     out(driver.pr_rule(a.file, a.id, cfg))
     return 0
@@ -2044,6 +2049,10 @@ def parser():
     s.add_argument("file")
     s.add_argument("--once", action="store_true", help="poll each PR once, then print an event or pending")
     s.set_defaults(fn=cmd_watch)
+    s = sub.add_parser("on-ready", help="run [hooks] on_ready now on a task's PR, even if it already ran")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_on_ready)
     s = sub.add_parser("report", help="the whole run as one JSON line: groups, tasks, costs and events; read-only")
     s.add_argument("file")
     s.set_defaults(fn=cmd_report)
