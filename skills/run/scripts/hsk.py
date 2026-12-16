@@ -1257,7 +1257,7 @@ def cmd_pr_rule(a, cfg):
 
 
 def cmd_fix(a, cfg):
-    ev = driver.fix(a.file, a.id, cfg, yes=a.yes)
+    ev = driver.fix(a.file, a.id, cfg, yes=a.yes, note=a.note)
     if a.yes:
         driver.inbox_clear(run_key(tasks.TasksFile(a.file)), a.id)
     out(ev)
@@ -1321,17 +1321,19 @@ def cmd_triage(a, cfg):
 
 
 def cmd_answer(a, cfg):
-    """The person's answer to a blocked worker, word for word; the task runs again."""
+    """The person's answer to a worker, word for word; the task runs again. With no live agent, the
+    task's saved session is resumed with the words as its next message."""
     tf, t = load(a.file, a.id)
     ledger.record_run(tf)
     o = tf.obj(t)
-    if not o["term"] or not hcio.alive(o["term"]):
-        raise Fail("%s has no live agent; set it pending and dispatch again" % a.id)
     words = sys.stdin.read()
     if words.endswith("\n"):
         words = words[:-1]
     if not words.strip():
         raise Fail("no words on stdin")
+    if not o["term"] or not hcio.alive(o["term"]):
+        out(answer_resume(a.file, tf, t, o, cfg, words))
+        return 0
     since_ts = time.time()
     turn = hcio.send(o["term"], words)
     tset(a.file, a.id, status="running")
@@ -1341,6 +1343,65 @@ def cmd_answer(a, cfg):
     save_wait(tf, t, kind="report", turn=turn, since_ts=since_ts)
     out({"ok": True, "task": a.id, "sent": len(words), "next": "python3 %s wait %s %s" % (HSK, o["tasks"], a.id)})
     return 0
+
+
+def answer_resume(path, tf, t, o, cfg, words):
+    """Resume the task's saved session (the last of its /clear chain) with the person's words. Never sets
+    the task pending. On a task with a PR the turn runs as an answer round: settle hands the PR back to
+    hsk watch (a push is followed like a fix push; a reply alone puts the PR back where it was)."""
+    session = t.get("session")
+    latest = tasks.session_chain(session)[-1] if session else None
+    if not latest or not tasks.find_transcript(latest):
+        raise Fail("%s has no live agent and no saved session to resume" % t.id)
+    if t.get("merged"):
+        raise Fail("%s is merged; there is no worker to answer" % t.id)
+    pr = t.get("pr")
+    repo = tf.repo_abs(t.get("repo"))
+    if any(x.id != t.id and x.get("status") == "running" and tf.repo_abs(x.get("repo")) == repo for x in tf.tasks()):
+        raise Fail("another task runs in %s's repo; answer once it settles" % t.id)
+    try:
+        call_tasks(tasks.cmd_branch, tf, t.id, "")
+    except tasks.Refused as e:
+        raise Fail("git refused the branch: %s" % e)
+    key = run_key(tf)
+    w = None
+    if pr:
+        w = watch.read_sidecar(tf, t)
+        # The head when the answer went in: settle tells a push from a reply against it.
+        w["answer_round"] = {"stage": w.get("stage"), "status": t.get("status"),
+                             "head": driver.snapshot(pr).get("head_sha")}
+        w["stage"] = "fixing"
+        watch.write_sidecar(tf, t, w)
+    tf, t = load(path, t.id)
+    o = tf.obj(t)
+    tk = tokens(t)
+    tier, _, effort = tk[-1] if tk else (o["worker_tier"], "", o["effort"] or "")
+    advisor = o.get("attempt_advisor") or o["advisor"]
+    r = launch(path, tf, t, o, cfg, tier, effort or None, advisor, words, resume=latest,
+               code_mode=session_code_mode(key, session))
+
+    def undo():
+        if w is not None:
+            now = watch.read_sidecar(tf, t)
+            back = now.pop("answer_round", None) or {}
+            if back.get("stage"):
+                now["stage"] = back["stage"]
+            else:
+                now.pop("stage", None)
+            watch.write_sidecar(tf, t, now)
+    if r[0] == "event":
+        undo()
+        return r[1]
+    if r[0] == "no-start":
+        undo()
+        raise Fail("%s's saved session %s did not resume (%s)" % (t.id, latest, r[1]))
+    _, term, new_session, start, start_ts, res, info = r
+    tset(path, t.id, status="running", owner=owner(), term=term, tab="", session=new_session or session)
+    driver.inbox_clear(key, t.id)
+    log_task(tf, "answered", t.id, "answer", resumed=latest)
+    save_wait(tf, t, kind="report", turn=0, since_ts=start_ts)
+    return {"ok": True, "task": t.id, "sent": len(words), "resumed": latest, "term": term,
+            "next": "python3 %s wait %s %s" % (HSK, o["tasks"], t.id)}
 
 
 def cmd_end(a, cfg):
@@ -2154,13 +2215,14 @@ def parser():
     s.add_argument("id")
     s.add_argument("--yes", action="store_true",
                    help="the person said yes: push to an approved PR, or grant one round past the cap")
+    s.add_argument("--note", help="the person's words for the round, passed into its prompt unedited")
     s.set_defaults(fn=cmd_fix)
     s = sub.add_parser("merge", help="merge a ready PR (or enqueue it) after re-checking it on the forge")
     s.add_argument("file")
     s.add_argument("id")
     s.add_argument("--yes", action="store_true", help="the person said yes to merging a PR whose policy is ask")
     s.set_defaults(fn=cmd_merge)
-    s = sub.add_parser("answer", help="send the person's answer (stdin) to a blocked task's agent; it runs again")
+    s = sub.add_parser("answer", help="send the person's answer (stdin) to a task's agent, or resume its saved session; it runs again")
     s.add_argument("file")
     s.add_argument("id")
     s.set_defaults(fn=cmd_answer)

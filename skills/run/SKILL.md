@@ -39,8 +39,9 @@ Each pass starts with `tasks next <file>`. Act on `state`:
 - `running` (a resume): start `hsk wait <file> <task>` in the background, unless an `hsk pr-rule` you
   started for it still runs: then wait for that command to wake you.
 - `blocked`: tell the person which task and why (the handoff's Status line and reason). Stop. When
-  they answer: if the task has a `term`, pipe their words unedited to `hsk answer <file> T<n>` and
-  start `hsk wait`; if it has none (a trust block), `tasks set <file> T<n> status=pending` and loop.
+  they answer: if the task has a `term` or a `session`, pipe their words unedited to `hsk answer <file> T<n>`
+  and start `hsk wait` (with no live agent it resumes the saved session); if it has neither (a trust
+  block), `tasks set <file> T<n> status=pending` and loop.
 - `wait`: for each `verify_pending` entry whose task has `merged` (`tasks get <file> T<n>`; on
   `pr: null`, ask the person), run `tasks verify <file> T<n>` in the background. Exit 5 (`result`
   `fail`, or `unknown`: exit 75 or a timeout, never a pass): `tasks set <file> T<n> status=blocked`,
@@ -128,7 +129,13 @@ T<n>`, then tell them its `say` line.
 `blocked` with `why: fix_round_cap` is like `ask`: tell the person, and run `--yes` only on their yes.
 A failed fix round blocks; it never retries, triages or escalates. A round after `pr_rule_failed` that
 pushed nothing (it edited the PR's description, say) settles as `waiting`: `hsk watch` then says
-`pr_rule_ready` and the rule decides. A pass is `checks_passed`; a fail blocks with the rule's reason.
+`pr_rule_ready` and the rule decides. A pass is `checks_passed`; a fail blocks with the rule's reason. A
+round after `feedback_found` that only replied on the PR settles as `waiting` too: loop.
+
+When the person has words for a PR task's worker (an answer to its question, or what the next fix should
+do), never set the task `pending` and never start another agent for it. With a fix round due, pass them
+unedited as `hsk fix <file> T<n> --note "<words>"`. Otherwise pipe them to `hsk answer <file> T<n>`: it
+resumes the worker's saved session with them, then `hsk wait` and `hsk settle` as for a fix round.
 
 ## Merging
 

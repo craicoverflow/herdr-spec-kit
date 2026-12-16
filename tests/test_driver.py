@@ -557,7 +557,7 @@ class FixWithoutPush(WatchCase):
         self.assertIn(("T1", "blocked", "pr_rule_still_failed"),
                       [(e["task"], e.get("status"), e.get("why")) for e in self.events()])
 
-    def test_a_feedback_round_that_pushed_nothing_blocks(self):
+    def test_a_feedback_round_that_only_replied_goes_on_watching(self):
         self.tasksfile([waiting(1)])
         self.green_pr()
         th = {"author": "alice", "bot": False, "path": "a.py", "line": 1, "body": "rename", "url": URL % 1 + "#c1"}
@@ -567,10 +567,14 @@ class FixWithoutPush(WatchCase):
         self.assertEqual(self.fix()["event"], "started")
         self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
         out = self.hsk("settle", self.tasks, "T1")
-        self.assertEqual(out["event"], "blocked")
-        self.assertIn("pushed nothing", out["why"])
-        self.assertEqual(self.task(1).get("status"), "blocked")
-        self.assertEqual(self.sidecar(1)["stage"], "fix_needed")
+        self.assertEqual((out["event"], out["sha"]), ("waiting", SHA))
+        self.assertIn("without a push", out["why"])
+        self.assertEqual(self.task(1).get("status"), "waiting")
+        w = self.sidecar(1)
+        self.assertEqual(w["stage"], "checks")
+        self.assertNotIn("stage_event", w)
+        self.assertIn(URL % 1 + "#c1", w["handled_comments"])
+        self.assertIn(("T1", "fix_replied"), [(e["task"], e.get("why")) for e in self.events()])
 
     def test_a_checks_round_that_pushed_nothing_blocks(self):
         self.failed()
@@ -581,6 +585,149 @@ class FixWithoutPush(WatchCase):
         self.assertEqual(out["event"], "blocked")
         self.assertIn("pushed nothing", out["why"])
         self.assertNotIn("rule_recheck", self.sidecar(1))
+
+
+class ReviewBodyFinding(WatchCase):
+    """A bot's review-body finding with no thread: the round is told to reply on the PR, and a round that only
+    replies is not blocked as having pushed nothing; the watch then leaves that finding alone."""
+
+    state, agent, hsk, fix = Fix.state, Fix.agent, Fix.hsk, Fix.fix
+    BODY = "Risk: medium\nWhy retry twice before failing?"
+
+    def setUp(self):
+        super().setUp()
+        self.e.env.update(HSK_POLL="0.01", HSK_START_SECONDS="0.3")
+        self.report = os.path.join(self.handoffs, ".T1.report")
+        self.handoff = os.path.join(self.handoffs, "T1.md")
+        write(os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.toml"),
+              '[approval]\nbots = ["review-bot"]\nfeedback = "bots"\n'
+              'assessment_pattern = "Risk:\\\\s*(?P<level>low|medium|high)"\n')
+        rec = dict(contexts=self.green(), headRefName="p/T1", headRefOid=SHA,
+                   reviews=[fake_gh.review("review-bot[bot]", "COMMENTED", bot=True, commit=SHA, body=self.BODY,
+                                           url=URL % 1 + "#r1")])
+        write(self.gh_state, json.dumps({"prs": {URL % 1: fake_gh.pr(URL % 1, **rec)}}))
+
+    def found(self):
+        for _ in range(3):
+            ev = self.watch("--once")
+            if ev["event"] == "feedback_found":
+                return ev
+        self.fail("no feedback_found: %s" % ev)
+
+    def test_a_body_only_finding_gets_a_reply_and_is_not_raised_again(self):
+        self.tasksfile([waiting(1)])
+        ev = self.found()
+        self.assertEqual((ev["threads"], [r["url"] for r in ev["reviews"]]), ([], [URL % 1 + "#r1"]))
+        self.agent(push=False)
+        self.assertEqual(self.fix()["event"], "started")
+        msg = self.hc_runs()[-1]["argv"][-1]
+        self.assertIn("needs a reply on the PR", msg)
+        self.assertIn("Post it even when the round changes nothing", msg)
+        with open(os.path.join(self.handoffs, "T1-gate.tail.log")) as f:
+            self.assertIn("review body, no thread, medium", f.read())
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual((out["event"], out["sha"]), ("waiting", SHA))
+        w = self.sidecar(1)
+        self.assertEqual((w["stage"], w["handled_reviews"]), ("checks", [URL % 1 + "#r1"]))
+        for _ in range(3):
+            self.assertNotEqual(self.watch("--once").get("event"), "feedback_found")
+
+    def test_a_thread_finding_alone_gets_no_body_reply_rule(self):
+        self.tasksfile([waiting(1)])
+        th = {"author": "review-bot", "bot": True, "path": "a.py", "line": 1, "body": "rename", "url": URL % 1 + "#c1"}
+        self.set_sidecar(1, stage="fix_needed", head_sha=SHA, stage_event={
+            "event": "feedback_found", "task": "T1", "pr": URL % 1, "sha": SHA, "threads": [th], "reviews": []})
+        self.agent(push=False)
+        self.fix()
+        self.assertNotIn("needs a reply on the PR", self.hc_runs()[-1]["argv"][-1])
+
+
+class AnswerAndNote(WatchCase):
+    """hsk answer with no live agent resumes the task's saved session; hsk fix --note reaches the round."""
+
+    state, failed, agent, hsk, fix = Fix.state, Fix.failed, Fix.agent, Fix.hsk, Fix.fix
+    WORDS = "Keep two retries: the upstream API drops one call in fifty."
+
+    def setUp(self):
+        super().setUp()
+        self.e.env.update(HSK_POLL="0.01", HSK_START_SECONDS="0.3")
+        self.report = os.path.join(self.handoffs, ".T1.report")
+        self.handoff = os.path.join(self.handoffs, "T1.md")
+
+    def settled_fix(self):
+        """A fix round that pushed and settled: the agent is ended, its session saved."""
+        self.failed()
+        self.agent()
+        session = self.fix()["session"]
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        self.assertEqual(self.hsk("settle", self.tasks, "T1")["event"], "waiting")
+        self.assertIsNone(self.task(1).get("term"))
+        return session
+
+    def answer_rule(self, push=False):
+        writes = [[self.handoff, "# T1 handoff\n**Status:** done\n"], [self.report, {"status": "done"}]]
+        if push:
+            writes.insert(0, [self.gh_state, json.dumps(self.state(head="c" * 40, contexts=[]))])
+        with open(self.hc_state) as f:
+            s = json.load(f)
+        s["rules"] = [{"on": "run", "match": "Keep two retries", "status": "working",
+                       "then": [{"delay": 0.2, "status": "done", "turn_add": 1, "write": writes}]}]
+        write(self.hc_state, json.dumps(s))
+
+    def test_answer_resumes_the_saved_session_and_puts_the_pr_back(self):
+        session = self.settled_fix()
+        self.e.transcript(session, ['{"type": "user"}'])
+        before = self.sidecar(1)["stage"]
+        self.answer_rule()
+        code, out, err = self.e.hsk("answer", self.tasks, "T1", stdin=self.WORDS + "\n")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out["ok"], out["resumed"]), (True, session))
+        argv = self.hc_runs()[-1]["argv"]
+        self.assertEqual(argv[argv.index("--resume") + 1], session)
+        self.assertEqual(argv[-1], self.WORDS)
+        t = self.task(1)
+        self.assertEqual((t.get("status"), t.get("attempts")), ("running", "haiku:low"))  # no new attempt
+        self.assertEqual(self.sidecar(1)["stage"], "fixing")
+        self.assertEqual(self.sidecar(1)["fix_rounds"], 1)  # an answer is not a fix round
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual(out["event"], "waiting")
+        self.assertEqual(self.task(1).get("status"), "waiting")
+        w = self.sidecar(1)
+        self.assertEqual(w["stage"], before)
+        self.assertNotIn("answer_round", w)
+        self.assertIn(session, [e.get("resumed") for e in self.events() if e.get("event") == "answered"])
+        self.assertIn("answer_replied", [e.get("why") for e in self.events()])
+        self.assertNotIn(self.WORDS, json.dumps(self.events()))
+
+    def test_an_answer_that_pushes_is_followed_like_a_fix_push(self):
+        session = self.settled_fix()
+        self.e.transcript(session, ['{"type": "user"}'])
+        self.answer_rule(push=True)
+        code, out, err = self.e.hsk("answer", self.tasks, "T1", stdin=self.WORDS)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual((out["event"], out["sha"]), ("waiting", "c" * 40))
+        self.assertEqual(self.sidecar(1)["stage"], "checks")
+
+    def test_answer_without_a_live_agent_or_saved_session_fails_and_changes_nothing(self):
+        self.tasksfile([waiting(1, "blocked")])
+        code, out, err = self.e.hsk("answer", self.tasks, "T1", stdin=self.WORDS)
+        self.assertEqual(code, 1)
+        self.assertIn("no saved session", err)
+        self.assertEqual(self.task(1).get("status"), "blocked")
+        self.assertEqual(self.hc_runs(), [])
+
+    def test_fix_note_reaches_the_rounds_prompt(self):
+        self.failed()
+        self.agent()
+        self.assertEqual(self.fix("--note", self.WORDS)["event"], "started")
+        msg = self.hc_runs()[-1]["argv"][-1]
+        self.assertIn("The person's note for this round, word for word:\n" + self.WORDS, msg)
+        self.assertIn(("T1", True), [(e["task"], e.get("note")) for e in self.events() if e.get("by") == "fix"])
+        self.assertNotIn(self.WORDS, json.dumps(self.events()))
 
 
 class Merge(WatchCase):

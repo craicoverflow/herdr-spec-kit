@@ -8,7 +8,7 @@ Watched: tasks with a `pr` whose status is `waiting`, or `done` without `merged`
 Sidecar `plans/<prefix>-handoffs/.T<n>.watch.json` (written atomically): `head_sha`, `head_seen_at`,
 `merge_seen_at`, `stage` (checks, pr_rule, fix_needed, done, queued, main_ci, merged), `fix_rounds`,
 `extra_fix_rounds`, `handled_shas` (also `conflict:<sha>`, `ask:<sha>`, `dequeued:<sha>` and
-`assessed:<bot>:<sha>`), `handled_comments`, `rerun_shas`, `ready_notified_sha`, `awaiting_approval_sha`,
+`assessed:<bot>:<sha>`), `handled_comments`, `handled_reviews`, `rerun_shas`, `ready_notified_sha`, `awaiting_approval_sha`,
 `on_ready_sha`, `no_checks_alerted_sha`, `on_merged_sha`, `rule_recheck` (set by hsk settle: the next pr.md
 turn re-checks a fix round that pushed nothing), `summary`, `polled_at`,
 `cost_recorded_attempt` (the number of `attempts` when a cost line was last written: one line per attempt),
@@ -94,7 +94,7 @@ FLOOR, MAX_CEILING = 30.0, 900.0
 # Stage -> its [timing] key; any other stage: "checks".
 STAGE_TIMING = {"bot_review": "bot_review", "done": "approval", "queue": "queue", "queued": "queue",
                 "main_ci": "main_ci"}
-LIST_MARKS = ("handled_shas", "handled_comments", "rerun_shas")
+LIST_MARKS = ("handled_shas", "handled_comments", "handled_reviews", "rerun_shas")
 REPEATED = ("pr_rule", "fix_needed")
 REVIEW_WORDS = {"REVIEW_REQUIRED": "review required", "APPROVED": "approved",
                 "CHANGES_REQUESTED": "changes requested"}
@@ -108,6 +108,11 @@ def login_key(login):
 def thread_key(th):
     return th.get("url") or "%s:%s:%s:%s" % (th.get("author") or "", th.get("path") or "",
                                              th.get("line") or "", (th.get("body") or "")[:80])
+
+
+def review_key(rv):
+    """A review-body finding's key: its URL, else its author and the start of its body."""
+    return rv.get("url") or "%s:%s" % (rv.get("author") or rv.get("login") or "", (rv.get("body") or "")[:80])
 
 
 def reviews_of(snap):
@@ -686,12 +691,16 @@ class Watch:
                 p["due"] = time.monotonic() + self.floor
         listed_bots = {login_key(b) for b in settings["approval"]["bots"]}
         handled = set(w.get("handled_comments") or [])
+        replied = set(w.get("handled_reviews") or [])
         actionable_threads = []
         awaiting_human = []
         for th in (threads or []):
             is_listed = login_key(th.get("author")) in listed_bots
             is_bot = is_listed or bool(th.get("bot"))
             if is_bot:
+                # A bot thread a reply-only fix round answered (settle_fix marks it) needs no further round.
+                if thread_key(th) in handled:
+                    continue
                 if mode in ("bots", "all") and (is_listed if listed_bots else True):
                     actionable_threads.append(th)
             elif mode in ("humans", "all"):
@@ -709,6 +718,8 @@ class Watch:
                     continue
                 if (r.get("body") or "").strip() or not has_thread:
                     item = {"author": r.get("login"), "bot": True, "body": r.get("body") or "", "url": r.get("url")}
+                    if review_key(item) in replied:
+                        continue
                     if level:
                         item["bot_assessment"] = level
                     bot_reviews.append(item)

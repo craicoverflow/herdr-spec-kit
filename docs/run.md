@@ -138,6 +138,12 @@ returns are looped over inside `hsk`, not in the coordinator's context.
 - A dialog: `dialog` with the screen's last lines. A question dialog blocks the task.
 - The cap (`agent_timeout_minutes`, or `[gates.pr] timeout_minutes` for a gate rule): `failed`. It
   counts from the attempt's start, or from the last `hsk answer`.
+- `hsk answer <file> T<n>` sends the person's words (stdin) to the task's live agent. With none (a fix
+  round settled and ended it, say), it resumes the task's saved session (the last of its `/clear` chain)
+  with the words as the next message, and never sets the task `pending`. On a task with a PR the turn runs
+  as an answer round: no fix round is spent, a push is followed like a fix push, and a reply alone puts the
+  PR back at the stage and status it had. `events.jsonl` records `answered` with the resumed session, never
+  the words.
 - `blocked` and `dialog` events with the agent kept name the `worktree`, `branch` and `tasks restore`
   command for the person. When no agent is left on a task without a PR (two failed starts, a refused
   reset), `hsk` removes the worktree via `tasks restore`.
@@ -219,7 +225,7 @@ while no other task runs in the same repo. The merge events (`ready`, `dequeued`
 
 **Sidecars.** Each watched task has `plans/<prefix>-handoffs/.T<n>.watch.json`, written atomically:
 the head SHA and when it was seen, the stage (`checks`, `bot_review`, `pr_rule`, `fix_needed`, `fixing`,
-`done`, `queued`, `main_ci`, `merged`), fix rounds, once-only marks (`handled_shas`, `handled_comments`,
+`done`, `queued`, `main_ci`, `merged`), fix rounds, once-only marks (`handled_shas`, `handled_comments`, `handled_reviews`,
 `rerequested_shas`, `no_checks_alerted_sha`, `bot_timeout_sha`, `ready_notified_sha`, `awaiting_approval_sha`, `on_ready_sha`,
 `on_merged_sha`, ...), the board's
 summary, and events found but not yet printed (`pending_events`). A mark is set only for the event
@@ -248,12 +254,13 @@ on the task's branch blocks: the kit never pushes to it.
 
 ## hsk fix
 
-`hsk fix <tasks> T<n> [--yes]` starts one worker in the group's Herdr worktree for one fix round after `checks_failed`,
+`hsk fix <tasks> T<n> [--yes] [--note <text>]` starts one worker in the group's Herdr worktree for one fix round after `checks_failed`,
 `pr_rule_failed` or `feedback_found`. On failed checks it writes the log to `T<n>-gate.log` and its tail to
 `T<n>-gate.tail.log`, and when a failing check's link host matches `[ci."<host>"]` in `pr.toml` it includes
 `hint` and the last 40 lines of `log` (plain shell command, 60s limit, no MCP calls) in the fix message.
 On `feedback_found` it includes each thread's author, path, line, URL and body (and any bot
-`CHANGES_REQUESTED` review body). When `pr.toml` sets `[fix]` (`instructions`, `instructions_file`,
+`CHANGES_REQUESTED` or medium/high-assessed review body, marked "review body, no thread"). `--note` adds
+the person's words to the message unedited. When `pr.toml` sets `[fix]` (`instructions`, `instructions_file`,
 `feedback_instructions`, `feedback_instructions_file`, `checks_instructions`, `checks_instructions_file`),
 their expanded text (`{pr}`, `{head_sha}`, `{branch}`, `{task}`, `{repo}`, `{tasks_file}`) is appended to
 the fix message; a missing file fails closed. It resumes the task's session if its transcript changed in
@@ -261,7 +268,8 @@ the last 5 minutes. The worker fixes, commits and pushes to the PR's own branch 
 merges or force-pushes. On a review-feedback round it may reply to a thread, and may resolve a thread only
 when its author is in `[approval] bots` and only after pushing the fix; it never resolves a human's thread
 (addressed human threads do not re-trigger `feedback_found` on the new head unless new feedback arrives, and
-`ready` waits until the human resolves them).
+`ready` waits until the human resolves them). A finding in a review body has no thread, so the round
+answers it with a PR comment that links the review, even when it changes nothing.
 The coordinator waits on it and settles it like any worker. A round that pushed sets the task back to
 `waiting` for the watcher. A round that pushed nothing, exited, went silent or timed out blocks the
 task: no retry, triage or escalation on a pushed branch. One exception: after `pr_rule_failed`, a round
@@ -269,8 +277,10 @@ that pushed nothing may still have fixed the PR (a description edited with `gh p
 `hsk settle` hands the PR back to the rule instead (`waiting`, stage `pr_rule`): the watcher says
 `pr_rule_ready`, and `hsk pr-rule` re-runs the rule on the PR as it is now. A pass is `checks_passed` and the
 watch goes on; a fail blocks the task with the rule's reason (`why: pr_rule_still_failed` in
-`events.jsonl`). After `checks_failed` or `feedback_found`, a round that pushed nothing has fixed nothing,
-and it blocks.
+`events.jsonl`). After `feedback_found`, a round that pushed nothing replied instead (`why: fix_replied`):
+the findings it answered are marked handled (review bodies in `handled_reviews`, threads in
+`handled_comments`), and the watch goes on from the same head. After `checks_failed`, a round that pushed
+nothing has fixed nothing, and it blocks.
 
 - **Round cap.** `[checks] max_fix_rounds` rounds per task (default 2). At the cap the task blocks
   with `fix_round_cap`; `--yes` on the person's yes grants one more.
