@@ -163,12 +163,13 @@ def base_argv(cfg, role, model=None, effort=None, round_=None):
     raise Fail("unknown role %r" % role)
 
 
-def allow_kb(cfg, argv):
+def allow_kb(cfg, argv, create=True):
     """Let the planner write draft check cards: the KB is outside its folder. --add-dir takes every value
     up to the next option, so it goes right after the program, never last where it would take the prompt."""
     try:
         kb = os.path.abspath(tasks.profiles.kb_dir(cfg.data))
-        os.makedirs(os.path.join(kb, "checks"), exist_ok=True)
+        if create:
+            os.makedirs(os.path.join(kb, "checks"), exist_ok=True)
     except (tasks.profiles.Error, OSError) as e:
         raise kitconfig.ConfigError("[kb] dir: %s" % e)
     at = adapters.program_index(argv) + 1
@@ -176,7 +177,7 @@ def allow_kb(cfg, argv):
 
 
 def make_argv(cfg, role, key, prompt, model=None, effort=None, round_=None, task=None, drafts=None,
-              settings=None, session=None, register=True, env_extra=None, resume=None, code_mode=False):
+              settings=None, session=None, register=True, env_extra=None, resume=None, code_mode=False, dry_run=False):
     """Build an agent's argv and register its session. Returns a dict with argv, session, program."""
     base, eff, label = base_argv(cfg, role, model, effort, round_)
     prog = adapters.program_of(base)
@@ -210,7 +211,7 @@ def make_argv(cfg, role, key, prompt, model=None, effort=None, round_=None, task
     except adapters.AdapterError as e:
         raise kitconfig.ConfigError(str(e))
     if role == "planner" and prog == "claude":
-        allow_kb(cfg, argv)
+        allow_kb(cfg, argv, create=not dry_run)
     model_used = info.get("model")
     if register and not resume:
         ledger.open_window(key)
@@ -1581,7 +1582,11 @@ def cmd_agent_start(a, cfg):
         # The interview's first question recommends this effort, and the level then sets its depth
         # (agent.md, Effort). Same precedence as base_argv: --effort, the brief, then config.
         prompt += " Launch effort: %s." % (a.effort or effort or cfg.role_model("spec")[1])
-    r = make_argv(cfg, a.role, key, prompt, model=a.model or model, effort=a.effort or effort, drafts=drafts)
+    r = make_argv(cfg, a.role, key, prompt, model=a.model or model, effort=a.effort or effort, drafts=drafts,
+                  register=not a.dry_run, dry_run=a.dry_run)
+    if a.dry_run:
+        out({"event": "dry_run", "role": a.role, "program": r["program"], "model": r["model"], "effort": r["effort"]})
+        return 0
     mode = "tab" if cfg.agent_tabs() else "hc"
     # No exit notes: hsk waits on it and ends it itself (probe 2).
     s = hcio.start(r["argv"], "%s-%s" % (ROLE_NAMES[a.role], key), folder, mode=mode, notify=False, keep=True,
@@ -2074,6 +2079,8 @@ def parser():
     s.add_argument("--brief", required=True)
     s.add_argument("--model")
     s.add_argument("--effort", choices=kitconfig.EFFORTS)
+    s.add_argument("--dry-run", action="store_true",
+                   help="print the program, model and effort a start would use; start and write nothing")
     s.set_defaults(fn=cmd_agent_start)
     s = asub.add_parser("wait", help="one event: ask, done, blocked, dialog, exited, silent or timeout, with its text")
     s.add_argument("dispatch")
