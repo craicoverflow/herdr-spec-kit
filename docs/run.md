@@ -9,7 +9,7 @@ file). This page is for people and for anyone changing the kit; no agent reads i
 Run `run` in a session of its own, started with the line `hsk coordinator` prints (the README shows it
 for the default config). It uses `[coordinator] model` (unset: the haiku tier's model), `[coordinator] effort` (unset:
 `low`) and the same lean code as the agents, so the two cannot drift.
-`[lean.coordinator]` changes it: for example `tools = ["Bash", "Read", "Write", "Edit", "ToolSearch"]` and
+`[lean.coordinator]` changes it: for example `tools = ["Bash", "Read", "Write", "Edit", "AskUserQuestion", "ToolSearch"]` and
 `strict_mcp = false` keep your MCP servers. `--effort low` fits a coordinator that runs `hsk` and relays
 text, and it has worked well in use: it relays word for word and picks the right `hsk` command.
 `hsk coordinator --effort medium` is there if yours starts misrouting. It keeps slash commands, since you type the

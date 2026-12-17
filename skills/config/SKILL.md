@@ -16,14 +16,14 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `tiers.sonnet.model` | Model for the standard tier | `sonnet` |
 | `tiers.opus.model` | Model for the complex tier | `opus` |
 | `coordinator.model`, `coordinator.effort` | Model and effort of your own session, in the line `hsk coordinator` prints. After a change, start a new session with the new line | the haiku tier's model, `low` |
-| `planner.model` | Model the `plan` skill starts its planner agent on (`--model`) | `sonnet` |
-| `planner.effort` | Effort the planner starts with (`--effort`; `[planner] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `high` |
+| `planner.model` | Default model the `plan` skill starts its planner agent on (`--model`), confirmed at each start | `sonnet` |
+| `planner.effort` | Default effort the planner starts with, confirmed at each start (`--effort`; `[planner] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `high` |
 | `planner.argv` | Command that starts the planner on another agent CLI instead of claude. `{prompt}`, at most once, marks where the prompt goes (else it is last). `planner.model` is then not used; a `--model` from the `plan` skill replaces the one in it | unset (claude); for example `["agy","--model","gemini-4-carbon-high","--prompt-interactive","{prompt}"]` |
 | `workers.argv` | Command that starts workers on another agent CLI instead of claude. `{prompt}`, at most once, marks where the prompt goes (else it is last). The tier model, task effort, `workers.extra_args` and `workers.code_mode` are then not used | unset (claude); for example `["agy","--model","gemini-4-carbon-high","--prompt-interactive","{prompt}"]` |
 | `triage.model` | Model the `run` skill starts its read-only triage agent on after a second gate failure (`--model`) | `haiku` |
 | `triage.effort` | Effort the triage agent starts with (`--effort`; `[triage] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `medium` |
-| `spec.model` | Model the `spec` skill starts its spec agent on (`--model`); the agent interviews the person through the coordinator, then drafts | `opus` |
-| `spec.effort` | Effort the spec agent starts with (`--effort`; `[spec] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `medium` |
+| `spec.model` | Default model the `spec` skill starts its spec agent on (`--model`), confirmed at each start; the agent interviews the person through the coordinator, then drafts | `opus` |
+| `spec.effort` | Default effort the spec agent starts with, confirmed at each start (`--effort`; `[spec] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `medium` |
 | `idea.model`, `idea.effort` | Model and effort of the idea-refine agent a Haiku coordinator starts | `sonnet`, `high` |
 | `review.argv` | Command that starts the reviewer (the prompt is appended last) | `["claude","--model","sonnet","--effort","medium"]`, Sonnet 5.5 at medium; use Opus for a hard or high-stakes spec (or `["agent","--model","gpt-5.6-sol-medium"]` for the Cursor agent CLI) |
 | `profiles.dirs` | Folders searched (recursively) for domain profile files. Unset means `~/.config/herdr-spec-kit/profiles/` and `profiles/` in the current working folder; setting it replaces both; relative entries resolve against the current working folder | unset |

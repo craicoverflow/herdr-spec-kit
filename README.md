@@ -39,7 +39,7 @@ in a dedicated session, because its coordinator only runs commands and relays. `
 line that starts it, from your config. With the defaults:
 
 ```sh
-CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude --tools Bash,Read,Write,Edit \
+CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude --tools Bash,Read,Write,Edit,AskUserQuestion \
   --model haiku --effort low --settings '{"disableClaudeAiConnectors":true}' --strict-mcp-config
 ```
 
@@ -110,6 +110,13 @@ wins: `--model`/`--effort` on `hsk agent start`, the brief's `Overrides:` line, 
 only), `config.toml`, the kit default. An invalid string starts no agent. A mistyped effort in a per-agent
 pair (`planner=lwo`) reads as a model name, so it fails only when the agent starts. Reviewers, workers,
 triage and every other config key cannot be overridden this way.
+
+The spec agent's and the planner's model and effort are confirmed at each start, in the coordinator session:
+it shows the values `hsk` resolved (config, your override) and asks once, with a cheaper `sonnet:medium` option
+for a small job. Your pick applies to that start only: nothing is written to the config, the brief or the spec.
+The question uses `AskUserQuestion`, which the coordinator line now includes, so a lean coordinator session
+that is already open needs a restart with the new line (`hsk coordinator`) to get it. Until then it asks as a
+numbered list.
 
 The spec agent's effort is also the recommended answer to its first question, how deep to interview. You pick the
 level there, and choosing one does not change the agent's thinking effort.

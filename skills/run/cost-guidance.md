@@ -53,7 +53,7 @@ model, Haiku 5.5 included. `tasks.py` (`PRICES`) prices transcripts with these f
 - **No timers.** An agent must leave no background command or timer pending when it reports: a timer that
   fires later re-writes the agent's whole context (0.10.0 run: $0.85 for one `sleep 900`).
 - **One phase per session.** End `spec` and `plan` with `/clear`, and run `run` in a dedicated session
-  started with the line `hsk coordinator` prints: Haiku at low effort, four tools, about 13k tokens per
+  started with the line `hsk coordinator` prints: Haiku at low effort, five tools, about 13k tokens per
   request instead of 41–55k.
 - **One wake per event.** Agents report by file (`hsk finish`, `hsk done`, `hsk submit`), and `hsk wait`
   loops over startup idle and early returns itself, so each report costs the coordinator one turn, not two
