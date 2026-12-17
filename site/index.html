@@ -1881,7 +1881,7 @@ footer {
     <span class="kicker teal">Serial Dispatch &amp; Post-Merge Verify</span>
     <h2 id="dag-heading">Worker groups, zero-token PR watch, and <code>@verified</code> edges.</h2>
     <p class="section-lead">
-      Tasks that ship as one PR share a worker group (<code>worker W1</code>), carrying warm context while usage stays under 55% (and under 65k tokens on Haiku). On a <code>pr</code> gate the worker pushes and ends immediately; <code>hsk watch</code> polls checks at zero token cost, enforces <code>merge never|ask|auto</code>, and holds <code>needs T2@verified</code> dependents until the PR merges and <code>verify cmd:…</code> passes.
+      Tasks that ship as one PR share a worker group (<code>worker W1</code>), carrying warm context while usage stays under 55% (and under 65k tokens on Haiku). On a <code>pr</code> gate the worker pushes and ends immediately; <code>hsk watch</code> polls checks at zero token cost, enforces <code>merge never|ask|auto</code>, and holds <code>needs T2@verified</code> dependents until the PR merges and <code>verify cmd:…</code> (or an approved <code>verify check:&lt;card&gt;</code>) passes.
     </p>
 
     <div class="dag-controls">
@@ -2051,7 +2051,7 @@ footer {
       <article class="guard-card">
         <span class="guard-tag">pr.toml + hsk merge</span>
         <h3>Explicit merge authority</h3>
-        <p>Authority lives on the approved task line (<code>merge never|ask|auto</code>, omitted = <code>never</code>); <code>pr.toml</code> can only tighten it. <code>hsk merge</code> re-verifies head SHA, checks, and approvals right before merging — never <code>--admin</code>.</p>
+        <p>Authority lives on the approved task line (<code>merge never|ask|auto</code>, omitted = <code>never</code>); <code>pr.toml</code>, a check card’s advice and its pre-merge trial can only tighten it. <code>hsk merge</code> re-verifies head SHA, checks, and approvals right before merging — never <code>--admin</code>.</p>
       </article>
       <article class="guard-card">
         <span class="guard-tag">[[review.rounds]]</span>
@@ -2064,20 +2064,26 @@ footer {
         <p>Tag-matched markdown profiles inject <code>Spec</code>, <code>Review</code>, <code>Plan</code>, and <code>Build</code> rules. Opt-in <code>[workers] code_mode</code> halved cost and wall time on a 40-file edit spike.</p>
       </article>
       <article class="guard-card">
-        <span class="guard-tag">tests/ + docs/e2e-review-report.md</span>
+        <span class="guard-tag">tests/ + CI + docs/e2e-review-report.md</span>
         <h3>Honest verification status</h3>
-        <p><code>tasks.py</code> and <code>hsk.py</code> are unit-tested against <code>tests/fake_hc.py</code> and checked against <code>hc</code> 0.1.18; pre-<code>hsk</code> live e2e runs exercised the retry ladder, <code>pr</code> gate, 2-round review, and <code>verify</code>.</p>
+        <p><code>tasks.py</code> and <code>hsk.py</code> are unit-tested against <code>tests/fake_hc.py</code> and checked against <code>hc</code> 0.1.18, with the Python and control-room tests run in CI on every PR; pre-<code>hsk</code> live e2e runs exercised the retry ladder, <code>pr</code> gate, 2-round review, and <code>verify</code>.</p>
       </article>
     </div>
   </section>
 
   <!-- MOD RECIPE -->
   <section class="wrap section-divider" id="mod" aria-labelledby="mod-heading">
-    <h2 id="mod-heading">Mod recipe: the control room.<br>Watch a run as a graph, read-only.</h2>
-    <p>The control room is a Herdr mod that draws one herdr-spec-kit run as a dependency graph in a dialog over your work. It only reads the run; each button types one sentence into the coordinator.</p>
+    <h2 id="mod-heading">Mod recipe: the control room.<br>See a run as a graph, act through the coordinator.</h2>
+    <p>The control room is a Herdr mod that draws one herdr-spec-kit run as a dependency graph in a dialog over your work. It only reads the run; every action is one sentence typed into the coordinator.</p>
+    <ul>
+      <li><strong>Shells:</strong> click a task with a live agent to open its terminal and type in it; a header button does the same for the coordinator.</li>
+      <li><strong>Actions:</strong> Retry, Stop and Escalate a task (the last two ask first).</li>
+      <li><strong>Reading:</strong> a task's brief, handoff and diff, and the run's spec. Hover a task for what it is meant to deliver.</li>
+      <li><strong>Needs you:</strong> a button per task waiting on you, and a toast when a run needs you while the control room is closed.</li>
+    </ul>
     <ol>
-      <li>Install the plugin in Claude Code, then run <code>python3 &lt;plugin&gt;/skills/run/scripts/hsk.py mod install</code> once.</li>
-      <li>Open it: <code>herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'</code>.</li>
+      <li>Install the plugin in Claude Code and start a session: its <code>SessionStart</code> hook installs the mod where Herdr is, and keeps it at the plugin's version (<code>hsk mod install</code> does it by hand).</li>
+      <li>Open it: <code>herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'</code>, or <strong>Control room</strong> in the command palette.</li>
       <li>Needs a running coordinator for the buttons. Requires <code>herdr-app</code>, <code>hc</code> and Python 3.9+.</li>
     </ol>
     <p>Full recipe and developer notes: <a href="https://github.com/craicoverflow/herdr-spec-kit/blob/main/docs/mod-recipe.md">docs/mod-recipe.md</a>.</p>
@@ -2222,7 +2228,7 @@ footer {
     coord: {
       tag: 'hsk coordinator (default ~6k tok/req)',
       cmd: `CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude --tools Bash,Read,Write,Edit,AskUserQuestion --model haiku --effort low --settings '{"disableClaudeAiConnectors":true}' --strict-mcp-config`,
-      note: 'Printed by `hsk coordinator` from your config: ~6k tokens/request instead of 41–55k for a default Haiku session.'
+      note: 'Printed by `hsk coordinator` from your config: ~6k tokens/request instead of 41–55k for a default Haiku session. `[coordinator] model` and `effort` pick another (for example `sonnet` at `low`).'
     }
   };
 
@@ -2391,10 +2397,10 @@ footer {
       name: 'Interview',
       cmd: ':interview → :spec',
       title: 'One question at a time, relayed verbatim',
-      desc: 'The front door hands your rough ask to the spec agent (default Opus at medium effort). It asks one question per turn via `hsk ask` in a quoted heredoc and ends its turn. Your coordinator shows the question word for word and forwards your exact reply via `hsk agent reply`.',
-      facts: [['Default model', 'opus:medium'], ['Prompt cache', '1h TTL'], ['Channel', 'hsk ask / reply']],
+      desc: 'The front door hands your rough ask to the spec agent (default Opus at medium effort). Its first question is how deep to go: `low` to `max`, recommending the launch effort. `medium` is one question at a time; `high` and up ask in rounds against a ten-area checklist. Each question goes out via `hsk ask` in a quoted heredoc and the agent ends its turn. Your coordinator shows it word for word and forwards your exact reply via `hsk agent reply`.',
+      facts: [['Default model', 'opus:medium'], ['Depth', 'low · medium · high · xhigh · max'], ['Channel', 'hsk ask / reply']],
       ioHead: 'Draft relay mechanics (.drafts/)',
-      ioBody: `spec agent  ──▶ hsk ask <<'HSK_END' (writes <key>-ask.md & ends turn)\ncoordinator ──▶ hsk agent wait (wakes once, relays verbatim to you)\nyou         ──▶ answer in your own coordinator session\ncoordinator ──▶ hsk agent reply --wait (sends your unedited words)`
+      ioBody: `spec agent  ──▶ asks first: how deep? (low … max, depth recorded in the spec)\nspec agent  ──▶ hsk ask <<'HSK_END' (writes <key>-ask.md & ends turn)\ncoordinator ──▶ hsk agent wait (wakes once, relays verbatim to you)\nyou         ──▶ answer in your own coordinator session\ncoordinator ──▶ hsk agent reply --wait (sends your unedited words)`
     },
     {
       num: '02',
@@ -2411,7 +2417,7 @@ footer {
       name: 'Plan & Lint',
       cmd: ':plan · tasks.py lint',
       title: 'Thin plan, tasks contract, and stand-alone briefs',
-      desc: 'A read-only planner in its own Herdr tab (default Sonnet at high, or `[planner] argv` such as `agy`) records a clean-clone baseline if gates need a build, scores `D S V R N C` with `hsk size`, writes `plans/<prefix>-tasks.md` and one stand-alone brief per task, and lints with `tasks.py lint --plan` (skipping cold review on simple 1–2 task single-repo D≤1, R≤1 lint-clean plans).',
+      desc: 'A read-only planner in its own Herdr tab (default Sonnet at high, or `[planner] argv` such as `agy`) records a clean-clone baseline if gates need a build, scores `D S V R N C` with `hsk size`, asks you once who may merge each PR (showing matching check cards, or asking how to verify the task live and drafting one), writes `plans/<prefix>-tasks.md` and one stand-alone brief per task, and lints with `tasks.py lint --plan` (skipping cold review on simple 1–2 task single-repo D≤1, R≤1 lint-clean plans). `hsk approve plan --tasks` refuses while a named card is missing or unapproved.',
       facts: [['Default model', 'sonnet:high (1h cache)'], ['Sizing rubric', 'D S V R N C → tier:effort'], ['Approval', 'explicit yes required']],
       ioHead: 'Sample linted tasks-file line',
       ioBody: `- [ ] [[API-142-briefs/T2]] · T2 · needs T1 · worker W1 · repo ./api · tier sonnet · effort medium · advisor opus · gate pr · merge ask · verify cmd:./scripts/smoke.sh · status pending`
@@ -2431,10 +2437,10 @@ footer {
       name: 'Watch, Merge & Verify',
       cmd: 'hsk watch · merge · verify',
       title: 'Zero-token CI watching and post-merge verification',
-      desc: 'On a `pr` gate, the worker pushes, opens the PR, and terminates — no LLM ever waits on CI. `hsk watch` polls checks with exponential backoff (an empty check list never passes), guards approvals (`push_clears_approval`), triggers `gates/pr.md` or bounded `hsk fix` rounds, merges under `merge never|ask|auto` + `pr.toml`, waits for `after_merge main_ci`, and runs post-merge `verify cmd:…`.',
+      desc: 'On a `pr` gate, the worker pushes, opens the PR, and terminates — no LLM ever waits on CI. One `hsk watch` per run (restarted at every stop) polls checks with backoff (an empty check list never passes), reads bot risk ratings (`bot_assessed`), says when only an approval is missing (`awaiting_approval`), runs `[hooks] on_ready` once per head SHA, trial-runs a check card before merge, triggers `gates/pr.md` or bounded `hsk fix` rounds, merges under `merge never|ask|auto` + `pr.toml`, waits for `after_merge main_ci`, and runs post-merge `verify cmd:…` or `verify check:<card>`.',
       facts: [['CI polling cost', '0 tokens'], ['Empty checks', 'never passes'], ['Unknown verify', 'exit 75 / timeout blocks']],
       ioHead: 'Post-push lifecycle',
-      ioBody: `worker push ──▶ terminal ended (0 idle tokens)\nhsk watch   ──▶ checks green + forge approved → {"event":"ready"}\nhsk merge   ──▶ re-checks head SHA & rules on forge → merge/enqueue\ntasks.py    ──▶ verify cmd:... exits 0 → records verified=now`
+      ioBody: `worker push ──▶ terminal ended (0 idle tokens)\nhsk watch   ──▶ bot review "Risk: low" → {"event":"bot_assessed","level":"low"}\nhsk watch   ──▶ checks green + forge approved → {"event":"ready"}\nhsk merge   ──▶ re-checks head SHA & rules on forge → merge/enqueue\ntasks.py    ──▶ verify cmd:... exits 0 → records verified=now`
     }
   ];
 
@@ -2471,14 +2477,14 @@ footer {
 
   /* ---------- Section 2: 8 Skills Bento Grid ---------- */
   const SKILLS = [
-    { name: 'interview', group: 'step1', step: 'Step 1', meta: 'front door', desc: 'Hands your ask to spec, whose spec agent interviews you one question at a time through your own session until intent is clear.' },
-    { name: 'spec', group: 'step1', step: 'Step 1', meta: 'opus:medium · 1h', desc: 'Dispatches one spec agent to interview you, write the spec, and run up to two review rounds. Approved only on your explicit yes.' },
+    { name: 'interview', group: 'step1', step: 'Step 1', meta: 'front door', desc: 'Hands your ask to spec, whose spec agent first asks how deep to go (low to max), then interviews you one question at a time or in rounds through your own session until intent is clear.' },
+    { name: 'spec', group: 'step1', step: 'Step 1', meta: 'opus:medium · 1h', desc: 'Dispatches one spec agent to interview you at the depth you pick, write the spec (including how you will know it worked live), and run up to two review rounds. Approved only on your explicit yes.' },
     { name: 'review', group: 'step1', step: 'Step 1 / 2', meta: 'read-only · 5m', desc: 'Fresh-context spec review, or plan review in plan mode (round 1 also checks task tier sizing). Blockers and suggestions; never edits.' },
-    { name: 'plan', group: 'step2', step: 'Step 2', meta: 'sonnet:high · 1h', desc: 'Writes a thin plan, linted tasks file, and one stand-alone brief per task (plus optional outside-repo test baseline). Dispatches no task.' },
+    { name: 'plan', group: 'step2', step: 'Step 2', meta: 'sonnet:high · 1h', desc: 'Writes a thin plan, linted tasks file, and one stand-alone brief per task (plus optional outside-repo test baseline). Asks who may merge each PR and proposes check cards for live verification. Dispatches no task.' },
     { name: 'run', group: 'step3', step: 'Step 3', meta: 'coordinator', desc: 'Dispatches each task serially as an ephemeral sub-agent, runs gates and the retry/triage ladder, watches PRs, merges, and verifies.' },
     { name: 'build', group: 'step3', step: 'Step 3', meta: 'worker contract', desc: 'What each task worker follows inside its worktree: thin slices, tests first, clean working tree, and a concise handoff note via hsk finish.' },
     { name: 'idea-refine', group: 'any', step: 'Any phase', meta: 'MIT · agent-skills', desc: 'Refines a vague idea through divergent and convergent thinking (relayed via sub-agent on a Haiku coordinator). Adapted from Addy Osmani’s agent-skills.' },
-    { name: 'config', group: 'any', step: 'Any phase', meta: 'config.toml', desc: 'Edits local ~/.config/herdr-spec-kit/config.toml: tier models, planner/spec settings, reviewer argv, lean flags, and timeouts — guided or key = value.' }
+    { name: 'config', group: 'any', step: 'Any phase', meta: 'config.toml', desc: 'Edits local ~/.config/herdr-spec-kit/config.toml: tier models, coordinator/planner/spec model and effort, reviewer argv, lean flags, check-card KB, and timeouts — guided or key = value.' }
   ];
 
   const skillsGrid = $('#skills-grid');
@@ -3081,7 +3087,7 @@ footer {
         'Handles fresh worker starts, warm worker-group hand-overs (<55% ctx), and claude --resume --effort raises.',
         'Exit codes: 0 ok, 1 usage/refused step, 2 bad config, 3 agent or gate failure (with compact JSON on stdout).'
       ],
-      extra: 'Subcommands: dispatch · wait · settle · triage · watch · pr-rule · fix · merge · tick · agent · approve · size · cost · coordinator',
+      extra: 'Subcommands: dispatch · wait · settle · triage · answer · watch · on-ready · pr-rule · fix · merge · tick · pause · stop · escalate · resume · report · runs · diff · agent · approve · size · cost · coordinator · mod',
       samples: [
         {
           label: 'dispatch',
@@ -3103,7 +3109,8 @@ footer {
       title: 'Exclusive tasks-file parser, linter & worktree manager',
       summary: 'The sole reader and writer of plans/<prefix>-tasks.md. Acquires an exclusive fcntl.flock lock on updates so concurrent verify checks and coordinator writes never clobber task lines.',
       bullets: [
-        'Evaluates dependency edges (`needs T1`, `T2@merged`, `T2@verified`) and effective merge authority (`pr.toml` only tightens).',
+        'Evaluates dependency edges (`needs T1`, `T2@merged`, `T2@verified`) and effective merge authority: the strictest of the task line, `pr.toml`, a check card’s `merge_advice` and its pre-merge trial.',
+        'Runs `verify cmd:…` or an approved `verify check:<card> <args>` (sha256-pinned script, `--phase before|after`); only exit 0 verifies.',
         'Lints `## Sizing` cards against the fixed rubric, checks Coverage tables, and skips Round 1 cold plan-review on simple 1–2 task lint-clean plans.',
         'Creates isolated Herdr git worktrees (`~/.herdr/worktrees/<repo>/<branch>`) and renders the read-only `board`.'
       ],
@@ -3157,9 +3164,11 @@ footer {
       bullets: [
         'Strict check rule: an empty or incomplete check rollup stays `pending` and never passes, blocking after `[timing] no_checks`.',
         'Approval guard: if a fix push would dismiss an existing approval, emits `ask` (`push_clears_approval`) once per head SHA.',
+        'Reads bot risk ratings via `[approval] assessment_pattern` (`bot_assessed`; medium/high count as feedback) and emits `awaiting_approval` once per head when only a forge approval is missing.',
+        'Runs `[hooks] on_ready` once per head SHA, killing it if the head moves; records PRs enqueued from outside as `queued`.',
         'Tracks bot review timeouts, unresolved review threads (`feedback_found`), merge queues, and post-merge `main_ci` rollups.'
       ],
-      extra: 'Backoff pace: 30s floor → stage ceiling (up to 15m) · resets on snapshot SHA change',
+      extra: 'One watcher per run (a second prints already_watching) · wakes at least every 30s · backoff up to 15m, reset on SHA change',
       samples: [
         {
           label: 'watch --once (ready)',
@@ -3183,9 +3192,11 @@ footer {
       bullets: [
         '`hsk merge` re-verifies PR state, exact green head SHA (`--match-head-commit`), checks, and approvals right before merging or enqueuing — never `--admin`.',
         '`budget_gate` pauses the run, ends live agents, and writes an inbox alert if run-phase spend hits `[run] max_run_dollars`.',
+        '`hsk fix --note` passes your words into a fix round unedited; `hsk answer` resumes a task’s saved session when no agent is live, without spending a fix round.',
+        'A fix round after `pr_rule_failed` that pushed nothing hands the PR back to the rule for a re-check instead of blocking.',
         '`hsk tick` takes one deterministic step under `.tick.lock` and exits — runnable inside Herdr or headless from `cron` / `systemd --user`.'
       ],
-      extra: 'Exposed via hsk.py: pr-rule · fix · merge · pause · stop · resume · tick',
+      extra: 'Exposed via hsk.py: pr-rule · fix · merge · answer · pause · stop · escalate · resume · tick',
       samples: [
         {
           label: 'tick step',
