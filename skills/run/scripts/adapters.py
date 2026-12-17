@@ -35,15 +35,18 @@ SUFFIX_RE = re.compile(r"-(none|low|medium)$")
 NO_SLASH_ROLES = ("spec-review", "plan-review", "code-review", "triage")
 # --tools per role, for `claude` only. Tool definitions are most of an agent's prompt: a lean worker sent
 # 44.6k tokens per request with every tool and about 11k with its list (measured on Haiku 5.5). ToolSearch keeps MCP tools usable but deferred.
-# No role gets Agent (sub-agents go through hc run), AskUserQuestion (questions go through hsk ask),
-# Skill (hsk names skill files by path) or timers. The advisor is a server tool and needs no entry.
+# No role gets Agent (sub-agents go through hc run), Skill (hsk names skill files by path) or timers.
+# No role the kit starts gets AskUserQuestion (their questions go through hsk ask). The coordinator, the
+# person's own session, does: it asks for confirmation before it starts the spec agent or the planner.
+# The advisor is a server tool and needs no entry.
 WRITE_TOOLS = ("Bash", "Read", "Edit", "Write", "Glob", "Grep", "ToolSearch")
 READ_TOOLS = ("Bash", "Read", "Glob", "Grep", "ToolSearch")
 ROLE_TOOLS = {
     "worker": WRITE_TOOLS, "spec": WRITE_TOOLS, "idea": WRITE_TOOLS, "planner": WRITE_TOOLS,
     "spec-review": READ_TOOLS, "plan-review": READ_TOOLS, "code-review": READ_TOOLS, "triage": READ_TOOLS,
-    # The person's own session: runs hsk and relays text. config asks with a numbered list.
-    "coordinator": ("Bash", "Read", "Write", "Edit"),
+    # The person's own session: runs hsk and relays text. The skills still fall back to a numbered
+    # list when AskUserQuestion is missing.
+    "coordinator": ("Bash", "Read", "Write", "Edit", "AskUserQuestion"),
 }
 
 

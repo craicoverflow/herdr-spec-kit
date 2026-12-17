@@ -332,6 +332,11 @@ class ToolsAndCache(unittest.TestCase):
             self.assertEqual(a[-1], "p", role)
             for never in ("Agent", "AskUserQuestion", "Skill", "ScheduleWakeup", "Monitor"):
                 self.assertNotIn(never, tools.split(","), role)
+        import adapters
+        self.assertIn("AskUserQuestion", adapters.ROLE_TOOLS["coordinator"])
+        for role, tools in adapters.ROLE_TOOLS.items():
+            if role != "coordinator":
+                self.assertNotIn("AskUserQuestion", tools, role)
 
     def test_tools_config_replaces_a_list_or_turns_it_off(self):
         self.e.config('[lean.worker]\ntools = ["Bash", "Read", "Edit", "Write", "WebFetch"]\n\n'
@@ -467,7 +472,7 @@ class ToolsAndCache(unittest.TestCase):
     def test_coordinator_line_defaults(self):
         self.assertEqual(self.coordinator(),
                          "CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude "
-                         "--tools Bash,Read,Write,Edit --model haiku --effort low "
+                         "--tools Bash,Read,Write,Edit,AskUserQuestion --model haiku --effort low "
                          "--settings '{\"disableClaudeAiConnectors\":true}' --strict-mcp-config")
         self.assertNotIn("--disable-slash-commands", self.coordinator())
         self.assertNotIn("SLASH_COMMAND_TOOL_CHAR_BUDGET", self.coordinator())
@@ -487,7 +492,7 @@ class ToolsAndCache(unittest.TestCase):
                       'exclude_dynamic = true\nstrict_mcp = false\n')
         line = self.coordinator("--effort", "medium")
         self.assertTrue(line.startswith("CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude "
-                                        "--tools Bash,Read,Write,Edit --model claude-haiku-5-5 --effort medium "),
+                                        "--tools Bash,Read,Write,Edit,AskUserQuestion --model claude-haiku-5-5 --effort medium "),
                         line)
         self.assertIn("--strict-mcp-config", line)
         self.assertNotIn("--exclude-dynamic", line)
