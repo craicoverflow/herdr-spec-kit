@@ -15,7 +15,7 @@ text, and it has worked well in use: it relays word for word and picks the right
 `hsk coordinator --effort medium` is there if yours starts misrouting. It keeps slash commands, since you type the
 kit's skills there. Starting a Claude Code session installs or updates the control room where the Herdr app is
 (see [Control room](#control-room)). A default `claude --model haiku` session carries every tool, plugin and connector,
-about 41–55k tokens per request, against about 13k for this one, and runs at your saved effort for Haiku.
+about 41–55k tokens per request, against about 6k for this one, and runs at your saved effort for Haiku.
 
 ## Tools and cache per role
 

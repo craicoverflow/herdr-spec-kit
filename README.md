@@ -43,7 +43,7 @@ CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude --tools
   --model haiku --effort low --settings '{"disableClaudeAiConnectors":true}' --strict-mcp-config
 ```
 
-That is about 13k tokens per request instead of 41–55k for `claude --model haiku`, and low effort whatever
+That is about 6k tokens per request instead of 41–55k for `claude --model haiku`, and low effort whatever
 you saved for that model. `[coordinator] model` and `effort` in your config pick another (for example
 `sonnet` at `low`), and `[lean.coordinator]` changes the rest (see [docs/run.md](docs/run.md)).
 
