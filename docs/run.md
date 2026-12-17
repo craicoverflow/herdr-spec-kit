@@ -9,13 +9,13 @@ file). This page is for people and for anyone changing the kit; no agent reads i
 Run `run` in a session of its own, started with the line `hsk coordinator` prints (the README shows it
 for the default config). It uses `[coordinator] model` (unset: the haiku tier's model), `[coordinator] effort` (unset:
 `low`) and the same lean code as the agents, so the two cannot drift.
-`[lean.coordinator]` changes it: for example `tools = ["Bash", "Read", "Write", "Edit", "ToolSearch"]` and
+`[lean.coordinator]` changes it: for example `tools = ["Bash", "Read", "Write", "Edit", "AskUserQuestion", "ToolSearch"]` and
 `strict_mcp = false` keep your MCP servers. `--effort low` fits a coordinator that runs `hsk` and relays
 text, and it has worked well in use: it relays word for word and picks the right `hsk` command.
 `hsk coordinator --effort medium` is there if yours starts misrouting. It keeps slash commands, since you type the
 kit's skills there. Starting a Claude Code session installs or updates the control room where the Herdr app is
 (see [Control room](#control-room)). A default `claude --model haiku` session carries every tool, plugin and connector,
-about 41–55k tokens per request, against about 13k for this one, and runs at your saved effort for Haiku.
+about 41–55k tokens per request, against about 6k for this one, and runs at your saved effort for Haiku.
 
 ## Tools and cache per role
 

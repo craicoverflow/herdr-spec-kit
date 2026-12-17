@@ -1018,6 +1018,100 @@ class AgentOverrides(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(os.path.dirname(brief), "o-dispatch.md")))
         self.assertEqual(self.e.registry("o"), [])
 
+    def dry(self, role, text, *flags, run="o", brief=None):
+        brief = brief or self.brief(text)
+        return self.hsk("agent", "start", "--role", role, "--run", run, "--brief", brief, *flags, "--dry-run")
+
+    def assertNoSideEffects(self, brief):
+        log = self.state().get("log", [])
+        self.assertFalse([r for r in log if "run" in r["argv"][:2] or "tab.new" in r["argv"]], log)
+        self.assertEqual(self.state()["terminals"], {})
+        self.assertEqual(self.e.registry("o"), [])
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(brief), "o-dispatch.md")))
+
+    def same_as_start(self, role, text, *flags):
+        d = self.dry(role, text, *flags)
+        self.assertEqual(d["event"], "dry_run")
+        self.assertEqual(d["role"], role)
+        self.assertNoSideEffects(self.brief(text))
+        self.setUp()
+        out, _ = self.start(role, text, *flags)
+        self.assertEqual(out["event"], "started")
+        self.assertEqual((d["model"], d["effort"]), (out["model"], out["effort"]))
+        return d
+
+    def test_dry_run_prints_the_pair_and_starts_nothing(self):
+        d = self.dry("spec", "Short name: o\nOverrides: spec=sonnet:low\n")
+        self.assertEqual(d, {"event": "dry_run", "role": "spec", "program": "claude", "model": "sonnet",
+                             "effort": "low"})
+        self.assertNoSideEffects(self.brief("Short name: o\nOverrides: spec=sonnet:low\n"))
+
+    def test_dry_run_matches_start_for_config_brief_and_flags(self):
+        self.same_as_start("spec", "Short name: o\n")
+        self.setUp()
+        self.same_as_start("spec", "Short name: o\nOverrides: spec=sonnet:low\n")
+        self.setUp()
+        d = self.same_as_start("spec", "Overrides: spec=sonnet:low\n", "--model", "haiku", "--effort", "high")
+        self.assertEqual((d["model"], d["effort"]), ("haiku", "high"))
+
+    def test_dry_run_matches_start_for_the_spec_overrides(self):
+        for flags in ((), ("--model", "opus", "--effort", "max")):
+            with self.subTest(flags=flags):
+                self.setUp()
+                path = os.path.join(self.spec_dir, "plans", ".drafts", "o-brief.md")
+                write(path, "x\n")
+                write(os.path.join(self.spec_dir, "specs", "o-spec.md"),
+                      '---\ntype: spec\noverrides: "planner=haiku:medium"\n---\n# o\n')
+                self.e.config("[layout]\nagent_tabs = false\n")
+                self.rules([{"on": "run", "status": "working"}])
+                d = self.hsk("agent", "start", "--role", "planner", "--run", "o", "--brief", path, *flags,
+                             "--dry-run")
+                self.assertNoSideEffects(path)
+                s = self.hsk("agent", "start", "--role", "planner", "--run", "o", "--brief", path, *flags)
+                self.assertEqual((d["model"], d["effort"]), (s["model"], s["effort"]))
+                if not flags:
+                    self.assertEqual((d["model"], d["effort"]), ("haiku", "medium"))
+
+    def test_dry_run_with_another_cli_in_planner_argv(self):
+        conf = '[layout]\nagent_tabs = false\n[planner]\nargv = ["codex", "--model", "gpt-x"]\n'
+        for flags in ((), ("--model", "gpt-y", "--effort", "high")):
+            with self.subTest(flags=flags):
+                self.setUp()
+                brief = self.brief("Short name: o\n")
+                self.e.config(conf)
+                d = self.hsk("agent", "start", "--role", "planner", "--run", "o", "--brief", brief, *flags,
+                             "--dry-run")
+                self.assertEqual(d["program"], "codex")
+                self.assertEqual(d["model"], flags[1] if flags else "gpt-x")
+                self.assertNoSideEffects(brief)
+                s = self.hsk("agent", "start", "--role", "planner", "--run", "o", "--brief", brief, *flags)
+                self.assertEqual((d["model"], d["effort"]), (s["model"], s["effort"]))
+
+    def test_dry_run_for_the_idea_role(self):
+        d = self.same_as_start("idea", "Overrides: idea=low\n")
+        self.assertEqual((d["role"], d["effort"]), ("idea", "low"))
+
+    def test_dry_run_writes_no_kb_folder(self):
+        kb = os.path.join(self.e.root, "kb")
+        self.setUp()
+        brief = self.brief("Short name: o\n")
+        self.e.config('[layout]\nagent_tabs = false\n[kb]\ndir = "%s"\n' % kb)
+        self.dry("planner", "", brief=brief)
+        self.assertFalse(os.path.exists(kb))
+        self.hsk("agent", "start", "--role", "planner", "--run", "o", "--brief", brief)
+        self.assertTrue(os.path.isdir(os.path.join(kb, "checks")))
+
+    def test_dry_run_on_an_invalid_line_fails_like_a_start(self):
+        brief = self.brief("Overrides: spec=sonnet:fast\n")
+        args = ("agent", "start", "--role", "spec", "--run", "o", "--brief", brief)
+        code, _, err = self.e.hsk(*args)
+        dcode, dout, derr = self.e.hsk(*args, "--dry-run")
+        self.assertNotEqual(dcode, 0)
+        self.assertEqual(derr, err)
+        self.assertFalse(dout)
+        self.assertEqual(len(derr.strip().splitlines()), 1)
+        self.assertNotEqual(code, 0)
+
 
 class SpecOverrides(unittest.TestCase):
     """The planner also reads `overrides:` from the spec document's frontmatter."""

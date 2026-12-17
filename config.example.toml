@@ -64,7 +64,7 @@ carry_max_tokens = 65000
 # a connector: [lean.spec] connectors = true. Roles: spec, idea, planner, spec-review, plan-review,
 # code-review, triage, worker. Project MCP servers are kept unless strict_mcp is true.
 # [lean.coordinator] changes the line `hsk coordinator` prints for your own run session. Its defaults:
-# tools Bash,Read,Write,Edit, strict_mcp true, skill_budget 0, exclude_dynamic false.
+# tools Bash,Read,Write,Edit,AskUserQuestion, strict_mcp true, skill_budget 0, exclude_dynamic false.
 [lean]
 connectors = false
 skill_budget = 1500
