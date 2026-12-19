@@ -1583,26 +1583,60 @@ h2 {
 }
 .cta-banner p {
   color: var(--muted);
-  max-width: 620px;
+  max-width: 680px;
   margin: 12px auto 0;
   font-size: 16px;
 }
-.cta-install {
-  max-width: 650px;
-  margin: 24px auto 0;
-  display: flex;
-  align-items: center;
+.cta-providers {
+  max-width: 860px;
+  margin: 26px auto 0;
+  display: grid;
   gap: 10px;
+  text-align: left;
+}
+.cta-provider {
+  display: grid;
+  grid-template-columns: 158px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
   background: var(--term);
   border: 1px solid var(--line-strong);
   border-radius: 12px;
   padding: 12px 14px;
-  text-align: left;
 }
-@media (max-width: 560px) {
+.cta-provider-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cta-provider-label strong {
+  font-size: 13.5px;
+  color: var(--fg);
+  font-weight: 600;
+}
+.cta-provider-meta {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--dim);
+}
+.cta-provider-note {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--dim);
+  padding-top: 2px;
+}
+.cta-provider-note code {
+  font-size: 0.92em;
+  color: var(--sky);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 0 5px;
+  border-radius: 4px;
+}
+@media (max-width: 720px) {
   .cta-banner { padding: 30px 18px; }
-  .cta-install { flex-direction: column; align-items: stretch; }
-  .cta-install .copy-btn { justify-content: center; }
+  .cta-provider { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .cta-provider .copy-btn { justify-content: center; }
 }
 .prereq-note {
   margin-top: 16px;
@@ -1687,6 +1721,7 @@ footer {
       <a href="#ledger">Cost Ledger</a>
       <a href="#scripts">Python Scripts</a>
       <a href="#mod">Mod Recipe</a>
+      <a href="#install">Install</a>
       <a href="https://herdr.dev" target="_blank" rel="noopener">Herdr ↗</a>
     </div>
 
@@ -1709,29 +1744,33 @@ footer {
   <!-- HERO -->
   <section class="wrap hero" id="top" aria-labelledby="hero-heading">
     <div>
-      <span class="kicker">Claude Code Plugin · Built for <a href="https://herdr.dev" target="_blank" rel="noopener">Herdr</a></span>
+      <span class="kicker">Agent Skills · Built for <a href="https://herdr.dev" target="_blank" rel="noopener">Herdr</a></span>
       <h1 id="hero-heading">
         One session to talk to.<br>
         Sub-agents ship the <span class="hero-stage-pill" id="hero-word">reviewed spec</span>
       </h1>
       <p class="hero-copy">
-        An idea becomes a reviewed spec, the spec becomes a linted plan and stand-alone task briefs, and a lean Herdr-aware coordinator dispatches each task serially — as an <code>hc run --parent</code> sub-agent on the cheapest capable tier — until every gate and post-merge verify check passes.
+        An idea becomes a reviewed spec, the spec becomes a linted plan and stand-alone task briefs, and whatever coding agent you are already in — Claude Code, Codex, Antigravity, Mistral Vibe, or DeepSeek — dispatches each task serially as an <code>hc run --parent</code> sub-agent until every gate and post-merge verify check passes.
       </p>
 
       <div class="cmd-box">
         <div class="cmd-tabs">
-          <div class="cmd-tab-group" role="tablist" aria-label="Setup commands" id="hero-cmd-tablist">
-            <button type="button" role="tab" class="cmd-tab" id="htab-install" aria-selected="true" aria-controls="hpanel-cmd" tabindex="0" data-cmd="install">1. Install plugin</button>
-            <button type="button" role="tab" class="cmd-tab" id="htab-coord" aria-selected="false" aria-controls="hpanel-cmd" tabindex="-1" data-cmd="coord">2. Start lean coordinator</button>
+          <div class="cmd-tab-group" role="tablist" aria-label="Install commands by coding agent" id="hero-cmd-tablist">
+            <button type="button" role="tab" class="cmd-tab" id="htab-claude" aria-selected="true" aria-controls="hpanel-cmd" tabindex="0" data-cmd="claude">Claude Code</button>
+            <button type="button" role="tab" class="cmd-tab" id="htab-codex" aria-selected="false" aria-controls="hpanel-cmd" tabindex="-1" data-cmd="codex">Codex</button>
+            <button type="button" role="tab" class="cmd-tab" id="htab-agy" aria-selected="false" aria-controls="hpanel-cmd" tabindex="-1" data-cmd="agy">Antigravity</button>
+            <button type="button" role="tab" class="cmd-tab" id="htab-vibe" aria-selected="false" aria-controls="hpanel-cmd" tabindex="-1" data-cmd="vibe">Mistral Vibe</button>
+            <button type="button" role="tab" class="cmd-tab" id="htab-deepseek" aria-selected="false" aria-controls="hpanel-cmd" tabindex="-1" data-cmd="deepseek">DeepSeek</button>
+            <button type="button" role="tab" class="cmd-tab" id="htab-coord" aria-selected="false" aria-controls="hpanel-cmd" tabindex="-1" data-cmd="coord">Lean coordinator</button>
           </div>
-          <span class="mono" style="font-size:11px;color:var(--dim)" id="hero-cmd-tag">Claude Code marketplace</span>
+          <span class="mono" style="font-size:11px;color:var(--dim)" id="hero-cmd-tag">.claude-plugin/</span>
         </div>
-        <div class="cmd-body" id="hpanel-cmd" role="tabpanel" aria-labelledby="htab-install">
+        <div class="cmd-body" id="hpanel-cmd" role="tabpanel" aria-labelledby="htab-claude">
           <code class="cmd-code" id="hero-cmd-text">/plugin install herdr-spec-kit --marketplace craicoverflow/herdr-spec-kit</code>
           <button type="button" class="copy-btn" data-copy-target="hero-cmd-text">Copy</button>
         </div>
         <div class="cmd-note" id="hero-cmd-note">
-          Requires Herdr Core (<code>hc</code>) and <code>python3</code> (3.9+) on <code>PATH</code> (plus <code>herdr-app</code> unless <code>[layout] agent_tabs = false</code>).
+          Tested end to end; its <code>SessionStart</code> hook installs the control room automatically. Requires Herdr Core (<code>hc</code>) and <code>python3</code> (3.9+) on <code>PATH</code> (plus <code>herdr-app</code> unless <code>[layout] agent_tabs = false</code>).
         </div>
       </div>
 
@@ -1816,10 +1855,10 @@ footer {
 
   <!-- SECTION 2: SKILLS -->
   <section class="wrap section-divider" id="skills" aria-labelledby="skills-heading">
-    <span class="kicker sky">Plugin Namespace</span>
+    <span class="kicker sky">Agent Skills Standard</span>
     <h2 id="skills-heading">Eight skills, right-sized by role.</h2>
     <p class="section-lead">
-      Installed under <code>/herdr-spec-kit:&lt;skill&gt;</code> (for example, <code>/herdr-spec-kit:config</code> avoids colliding with Claude Code's built-in <code>/config</code>). Skills call each other by short name; mechanics live in Python scripts.
+      One provider-neutral <code>skills/&lt;name&gt;/SKILL.md</code> bundle packaged via thin manifests for Claude Code, Codex, Antigravity, and Mistral Vibe (or copied for DeepSeek). In Claude Code they namespace as <code>/herdr-spec-kit:&lt;skill&gt;</code> (avoiding <code>/config</code>). Skills call each other by short name; mechanics live in Python scripts.
     </p>
 
     <div class="filter-bar" role="group" aria-label="Filter skills by phase">
@@ -2082,7 +2121,7 @@ footer {
       <li><strong>Needs you:</strong> a button per task waiting on you, and a toast when a run needs you while the control room is closed.</li>
     </ul>
     <ol>
-      <li>Install the plugin in Claude Code and start a session: its <code>SessionStart</code> hook installs the mod where Herdr is, and keeps it at the plugin's version (<code>hsk mod install</code> does it by hand).</li>
+      <li>Install the kit in your agent. In Claude Code, the <code>SessionStart</code> hook installs the mod where Herdr is and keeps it at the plugin's version; in other agents (Codex, Antigravity, Mistral Vibe, DeepSeek), run <code>python3 skills/run/scripts/hsk.py mod install</code> once by hand.</li>
       <li>Open it: <code>herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'</code>, or <strong>Control room</strong> in the command palette.</li>
       <li>Needs a running coordinator for the buttons. Requires <code>herdr-app</code>, <code>hc</code> and Python 3.9+.</li>
     </ol>
@@ -2090,17 +2129,59 @@ footer {
   </section>
 
   <!-- FINAL CTA -->
-  <section class="wrap" aria-labelledby="cta-heading">
+  <section class="wrap" id="install" aria-labelledby="cta-heading">
     <div class="cta-banner">
-      <span class="kicker">Ready for Herdr</span>
+      <span class="kicker">Install in Any Coding Agent</span>
       <h2 id="cta-heading">Coordinate the run. Keep the ledger honest.</h2>
-      <p>Install the plugin in Claude Code, tune models and caps once with <code>/herdr-spec-kit:config</code>, and drive every task from a single session.</p>
-      <div class="cta-install">
-        <code class="cmd-code" id="cta-cmd-text">/plugin install herdr-spec-kit --marketplace craicoverflow/herdr-spec-kit</code>
-        <button type="button" class="copy-btn" data-copy-target="cta-cmd-text">Copy command</button>
+      <p>Plain <a href="https://agentskills.io" target="_blank" rel="noopener">Agent Skills</a> in <code>skills/</code> with thin provider manifests. Install in your agent, tune models and caps once with the <code>config</code> skill, and run from whatever session you are already in.</p>
+      <div class="cta-providers" aria-label="Install commands for each provider">
+        <div class="cta-provider">
+          <div class="cta-provider-label">
+            <strong>Claude Code</strong>
+            <span class="cta-provider-meta">.claude-plugin/</span>
+          </div>
+          <code class="cmd-code" id="cta-cmd-claude">/plugin install herdr-spec-kit --marketplace craicoverflow/herdr-spec-kit</code>
+          <button type="button" class="copy-btn" data-copy-target="cta-cmd-claude">Copy</button>
+        </div>
+        <div class="cta-provider">
+          <div class="cta-provider-label">
+            <strong>Codex</strong>
+            <span class="cta-provider-meta">.codex-plugin/plugin.json</span>
+          </div>
+          <code class="cmd-code" id="cta-cmd-codex">codex plugin marketplace add craicoverflow/herdr-spec-kit</code>
+          <button type="button" class="copy-btn" data-copy-target="cta-cmd-codex">Copy</button>
+          <span class="cta-provider-note">Then enable the plugin in Codex. Control room: run <code>hsk mod install</code> by hand.</span>
+        </div>
+        <div class="cta-provider">
+          <div class="cta-provider-label">
+            <strong>Antigravity</strong>
+            <span class="cta-provider-meta">.antigravity-plugin/plugin.json</span>
+          </div>
+          <code class="cmd-code" id="cta-cmd-agy">agy plugin install https://github.com/craicoverflow/herdr-spec-kit</code>
+          <button type="button" class="copy-btn" data-copy-target="cta-cmd-agy">Copy</button>
+          <span class="cta-provider-note">Control room: run <code>hsk mod install</code> by hand.</span>
+        </div>
+        <div class="cta-provider">
+          <div class="cta-provider-label">
+            <strong>Mistral Vibe</strong>
+            <span class="cta-provider-meta">plugin.json · Agent Plugins 1.0</span>
+          </div>
+          <code class="cmd-code" id="cta-cmd-vibe">git clone https://github.com/craicoverflow/herdr-spec-kit ~/.vibe/plugins/herdr-spec-kit</code>
+          <button type="button" class="copy-btn" data-copy-target="cta-cmd-vibe">Copy</button>
+          <span class="cta-provider-note">Or clone into <code>./.vibe/plugins/herdr-spec-kit</code>, then run <code>/reload-plugins</code>.</span>
+        </div>
+        <div class="cta-provider">
+          <div class="cta-provider-label">
+            <strong>DeepSeek (TUI)</strong>
+            <span class="cta-provider-meta">skills/ · Agent Skills</span>
+          </div>
+          <code class="cmd-code" id="cta-cmd-deepseek">git clone --depth 1 https://github.com/craicoverflow/herdr-spec-kit /tmp/herdr-spec-kit &amp;&amp; mkdir -p .agents/skills &amp;&amp; cp -r /tmp/herdr-spec-kit/skills/* .agents/skills/</code>
+          <button type="button" class="copy-btn" data-copy-target="cta-cmd-deepseek">Copy</button>
+          <span class="cta-provider-note">Or copy/symlink <code>skills/*</code> into <code>~/.deepseek/skills/</code>.</span>
+        </div>
       </div>
       <p class="prereq-note">
-        Other agents: the skills are plain <a href="https://agentskills.io" target="_blank" rel="noopener">Agent Skills</a> in <code>skills/</code>, with thin manifests for Codex (<code>.codex-plugin/</code>), Antigravity (<code>.antigravity-plugin/</code>) and Mistral Vibe (<code>plugin.json</code>). DeepSeek has no plugin format: copy <code>skills/*</code> into <code>.agents/skills/</code>. Only the Claude Code package is tested end to end; see the <a href="https://github.com/craicoverflow/herdr-spec-kit#other-agents" target="_blank" rel="noopener">README</a>.
+        Only the Claude Code package has been run end to end; the other provider packages follow each vendor's published docs and are untested here. See the <a href="https://github.com/craicoverflow/herdr-spec-kit#install" target="_blank" rel="noopener">README</a>.
       </p>
       <p class="prereq-note">
         Prerequisites on <code>PATH</code>: <a href="https://herdr.dev" target="_blank" rel="noopener">Herdr Core (<code>hc</code>)</a>, <code>python3</code> 3.9+, and <code>herdr-app</code> (optional when <code>[layout] agent_tabs = false</code>).
@@ -2221,12 +2302,32 @@ footer {
   });
 
   /* ---------- Hero command switcher ---------- */
-  const HERO_CMD_KEYS = ['install', 'coord'];
+  const HERO_CMD_KEYS = ['claude', 'codex', 'agy', 'vibe', 'deepseek', 'coord'];
   const HERO_CMDS = {
-    install: {
-      tag: 'Claude Code marketplace',
+    claude: {
+      tag: '.claude-plugin/',
       cmd: '/plugin install herdr-spec-kit --marketplace craicoverflow/herdr-spec-kit',
-      note: 'Requires Herdr Core (`hc`) and `python3` (3.9+) on `PATH` (plus `herdr-app` unless `[layout] agent_tabs = false`).'
+      note: 'Tested end to end; its `SessionStart` hook installs the control room automatically. Requires Herdr Core (`hc`) and `python3` (3.9+) on `PATH` (plus `herdr-app` unless `[layout] agent_tabs = false`).'
+    },
+    codex: {
+      tag: '.codex-plugin/plugin.json',
+      cmd: 'codex plugin marketplace add craicoverflow/herdr-spec-kit',
+      note: 'Reads `.claude-plugin/marketplace.json`; enable the plugin after adding. Run `python3 skills/run/scripts/hsk.py mod install` by hand for the control room. Follows vendor docs (untested end to end).'
+    },
+    agy: {
+      tag: '.antigravity-plugin/plugin.json',
+      cmd: 'agy plugin install https://github.com/craicoverflow/herdr-spec-kit',
+      note: 'Installs the `skills/` Agent Skills bundle. Run `python3 skills/run/scripts/hsk.py mod install` by hand for the control room. Follows vendor docs (untested end to end).'
+    },
+    vibe: {
+      tag: 'plugin.json · Agent Plugins 1.0',
+      cmd: 'git clone https://github.com/craicoverflow/herdr-spec-kit ~/.vibe/plugins/herdr-spec-kit',
+      note: 'Clone into `~/.vibe/plugins/` (or `./.vibe/plugins/`), then run `/reload-plugins`. Skills in `skills/` are auto-discovered. Follows vendor docs (untested end to end).'
+    },
+    deepseek: {
+      tag: 'skills/ · Agent Skills',
+      cmd: 'git clone --depth 1 https://github.com/craicoverflow/herdr-spec-kit /tmp/herdr-spec-kit && mkdir -p .agents/skills && cp -r /tmp/herdr-spec-kit/skills/* .agents/skills/',
+      note: 'No plugin format yet: copies `skills/*` into `.agents/skills/` (or `~/.deepseek/skills/`). Untested end to end.'
     },
     coord: {
       tag: 'hsk coordinator (default ~6k tok/req)',
@@ -2239,7 +2340,7 @@ footer {
     const key = HERO_CMD_KEYS[idx];
     const item = HERO_CMDS[key];
     if (!item) return;
-    const tabs = $$('.cmd-tab');
+    const tabs = $$('.cmd-tab', $('#hero-cmd-tablist'));
     tabs.forEach((t, i) => {
       t.setAttribute('aria-selected', String(i === idx));
       t.tabIndex = i === idx ? 0 : -1;
@@ -2250,7 +2351,7 @@ footer {
     $('#hero-cmd-note').innerHTML = formatCode(item.note);
   }
 
-  $$('.cmd-tab').forEach((tab, idx) => {
+  $$('.cmd-tab', $('#hero-cmd-tablist')).forEach((tab, idx) => {
     tab.addEventListener('click', () => selectHeroCmd(idx));
   });
 
