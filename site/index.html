@@ -2100,6 +2100,9 @@ footer {
         <button type="button" class="copy-btn" data-copy-target="cta-cmd-text">Copy command</button>
       </div>
       <p class="prereq-note">
+        Other agents: the skills are plain <a href="https://agentskills.io" target="_blank" rel="noopener">Agent Skills</a> in <code>skills/</code>, with thin manifests for Codex (<code>.codex-plugin/</code>), Antigravity (<code>.antigravity-plugin/</code>) and Mistral Vibe (<code>plugin.json</code>). DeepSeek has no plugin format: copy <code>skills/*</code> into <code>.agents/skills/</code>. Only the Claude Code package is tested end to end; see the <a href="https://github.com/craicoverflow/herdr-spec-kit#other-agents" target="_blank" rel="noopener">README</a>.
+      </p>
+      <p class="prereq-note">
         Prerequisites on <code>PATH</code>: <a href="https://herdr.dev" target="_blank" rel="noopener">Herdr Core (<code>hc</code>)</a>, <code>python3</code> 3.9+, and <code>herdr-app</code> (optional when <code>[layout] agent_tabs = false</code>).
       </p>
     </div>
