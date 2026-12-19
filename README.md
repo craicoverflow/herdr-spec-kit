@@ -26,6 +26,23 @@ The skills are namespaced by the plugin: `/herdr-spec-kit:interview`, `:spec`, `
 (`hc`) and `python3` (3.9+) on your PATH (`herdr-app` too for the tabs of `spec` and `plan`, unless `[layout] agent_tabs`
 is `false`), which a plugin cannot install for you.
 
+### Other agents
+
+The skills are plain [Agent Skills](https://agentskills.io) in `skills/<name>/SKILL.md`. Each provider package is a thin
+manifest that points at that one folder:
+
+| Agent | Package | Install |
+|---|---|---|
+| Claude Code | `.claude-plugin/` | `/plugin install herdr-spec-kit --marketplace craicoverflow/herdr-spec-kit` |
+| Codex | `.codex-plugin/plugin.json` | `codex plugin marketplace add craicoverflow/herdr-spec-kit` (it reads `.claude-plugin/marketplace.json`), then enable the plugin |
+| Antigravity | `.antigravity-plugin/plugin.json` | `agy plugin install https://github.com/craicoverflow/herdr-spec-kit` |
+| Mistral Vibe | `plugin.json` (Agent Plugins 1.0) | clone into `~/.vibe/plugins/herdr-spec-kit/` (or `./.vibe/plugins/`), then `/reload-plugins` |
+| DeepSeek (TUI) | none: no plugin format found | copy or symlink `skills/*` into `.agents/skills/` or `~/.deepseek/skills/` |
+
+Only the Claude Code package has been run end to end. The others follow each vendor's published docs and are untested
+here. The `SessionStart` hook that installs the control room is Claude Code only, so elsewhere run `hsk mod install` by
+hand. The skills still describe Claude Code mechanics (`claude --resume`, `/clear`), which other agents may not have.
+
 ### Prompt cache
 
 Every Claude agent the kit starts gets `CLAUDE_CODE_PROMPT_CACHE_TTL`, so a run behaves the same on a
