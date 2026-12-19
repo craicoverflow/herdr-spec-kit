@@ -6,7 +6,11 @@ file). This page is for people and for anyone changing the kit; no agent reads i
 
 ## The coordinator session
 
-Run `run` in a session of its own, started with the line `hsk coordinator` prints (the README shows it
+Any agent and model you are currently running (Claude, Antigravity, Codex, etc.) can run `run` and
+act as coordinator without matching `[coordinator]` in config or asking for an override: if the
+session is heavy for coordination (Opus, Sonnet, high effort, or carrying a spec/plan relay), it
+warns once in a single line and proceeds immediately. For a dedicated lean Claude session, start it
+with the line `hsk coordinator` prints (the README shows it
 for the default config). It uses `[coordinator] model` (unset: the haiku tier's model), `[coordinator] effort` (unset:
 `low`) and the same lean code as the agents, so the two cannot drift.
 `[lean.coordinator]` changes it: for example `tools = ["Bash", "Read", "Write", "Edit", "AskUserQuestion", "ToolSearch"]` and

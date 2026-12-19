@@ -51,9 +51,11 @@ planner wait on you, so they get `1h`. Workers, reviewers and triage get `5m`: a
 a 5-minute one 1.25x, and they rarely wait 5 minutes between requests. `[cache] <role>` changes one role
 (Claude Code 2.1.242 or later; see `docs/spike-results.md`, V5).
 
-One phase per session: `spec` and `plan` end by telling you to `/clear` before the next skill, and `run` is best
-in a dedicated session, because its coordinator only runs commands and relays. `hsk coordinator` prints the
-line that starts it, from your config. With the defaults:
+One phase per session: `spec` and `plan` end by telling you to `/clear` before the next skill, and `run` works
+well in a dedicated session, because its coordinator only runs commands and relays. Any agent and model you are
+currently using (Claude, Antigravity, Codex, etc.) can act as coordinator or run `idea-refine` without matching
+`[coordinator]` in config or asking for an override — coordinators warn once if the current model is heavy for
+relaying and proceed. For a lean Claude coordinator, `hsk coordinator` prints the line from your config. With the defaults:
 
 ```sh
 CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude --tools Bash,Read,Write,Edit,AskUserQuestion \
@@ -91,9 +93,12 @@ It never answers an agent's question for you, and it sets `status: approved` onl
 yes. With `[layout] agent_tabs` on you can watch an agent in its tab, but you answer only the
 coordinator.
 
-Coordinators only coordinate, so Haiku is the target model for them. On a Haiku coordinator, a
-stand-alone `idea-refine` also runs in an agent whose questions the coordinator relays. A live run
-with a Haiku coordinator has not been tested yet.
+Coordinators only coordinate, so Haiku is the lean target model for Claude coordinators, though any
+agent and model you are currently running (Claude, Antigravity, Codex, etc.) can coordinate directly
+(it gives a one-line warning if heavy, and proceeds without stopping). `idea-refine` likewise runs
+directly in whatever agent and model you are using; relaying it through a separate `[idea]` sub-agent
+(`relay.md`) is opt-in when you explicitly ask for it. A live run with a Haiku coordinator has not
+been tested yet.
 
 Tiers are `haiku`, `sonnet`, `opus`. Each tier's model is set in your local config (use the
 `config` skill), as are the planner's and the spec agent's models and efforts (`[planner] effort`, default `high`;
@@ -242,7 +247,7 @@ The config skill can change one key directly: `/herdr-spec-kit:config timeout_mi
 deny lint is a heuristic, not a guarantee.
 
 `[layout] agent_tabs` (default `true`) controls the tabs the kit opens for the spec agent and the
-planner (and for the idea-refine agent of a Haiku coordinator). Set it to `false` to start them with no tab, which keeps the spaces list clean. Open one from the
+planner (and for an opt-in idea-refine sub-agent). Set it to `false` to start them with no tab, which keeps the spaces list clean. Open one from the
 agents list when you need it. Each reviewer then runs with no pane. Either way you talk only to your
 coordinator. Run workers never had a tab.
 

@@ -140,14 +140,16 @@ effort = "high"
 model = "haiku"
 effort = "medium"
 
-# Model and effort of your own coordinator session, in the line `hsk coordinator` prints.
-# `hsk coordinator --effort <e>` beats effort. Start a new session with the new line to apply a change.
+# Optional lean Claude session model and effort, in the line `hsk coordinator` prints.
+# Any current agent/model (Claude, Antigravity, Codex, etc.) can coordinate directly without matching
+# this; `hsk coordinator --effort <e>` beats effort. Start a new session with the new line to apply a change.
 # Default when unset: the haiku tier's model ([tiers.haiku] model), effort "low"
 # [coordinator]
 # model = "sonnet"
 # effort = "low"
 
-# Model and effort for the idea-refine agent a Haiku coordinator starts (relay.md).
+# Model and effort for an opt-in idea-refine sub-agent (relay.md, when explicitly requested).
+# By default, idea-refine runs directly in whatever agent/model you are currently using.
 # Default when unset: model "sonnet", effort "high"
 # A per-workflow override (`idea=<value>`, syntax above [planner]) applies to that idea-refine run only.
 # [idea]

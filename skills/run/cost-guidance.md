@@ -52,8 +52,9 @@ model, Haiku 5.5 included. `tasks.py` (`PRICES`) prices transcripts with these f
   reviewers and triage, on every login (`[cache]`). A 1-hour write costs 2x input, a 5-minute one 1.25x.
 - **No timers.** An agent must leave no background command or timer pending when it reports: a timer that
   fires later re-writes the agent's whole context (0.10.0 run: $0.85 for one `sleep 900`).
-- **One phase per session.** End `spec` and `plan` with `/clear`, and run `run` in a dedicated session
-  started with the line `hsk coordinator` prints: Haiku at low effort, five tools, about 6k tokens per
+- **One phase per session.** End `spec` and `plan` with `/clear`. Any current agent or model can
+  coordinate `run` (it warns once if heavy, never stops); for the cheapest Claude coordinator, start a
+  dedicated session with the line `hsk coordinator` prints: Haiku at low effort, five tools, about 6k tokens per
   request instead of 41–55k.
 - **One wake per event.** Agents report by file (`hsk finish`, `hsk done`, `hsk submit`), and `hsk wait`
   loops over startup idle and early returns itself, so each report costs the coordinator one turn, not two
