@@ -254,8 +254,8 @@ on the task's branch blocks: the kit never pushes to it.
 
 ## hsk fix
 
-`hsk fix <tasks> T<n> [--yes] [--note <text>]` starts one worker in the group's Herdr worktree for one fix round after `checks_failed`,
-`pr_rule_failed` or `feedback_found`. On failed checks it writes the log to `T<n>-gate.log` and its tail to
+`hsk fix <tasks> T<n> [--yes] [--note <text> | --request <text>]` starts one worker in the group's Herdr worktree for one fix round after `checks_failed`,
+`pr_rule_failed` or `feedback_found`, or for a change the person requested on an open PR (`--request`). On failed checks it writes the log to `T<n>-gate.log` and its tail to
 `T<n>-gate.tail.log`, and when a failing check's link host matches `[ci."<host>"]` in `pr.toml` it includes
 `hint` and the last 40 lines of `log` (plain shell command, 60s limit, no MCP calls) in the fix message.
 On `feedback_found` it includes each thread's author, path, line, URL and body (and any bot
@@ -282,6 +282,13 @@ the findings it answered are marked handled (review bodies in `handled_reviews`,
 `handled_comments`), and the watch goes on from the same head. After `checks_failed`, a round that pushed
 nothing has fixed nothing, and it blocks.
 
+- **Person's request (`--request`).** Starts a round on the task's branch and worktree with the person's
+  words verbatim in place of failure or feedback findings, reusing `[fix]` `instructions` / `instructions_file`
+  and the task's tier and effort. Refuses merged or closed PRs (a merged PR wants `tasks.py add`). Records
+  `fix_rounds`, `attempts` and the ledger, and marks the pushed head kit-pushed so `hsk watch` does not raise
+  `head_moved` and `[approval.rerequest]` fires; checks and any `pr.md` rule re-run as usual and merge
+  authority is unchanged. Does not consume `[checks] max_fix_rounds` and does not require `--yes` for
+  `on_fail = "ask"`, though the approval guard still requires `--yes` when a push clears approval.
 - **Round cap.** `[checks] max_fix_rounds` rounds per task (default 2). At the cap the task blocks
   with `fix_round_cap`; `--yes` on the person's yes grants one more.
 - **Ask first.** With `[checks] on_fail = "ask"`, the watcher says `ask` (`kind: checks_failed`) instead
@@ -414,6 +421,12 @@ The person can act on one task, from the control room or by saying it to the coo
 - `hsk escalate <file> T<n>` is a tier-up without triage: end the agent, `tasks reset` (the attempt goes
   to a backup branch) and dispatch one tier up at the same effort. Refused for a paused run, a task with a
   PR, a task that never started and one already on `opus`.
+- `tasks.py add <file> [--after T<n>] [--id T<n>] --line "<segments>" --brief <path>` adds a task line and
+  its brief in the file's format, runs `lint --plan` (including an explicit `merge` on PR tasks) in memory
+  and refuses with exit 2 and no writes on any error.
+- `tasks.py amend <file> T<n> [--brief <path>] [key=value...] [scope="..."]` amends plan-owned segments on
+  a task line (refusing runner keys) and/or updates its brief (`scope="..."` appends an `- Amended` bullet
+  under `## Scope`, preserving `Branch:`), runs `lint --plan` and refuses on any error.
 
 A `hsk wait` whose agent was stopped or escalated returns `stale`. `hsk diff <file> T<n>` prints what one
 task changed and changes nothing.

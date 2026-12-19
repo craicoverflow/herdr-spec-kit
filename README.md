@@ -102,7 +102,7 @@ Tiers are `haiku`, `sonnet`, `opus`. Each tier's model is set in your local conf
 an `effort` per task, and a task with none runs with no `--effort` flag. Planning favors low effort to save cost (see [skills/run/cost-guidance.md](skills/run/cost-guidance.md); its pricing
 is cached and must be re-verified). Gates are `cmd:<command>`, `pr` or `manual`. On a `pr` gate the
 worker pushes, opens the PR and ends; it never waits on CI. `hsk watch` then follows the PR's checks at no
-token cost (an empty check list never passes), and `hsk fix` starts a fix round when they fail. The `pr`
+token cost (an empty check list never passes), and `hsk fix` starts a fix round when they fail (or a person-requested change round on an open PR with `--request`). The `pr`
 gate's optional rule runs once after the checks are green. It is not
 shipped: you write it in `~/.config/herdr-spec-kit/gates/pr.md`, which is your own definition of done
 for a PR (see [docs/extending-gates.md](docs/extending-gates.md); a GitHub example to copy is [examples/gates/pr.md](examples/gates/pr.md)).
@@ -167,7 +167,7 @@ the merge to `ask`. A card's own `merge_advice` can lower it too. See [docs/run.
 
 `skills/run/scripts/hsk.py` holds the kit's mechanics, so no model follows a recipe or reads the config. The
 skills call it; you rarely need to. Every command reads the config itself, prints one line of compact JSON
-and exits non-zero with a one-line reason. `tasks.py` stays the only reader and writer of the tasks file.
+and exits non-zero with a one-line reason. `tasks.py` stays the only reader and writer of the tasks file (including `tasks.py add` and `tasks.py amend` to add or amend tasks and briefs with `lint --plan` validation).
 
 - `hsk report <tasks-file>`: the whole run as one JSON line, read-only (apart from its cost cache).
 - `hsk runs`: every known run as one JSON line, the latest changed first.

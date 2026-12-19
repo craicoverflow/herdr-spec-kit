@@ -730,6 +730,200 @@ class AnswerAndNote(WatchCase):
         self.assertNotIn(self.WORDS, json.dumps(self.events()))
 
 
+class FixRequest(WatchCase):
+    """hsk fix --request: a person-requested change to an open PR."""
+
+    state, failed, agent, hsk, fix = Fix.state, Fix.failed, Fix.agent, Fix.hsk, Fix.fix
+    WORDS = "Drop foo.py and bar.py from this PR; we will split them into a follow-up task."
+
+    def setUp(self):
+        super().setUp()
+        self.e.env.update(HSK_POLL="0.01", HSK_START_SECONDS="0.3")
+        self.report = os.path.join(self.handoffs, ".T1.report")
+        self.handoff = os.path.join(self.handoffs, "T1.md")
+
+    def request_agent(self, push=True, exits=False, head=NEW_SHA):
+        if exits:
+            rule = {"on": "run", "match": "the person's request", "status": "working",
+                    "then": [{"delay": 0.3, "state": "finished"}]}
+        else:
+            writes = [[self.handoff, "# T1 handoff\n**Status:** done\n"], [self.report, {"status": "done"}]]
+            if push:
+                writes.insert(0, [self.gh_state, json.dumps(self.state(head=head, contexts=[]))])
+            rule = {"on": "run", "match": "the person's request", "status": "working",
+                    "then": [{"delay": 0.2, "status": "done", "turn_add": 1, "write": writes}]}
+        with open(self.hc_state) as f:
+            s = json.load(f)
+        s["rules"] = [rule]
+        write(self.hc_state, json.dumps(s))
+
+    def test_request_pushes_records_attempt_and_watch_takes_new_sha_and_rerequests_bot(self):
+        rereq_log = os.path.join(self.e.root, "rereq.log")
+        write(os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.toml"),
+              '[approval]\nbots = ["review-bot"]\n'
+              '[approval.rerequest."review-bot"]\ncmd = "echo {head_sha} >> %s"\n'
+              '[fix]\ninstructions = "Always run unit tests on {branch}."\n'
+              'checks_instructions = "ONLY_FOR_CHECKS"\n'
+              'feedback_instructions = "ONLY_FOR_FEEDBACK"\n' % rereq_log)
+        self.tasksfile([waiting(1, "done") + " · merge ask · attempts haiku:low"])
+        write(self.gh_state, json.dumps(self.state(head=SHA, contexts=self.green())))
+        self.set_sidecar(1, stage="done", head_sha=SHA, fix_rounds=0, cost_recorded_attempt=1)
+        self.request_agent(push=True)
+        out = self.fix("--request", self.WORDS)
+        self.assertEqual((out["event"], out["task"], out["fix_round"], out["attempt"], out["request"]),
+                         ("started", "T1", 1, "haiku:low", True))
+        msg = self.hc_runs()[-1]["argv"][-1]
+        self.assertIn("The person's request, word for word:\n" + self.WORDS, msg)
+        self.assertIn("Always run unit tests on p/T1.", msg)
+        self.assertNotIn("ONLY_FOR_CHECKS", msg)
+        self.assertNotIn("ONLY_FOR_FEEDBACK", msg)
+        self.assertNotIn("Failure:", msg)
+        self.assertEqual(self.task(1).get("attempts"), "haiku:low>haiku:low")
+        self.assertEqual(self.task(1).get("merge"), "ask")
+        self.assertIn(("T1", True), [(e["task"], e.get("request")) for e in self.events() if e.get("by") == "fix"])
+        self.assertNotIn(self.WORDS, json.dumps(self.events()))
+        # Wait and settle: pushes NEW_SHA, marks expect_new_head, back to waiting.
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual((out["event"], out["sha"]), ("waiting", NEW_SHA))
+        w = self.sidecar(1)
+        self.assertEqual((w["stage"], w["fix_rounds"], w["extra_fix_rounds"], w["request_rounds"],
+                          w["expect_new_head"]), ("checks", 1, 1, 1, True))
+        # hsk watch takes NEW_SHA without head_moved and fires [approval.rerequest].
+        out = self.watch("--once")
+        self.assertEqual(out["event"], "pending")
+        w = self.sidecar(1)
+        self.assertEqual((w["head_sha"], w["kit_pushed_sha"]), (NEW_SHA, NEW_SHA))
+        self.assertEqual(self.task(1).get("status"), "waiting")
+        with open(rereq_log) as f:
+            self.assertEqual(f.read().strip(), NEW_SHA)
+        # Once checks and bot review pass on NEW_SHA, task becomes done and records attempt 2 in the ledger.
+        rec = fake_gh.pr(URL % 1, headRefName="p/T1", headRefOid=NEW_SHA, contexts=self.green(),
+                         reviews=[{"author": {"login": "review-bot", "__typename": "Bot"}, "state": "COMMENTED",
+                                   "commit": {"oid": NEW_SHA}, "body": "looks good"}])
+        write(self.gh_state, json.dumps({"prs": {URL % 1: rec}}))
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+        self.assertEqual(self.task(1).get("status"), "done")
+        self.assertEqual([(l["task"], l["attempt"], l["result"]) for l in self.ledger() if l.get("role") == "worker"],
+                         [("T1", 2, "pass")])
+
+    def test_request_does_not_consume_max_fix_rounds_and_bypasses_on_fail_ask(self):
+        write(os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.toml"),
+              '[checks]\non_fail = "ask"\nmax_fix_rounds = 1\n')
+        self.tasksfile([waiting(1, "done") + " · merge ask"])
+        write(self.gh_state, json.dumps(self.state(head=SHA, contexts=self.green())))
+        self.set_sidecar(1, stage="done", head_sha=SHA, fix_rounds=0)
+        self.request_agent(push=True)
+        # Works without --yes even when on_fail = "ask".
+        out = self.fix("--request", self.WORDS)
+        self.assertEqual((out["event"], out["fix_round"]), ("started", 1))
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        self.assertEqual(self.hsk("settle", self.tasks, "T1")["event"], "waiting")
+        # Full max_fix_rounds (1) is still available for an automated CI failure afterward.
+        third_sha = "c" * 40
+        write(os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.toml"),
+              '[checks]\non_fail = "fix"\nmax_fix_rounds = 1\n')
+        write(self.gh_state, json.dumps(self.state(head=NEW_SHA)))
+        self.assertEqual(self.watch("--once")["event"], "checks_failed")
+        writes = [[self.gh_state, json.dumps(self.state(head=third_sha, contexts=[]))],
+                  [self.handoff, "# T1 handoff\n**Status:** done\n"], [self.report, {"status": "done"}]]
+        with open(self.hc_state) as f:
+            s = json.load(f)
+        s["rules"] = [{"on": "run", "match": "Fix round", "status": "working",
+                       "then": [{"delay": 0.2, "status": "done", "turn_add": 1, "write": writes}]}]
+        write(self.hc_state, json.dumps(s))
+        out = self.fix()
+        self.assertEqual((out["event"], out["fix_round"]), ("started", 2))
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        self.assertEqual(self.hsk("settle", self.tasks, "T1")["event"], "waiting")
+        # Now at cap (2 of 2): another automated failure blocks, but a person's --request still runs.
+        self.set_sidecar(1, stage="fix_needed", stage_event={"event": "checks_failed", "sha": third_sha, "failed": []})
+        out = self.fix()
+        self.assertEqual((out["event"], out["why"]), ("blocked", "fix_round_cap"))
+        self.request_agent(push=True, head="d" * 40)
+        out = self.fix("--request", self.WORDS)
+        self.assertEqual((out["event"], out["fix_round"], out["request"]), ("started", 3, True))
+
+    def test_request_still_guards_approved_pr_until_yes(self):
+        write(os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.toml"),
+              '[approval]\ncleared_by_push = true\n')
+        self.tasksfile([waiting(1, "done") + " · merge ask"])
+        write(self.gh_state, json.dumps(self.state(head=SHA, contexts=self.green(), reviewDecision="APPROVED")))
+        self.set_sidecar(1, stage="done", head_sha=SHA)
+        code, _, err = self.e.hsk("fix", self.tasks, "T1", "--request", self.WORDS)
+        self.assertEqual(code, 1)
+        self.assertIn("approved", err)
+        self.assertIn("--yes", err)
+        self.assertEqual(self.hc_runs(), [])
+        self.request_agent(push=True)
+        out = self.fix("--request", self.WORDS, "--yes")
+        self.assertEqual((out["event"], out["request"]), ("started", True))
+
+    def test_request_refuses_merged_closed_empty_and_both_note(self):
+        # Already merged on task line.
+        self.tasksfile([waiting(1, "done") + " · merged 2026-12-10T00:00:00Z"])
+        write(self.gh_state, json.dumps(self.state(head=SHA, state="MERGED")))
+        code, _, err = self.e.hsk("fix", self.tasks, "T1", "--request", self.WORDS)
+        self.assertEqual(code, 1)
+        self.assertIn("merged", err)
+        self.assertIn("tasks.py add", err)
+        self.assertEqual(self.hc_runs(), [])
+        # Merged on forge even before watcher recorded it.
+        self.tasksfile([waiting(1, "done")])
+        write(self.gh_state, json.dumps(self.state(head=SHA, state="MERGED")))
+        code, _, err = self.e.hsk("fix", self.tasks, "T1", "--request", self.WORDS)
+        self.assertEqual(code, 1)
+        self.assertIn("merged", err)
+        # Closed PR.
+        write(self.gh_state, json.dumps(self.state(head=SHA, state="CLOSED")))
+        code, _, err = self.e.hsk("fix", self.tasks, "T1", "--request", self.WORDS)
+        self.assertEqual(code, 1)
+        self.assertIn("CLOSED", err)
+        # Empty request and combining --request with --note.
+        write(self.gh_state, json.dumps(self.state(head=SHA, contexts=self.green())))
+        code, _, err = self.e.hsk("fix", self.tasks, "T1", "--request", "   ")
+        self.assertEqual(code, 1)
+        self.assertIn("empty", err)
+        code, _, err = self.e.hsk("fix", self.tasks, "T1", "--request", self.WORDS, "--note", "extra")
+        self.assertEqual(code, 1)
+        self.assertIn("not both", err)
+
+    def test_request_reruns_pr_rule_after_push(self):
+        rule = os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.md")
+        write(rule, "Check {pr}.\n")
+        self.tasksfile([waiting(1, "done") + " · merge ask"])
+        write(self.gh_state, json.dumps(self.state(head=SHA, contexts=self.green())))
+        self.set_sidecar(1, stage="done", head_sha=SHA)
+        self.request_agent(push=True)
+        self.assertEqual(self.fix("--request", self.WORDS)["event"], "started")
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        self.assertEqual(self.hsk("settle", self.tasks, "T1")["event"], "waiting")
+        write(self.gh_state, json.dumps(self.state(head=NEW_SHA, contexts=self.green())))
+        out = self.watch("--once")
+        self.assertEqual((out["event"], out["task"]), ("pr_rule_ready", "T1"))
+
+    def test_request_pushed_nothing_blocks_and_clears_stage_event(self):
+        self.tasksfile([waiting(1, "done") + " · merge ask"])
+        write(self.gh_state, json.dumps(self.state(head=SHA, contexts=self.green())))
+        self.set_sidecar(1, stage="done", head_sha=SHA)
+        self.request_agent(push=False)
+        self.assertEqual(self.fix("--request", self.WORDS)["event"], "started")
+        self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
+        out = self.hsk("settle", self.tasks, "T1")
+        self.assertEqual(out["event"], "blocked")
+        self.assertIn("pushed nothing", out["why"])
+        self.assertNotIn("stage_event", self.sidecar(1))
+
+    def test_request_records_unrecorded_previous_attempt_cost_as_pass(self):
+        self.tasksfile([waiting(1) + " · attempts haiku:low"])
+        write(self.gh_state, json.dumps(self.state(head=SHA, contexts=[])))
+        self.set_sidecar(1, stage="checks", head_sha=SHA)
+        self.request_agent(push=True)
+        self.assertEqual(self.fix("--request", self.WORDS)["event"], "started")
+        self.assertEqual([(l["task"], l["attempt"], l["result"]) for l in self.ledger() if l.get("role") == "worker"],
+                         [("T1", 1, "pass")])
+
+
 class Merge(WatchCase):
     """hsk merge: refuses never and ask without --yes, re-checks the PR on the forge, then enqueues on a merge
     queue or merges on the exact head SHA. No logged gh call ever carries --admin or --auto."""

@@ -91,6 +91,8 @@ The control room's buttons type these. They are the person's word, so act on the
 | `Retry T<n>.` | `hsk resume <file> T<n>`, then loop |
 | `Stop T<n>.` | `hsk stop <file> T<n>`: ends that task's agent and blocks it. Say so, and leave it blocked until they ask |
 | `Escalate T<n>.` | `hsk escalate <file> T<n>`, then act on its event |
+| Ask to change an open PR | `hsk fix <file> T<n> --request "<their words>"` (unedited; add `--yes` only if it refuses on an approved PR and they confirm), then `hsk wait` and `hsk settle` |
+| Ask for a new task or to amend one | `tasks add <file> [--after T<n>] --line "<segments>" --brief <path>` or `tasks amend <file> T<n> [key=value...] [scope="..."]` (both run `lint --plan` and refuse on errors); loop |
 
 A refusal exits non-zero: tell the person its line and stop.
 
@@ -132,10 +134,17 @@ pushed nothing (it edited the PR's description, say) settles as `waiting`: `hsk 
 `pr_rule_ready` and the rule decides. A pass is `checks_passed`; a fail blocks with the rule's reason. A
 round after `feedback_found` that only replied on the PR settles as `waiting` too: loop.
 
-When the person has words for a PR task's worker (an answer to its question, or what the next fix should
-do), never set the task `pending` and never start another agent for it. With a fix round due, pass them
-unedited as `hsk fix <file> T<n> --note "<words>"`. Otherwise pipe them to `hsk answer <file> T<n>`: it
-resumes the worker's saved session with them, then `hsk wait` and `hsk settle` as for a fix round.
+When the person has words for a PR task's worker, never set the task `pending` and never start another
+agent for it:
+
+- They ask for a change to an open PR: `hsk fix <file> T<n> --request "<their words>"` (unedited; only
+  while the PR is open—a merged PR wants `tasks add`). If their request also changes the task's scope,
+  record it with `tasks amend <file> T<n> scope="<their words>"`.
+- A fix round is already due and they add guidance: `hsk fix <file> T<n> --note "<their words>"`.
+- They answer a worker's question: pipe their words to `hsk answer <file> T<n>` (it resumes the saved
+  session with no live agent).
+
+In every case, `hsk wait` and `hsk settle` as for a fix round.
 
 ## Merging
 
@@ -191,7 +200,7 @@ you are (`running`: start `hsk wait`). Suggest a `/clear` only when you stop at 
 
 - Merging without `hsk merge`, or running `gh pr merge`. Approving, or marking anything accepted, on the
   person's behalf.
-- `hsk merge --yes` or `hsk fix --yes` without the person's explicit yes.
+- `hsk merge --yes`, `hsk fix --yes` or `hsk fix --request` without the person's explicit words.
 - Reading CI logs, or waiting on a PR with a forge CLI instead of `hsk watch`.
 - Answering a dialog, `esc`, or `hc send --force`, except a permission prompt the person's rules allow.
 - Starting, messaging or ending a task's agent with `hc` yourself instead of `hsk`.
@@ -199,5 +208,5 @@ you are (`running`: start `hsk wait`). Suggest a `/clear` only when you stop at 
 - Editing the tasks file by hand instead of with `tasks`.
 - Reading a gate log, code, a transcript or the ledger, or doing any of a task's work yourself.
 - `status=accepted` without the person's explicit yes.
-- Changing the person's words when you pass them to `hsk answer`.
+- Changing the person's words when you pass them to `hsk answer`, `hsk fix --note` or `hsk fix --request`.
 - `space.new` or `space.close`, or closing a tab or terminal you did not create.

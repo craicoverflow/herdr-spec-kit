@@ -40,6 +40,8 @@ The only code that parses or writes task lines. Standard library only, Python 3.
     tasks.py next <tasks-file> [--merged T4,T7]
     tasks.py get  <tasks-file> T<n>
     tasks.py set  <tasks-file> T<n> <key>=<value>...
+    tasks.py add  <tasks-file> [--after T<n>] [--id T<n>] --line "<segments>" --brief <path>
+    tasks.py amend <tasks-file> T<n> [--brief <path>] [<key>=<value>...] [scope="..."]
     tasks.py lint <tasks-file> [--plan]
     tasks.py table <tasks-file>
     tasks.py repos <tasks-file>
@@ -67,6 +69,7 @@ recorded as `verified`): unknown when the command exits 75 (cannot evaluate) or 
 """
 
 import argparse
+import contextlib
 import datetime
 import fcntl
 import glob
@@ -93,6 +96,8 @@ SEP = " · "
 # tab: written by runs before 0.4.0 (sub-agents have no tab); kept so those files still parse.
 KEYWORDS = ("needs", "worker", "repo", "tier", "effort", "gate", "status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "advisor", "kind", "verify", "verified", "trial", "carry", "clear", "code", "merge", "after_merge", "merged", "merge_sha")
 RUNNER_KEYS = ("status", "attempts", "owner", "pr", "tab", "term", "started", "head", "session", "triage", "verified", "trial", "merged", "merge_sha")
+PLAN_KEYS = tuple(k for k in KEYWORDS if k not in RUNNER_KEYS)
+FLAG_KEYS = ("carry", "clear")
 MERGE_POLICIES = ("never", "ask", "auto")  # strictest wins: min index
 TRIALS = ("pass", "fail", "unknown")  # a check's result before the change
 AFTER_MERGE = ("none", "main_ci")
@@ -114,6 +119,7 @@ CARD_RE = re.compile(
     r"D([0-2])\s+S([0-2])\s+V([0-2])\s+R([0-2])\s+N([0-2])\s+C([0-2])\s*(?:→|->)\s*"
     r"(\w+):(\w+)\s*·\s*advisor\s+(\w+)\s*·\s*budget\s*\$\s*([0-9]+(?:\.[0-9]+)?)")
 HANDOFF_RE = re.compile(r"^## Handoff\s*$", re.M)
+SCOPE_RE = re.compile(r"^## Scope\s*$", re.M)
 
 
 class Usage(Exception):
@@ -213,13 +219,15 @@ def frontmatter(lines, key):
 
 
 class TasksFile:
-    def __init__(self, path):
+    def __init__(self, path, text=None, briefs=None):
         self.path = os.path.abspath(path)
-        try:
-            with open(self.path, encoding="utf-8", newline="") as f:
-                text = f.read()
-        except OSError as e:
-            raise Usage("cannot read %s: %s" % (path, e.strerror))
+        self._briefs = dict(briefs or {})
+        if text is None:
+            try:
+                with open(self.path, encoding="utf-8", newline="") as f:
+                    text = f.read()
+            except OSError as e:
+                raise Usage("cannot read %s: %s" % (path, e.strerror))
         self.raw = text.split("\n")
         self.dir = os.path.dirname(self.path)
         self.spec_dir = os.path.dirname(self.dir)
@@ -263,6 +271,12 @@ class TasksFile:
 
     def brief_path(self, t):
         return os.path.join(self.dir, "%s-briefs" % self.prefix, "%s.md" % t.id)
+
+    def read_brief(self, t):
+        if t.id in self._briefs:
+            return self._briefs[t.id]
+        with open(self.brief_path(t), encoding="utf-8") as f:
+            return f.read()
 
     def handoff_path(self, t):
         return os.path.join(self.dir, "%s-handoffs" % self.prefix, "%s.md" % t.id)
@@ -909,7 +923,7 @@ def lint_check(tf, spec, err, warn):
             "card %s is %s, not approved" % (name, card["status"] or "without a status"))
 
 
-def lint(tf, plan=False):
+def lint_result(tf, plan=False):
     errors = list(tf.errors)
     warnings = []
     cards = {}
@@ -1021,8 +1035,7 @@ def lint(tf, plan=False):
                 err("needs %s@verified, but %s has no verify" % (nid, nid))
         brief = tf.brief_path(t)
         try:
-            with open(brief, encoding="utf-8") as f:
-                text = f.read()
+            text = tf.read_brief(t)
         except OSError:
             err("brief %s is missing" % brief)
         else:
@@ -1073,8 +1086,251 @@ def lint(tf, plan=False):
         req, why = plan_review_gate(tf, cards, errors, warnings)
         res["review_required"] = req
         res["review_reason"] = why
+    return res
+
+
+def lint(tf, plan=False):
+    res = lint_result(tf, plan)
     emit(res)
-    return 2 if errors else 0
+    return 2 if res["errors"] else 0
+
+
+@contextlib.contextmanager
+def tasks_lock(tf):
+    fd = os.open(tf.lock_path(), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def write_atomic(path, text, mode_from=None):
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    tmp_fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tasks-", suffix=".tmp")
+    try:
+        with os.fdopen(tmp_fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        if mode_from and os.path.exists(mode_from):
+            shutil.copymode(mode_from, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def read_brief_input(path):
+    if path == "-":
+        return sys.stdin.read()
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            return f.read()
+    except OSError as e:
+        raise Usage("cannot read brief %s: %s" % (path, e.strerror))
+
+
+def amend_brief_scope(text, note):
+    """Append an `- Amended (<date>): <note>` bullet to the brief's `## Scope` section (creating one before
+    `## Handoff`, or at the end, if missing). Preserves existing lines including `Branch:`."""
+    cleaned = "\n  ".join(ln.strip() for ln in note.strip().splitlines() if ln.strip())
+    bullet = "- Amended (%s): %s" % (now_utc().strftime("%Y-%m-%d"), cleaned)
+    m = SCOPE_RE.search(text)
+    if m is not None:
+        rest = text[m.end():]
+        nxt = re.search(r"^## ", rest, re.M)
+        end = m.end() + nxt.start() if nxt else len(text)
+        before = text[:end].rstrip("\n")
+        after = text[end:]
+        sep = "\n\n" if after else "\n"
+        return before + "\n" + bullet + sep + after
+    hm = HANDOFF_RE.search(text)
+    section = "## Scope\n" + bullet + "\n\n"
+    if hm is not None:
+        before = text[:hm.start()].rstrip("\n")
+        return (before + "\n\n" if before else "") + section + text[hm.start():]
+    return text.rstrip("\n") + "\n\n" + section.rstrip("\n") + "\n"
+
+
+def fail_lint(res):
+    for e in res["errors"]:
+        print(e, file=sys.stderr)
+    emit({"ok": False, "errors": res["errors"], "warnings": res["warnings"]})
+    return 2
+
+
+def cmd_add(tf, line_text, brief_src, after=None, tid=None):
+    """Add one task line and its brief in the file's format, lint (--plan), and refuse on errors."""
+    if not line_text or not line_text.strip():
+        raise Usage("--line cannot be empty")
+    if "\n" in line_text or "\r" in line_text:
+        raise Usage("--line must be a single line")
+    if tid is not None and not ID_RE.match(tid):
+        raise Usage("bad task ID %r (T<n>)" % tid)
+    if after is not None and not ID_RE.match(after):
+        raise Usage("bad --after task ID %r (T<n>)" % after)
+    body = line_text.strip()
+    if body.startswith("- [x] "):
+        raise Usage("a newly added task cannot be ticked (- [x])")
+    if body.startswith("- [ ] "):
+        body = body[6:].strip()
+    segs = [s.strip() for s in body.split(SEP) if s.strip()]
+    if not segs:
+        raise Usage("--line has no segments")
+    brief_text = read_brief_input(brief_src)
+
+    with tasks_lock(tf):
+        cur = TasksFile(tf.path)
+        if cur.errors:
+            return fail_grammar(cur)
+        if after is not None and after not in cur.by_id:
+            raise Usage("unknown task %s" % after)
+        id_segs = [s for s in segs if ID_RE.match(s)]
+        if len(id_segs) > 1:
+            raise Usage("multiple task IDs in --line: %s" % ", ".join(id_segs))
+        if id_segs:
+            if tid is not None and tid != id_segs[0]:
+                raise Usage("--id %s disagrees with %s in --line" % (tid, id_segs[0]))
+            tid = id_segs[0]
+        elif tid is None:
+            max_n = max((t.n for t in cur.tasks()), default=0)
+            tid = "T%d" % (max_n + 1)
+        if tid in cur.by_id:
+            raise Usage("task %s already exists" % tid)
+
+        if segs[0].startswith("[["):
+            if not id_segs:
+                segs.insert(1, tid)
+        else:
+            segs.insert(0, "[[%s-briefs/%s]]" % (cur.prefix, tid))
+            if not id_segs:
+                segs.insert(1, tid)
+        ln = TaskLine(0, "- [ ] " + SEP.join(segs))
+        if ln.get("status") is None:
+            ln.segments.append("status pending")
+
+        raw = list(cur.raw)
+        if after is not None:
+            anchor = cur.by_id[after]
+            ln.cr = anchor.cr
+            insert_at = anchor.index + 1
+        elif cur.lines:
+            anchor = cur.lines[-1]
+            ln.cr = anchor.cr
+            insert_at = anchor.index + 1
+        else:
+            insert_at = len(raw) - 1 if raw and raw[-1] == "" else len(raw)
+        rendered = ln.render()
+        raw.insert(insert_at, rendered)
+
+        brief_dest = os.path.join(cur.dir, "%s-briefs" % cur.prefix, "%s.md" % tid)
+        same_brief = (brief_src != "-" and os.path.exists(brief_dest)
+                      and os.path.realpath(brief_src) == os.path.realpath(brief_dest))
+        if os.path.exists(brief_dest) and not same_brief:
+            raise Usage("brief %s already exists" % brief_dest)
+
+        cand = TasksFile(cur.path, text="\n".join(raw), briefs={tid: brief_text})
+        res = lint_result(cand, plan=True)
+        if res["errors"]:
+            return fail_lint(res)
+
+        if not same_brief:
+            write_atomic(brief_dest, brief_text)
+        write_atomic(cur.path, "\n".join(raw), mode_from=cur.path)
+
+    emit({"ok": True, "id": tid, "brief": brief_dest, "line": rendered.rstrip("\r"),
+          "warnings": res["warnings"]})
+    return 0
+
+
+def cmd_amend(tf, tid, pairs, brief_src=None):
+    """Amend plan-owned segments of a task line and/or its brief (`scope=...` or `--brief`), lint (--plan),
+    and refuse on errors."""
+    if not pairs and not brief_src:
+        raise Usage("give at least one key=value or --brief")
+    line_changes = []
+    scope_notes = []
+    for pair in pairs:
+        if "=" not in pair:
+            raise Usage("expected key=value, got %r" % pair)
+        key, value = pair.split("=", 1)
+        if key == "scope":
+            if not value.strip():
+                raise Usage("scope cannot be empty")
+            scope_notes.append(value)
+            continue
+        if key in RUNNER_KEYS:
+            raise Usage("%s is a runner key; use tasks.py set" % key)
+        if key not in PLAN_KEYS:
+            raise Usage("%s is not an amendable key (one of %s, scope)" % (key, ", ".join(PLAN_KEYS)))
+        if "\n" in value or "\r" in value:
+            raise Usage("%s value must be a single line" % key)
+        if key in FLAG_KEYS:
+            v = value.strip().lower()
+            if v in ("", "off", "false", "0"):
+                line_changes.append((key, ""))
+            elif v in ("on", "true", "1"):
+                line_changes.append((key, True))
+            else:
+                raise Usage("%s is a flag (use %s=on or %s=)" % (key, key, key))
+        else:
+            line_changes.append((key, value))
+    brief_text = read_brief_input(brief_src) if brief_src is not None else None
+
+    with tasks_lock(tf):
+        cur = TasksFile(tf.path)
+        if cur.errors:
+            return fail_grammar(cur)
+        target = cur.task(tid)
+        raw = list(cur.raw)
+        ln = TaskLine(target.index, raw[target.index])
+        for key, val in line_changes:
+            if val == "":
+                ln.put(key, "")
+            else:
+                seg = key if val is True else "%s %s" % (key, val)
+                i = ln.find(key)
+                if i is not None:
+                    ln.segments[i] = seg
+                else:
+                    pos = next((idx for idx, s in enumerate(ln.segments)
+                                if s.split(" ", 1)[0] in RUNNER_KEYS), len(ln.segments))
+                    ln.segments.insert(pos, seg)
+        raw[ln.index] = ln.render()
+
+        brief_dest = cur.brief_path(target)
+        new_brief = brief_text
+        if scope_notes:
+            if new_brief is None:
+                try:
+                    with open(brief_dest, encoding="utf-8", newline="") as f:
+                        new_brief = f.read()
+                except OSError as e:
+                    raise Usage("cannot read brief %s: %s" % (brief_dest, e.strerror))
+            for note in scope_notes:
+                new_brief = amend_brief_scope(new_brief, note)
+
+        cand = TasksFile(cur.path, text="\n".join(raw),
+                         briefs={tid: new_brief} if new_brief is not None else None)
+        res = lint_result(cand, plan=True)
+        if res["errors"]:
+            return fail_lint(res)
+
+        if new_brief is not None:
+            write_atomic(brief_dest, new_brief)
+        if line_changes:
+            write_atomic(cur.path, "\n".join(raw), mode_from=cur.path)
+
+    changed = {}
+    for key, _ in line_changes:
+        changed[key] = (ln.find(key) is not None) if key in FLAG_KEYS else ln.get(key)
+    if scope_notes:
+        changed["scope"] = scope_notes[-1] if len(scope_notes) == 1 else scope_notes
+    if new_brief is not None:
+        changed["brief"] = brief_dest
+    emit({"ok": True, "id": tid, "changed": changed, "warnings": res["warnings"]})
+    return 0
 
 
 # The budget table of skills/run/cost-guidance.md (estimates, dated 2026-12-06).
@@ -1215,8 +1471,7 @@ def lint_plan(tf):
                 warnings.append("%s: the gate's first word %r is not on PATH or in the repo; "
                                 "check the task creates it" % (t.id, word))
         try:
-            with open(tf.brief_path(t), encoding="utf-8") as f:
-                text = f.read()
+            text = tf.read_brief(t)
         except OSError:
             continue
         m = re.search(r"Branch:\s*`?([^`\s,]+)`?", text)
@@ -2714,6 +2969,16 @@ def main(argv=None):
     s.add_argument("file")
     s.add_argument("id")
     s.add_argument("pairs", nargs="+", metavar="key=value")
+    s = sub.add_parser("add", help="add a task line and its brief, lint (--plan), refuse on errors")
+    s.add_argument("file")
+    s.add_argument("--after", default=None, help="insert after this task ID (default: after the last task)")
+    s.add_argument("--id", default=None, help="explicit task ID T<n> (default: next unused number)")
+    s.add_argument("--line", required=True, help="task segments separated by ' · '")
+    s.add_argument("--brief", required=True, help="path to the brief markdown file (or '-' for stdin)")
+    s = sub.add_parser("amend", help="amend plan-owned segments or brief scope of a task, lint (--plan), refuse on errors")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.add_argument("rest", nargs=argparse.REMAINDER, metavar="[--brief <path>] [key=value...]")
     s = sub.add_parser("lint", help="check the file and its briefs")
     s.add_argument("file")
     s.add_argument("--plan", action="store_true", help="also the mechanical plan checks (Coverage, branches, needs order, gate programs)")
@@ -2760,7 +3025,7 @@ def main(argv=None):
     try:
         a = p.parse_args(argv)
         if not a.cmd:
-            raise Usage("a command is required: next, get, set, lint, table, repos, branch, restore, reset, gate, gate-rule, verify, cost, board or stats")
+            raise Usage("a command is required: next, get, set, add, amend, lint, table, repos, branch, restore, reset, gate, gate-rule, verify, cost, board or stats")
         if a.cmd == "stats":
             return cmd_stats(a.kind, a.role)
         tf = TasksFile(a.file)
@@ -2771,6 +3036,29 @@ def main(argv=None):
             return cmd_get(tf, a.id)
         if a.cmd == "set":
             return cmd_set(tf, a.id, a.pairs)
+        if a.cmd == "add":
+            return cmd_add(tf, a.line, a.brief, a.after, a.id)
+        if a.cmd == "amend":
+            brief, pairs, i = None, [], 0
+            while i < len(a.rest):
+                tok = a.rest[i]
+                if tok == "--brief":
+                    if i + 1 >= len(a.rest):
+                        raise Usage("--brief requires a path")
+                    brief = a.rest[i + 1]
+                    i += 2
+                elif tok.startswith("--brief="):
+                    brief = tok[len("--brief="):]
+                    i += 1
+                elif tok in ("-h", "--help"):
+                    sub.choices["amend"].print_help()
+                    return 0
+                elif tok.startswith("-"):
+                    raise Usage("unrecognized argument %r" % tok)
+                else:
+                    pairs.append(tok)
+                    i += 1
+            return cmd_amend(tf, a.id, pairs, brief)
         if a.cmd == "repos":
             return cmd_repos(tf)
         if a.cmd == "branch":
