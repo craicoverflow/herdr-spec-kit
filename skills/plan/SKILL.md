@@ -15,7 +15,10 @@ gate columns and approves, then runs `run`.
 ## Who does what
 
 You are the coordinator, and the one place the person talks: stay thin. You dispatch, relay and
-approve. A **planner agent**, in its own tab in your Herdr space (or an `hc` child when
+approve. Any agent and model you are currently using (Claude, Antigravity, Codex, etc.) can act as
+coordinator without matching `[coordinator]` in config or asking for an override; if your current
+session is heavy for relaying (such as Opus, Sonnet, or high effort), warn once in a single line
+and proceed immediately without stopping. A **planner agent**, in its own tab in your Herdr space (or an `hc` child when
 `[layout] agent_tabs` is `false`), follows `<skill dir>/planner.md` and the rules in
 `<skill dir>/reference.md`. It writes the plan, the tasks file and the briefs, has them reviewed and
 fixes blockers. You never write the plan body and never read the planner's review or transcript.
@@ -34,6 +37,7 @@ a non-zero exit prints one line on stderr: tell the person and stop.)
 
 **Outside Herdr** (no `$HC_TERMINAL_ID`): you are the planner. Follow `planner.md` yourself with no
 `hsk` or `hc` parts, then show the result and set `status: approved` on the person's explicit yes.
+Run directly in whatever agent and model you are using, with no override or model switch needed.
 
 ## When to use
 
@@ -166,10 +170,10 @@ plans/<prefix>-handoffs/          (created by tasks.py when a task starts, fille
      the `verify check:` segment, or replaces it with another card or a `verify cmd:`.
    - A script edited after approval needs `profiles.py checks approve <name>` again. Show the new
      script first. Run it only on a yes that names the card. Until then `verify` refuses that card.
-8. **Next step.** Run `hsk coordinator`: it prints one shell line. Tell the person that the
-   untrusted repos (if any) must be trusted first, and: "Type `/clear`, then run
-   `/herdr-spec-kit:run`. Better still, run it in a new session started with
-   `<the line, unedited>`: the run coordinator only runs commands and relays."
+8. **Next step.** Tell the person that the untrusted repos (if any) must be trusted first, and that
+   they can run `run` right here (after `/clear` if available), or optionally in a lean Claude
+   session started with the line `hsk coordinator` prints (run `hsk coordinator` and include its line
+   unedited): the run coordinator only runs commands and relays.
 
 **After a `/clear`:** for `plans/.drafts/<prefix>-dispatch.md`, `hsk agent wait <dispatch>` returns
 the planner's pending event at once, or waits for it. With no dispatch file (a failed start writes none), the agent never started: this is a new start, so ask the step 4 question again. With one, resume and do not ask.

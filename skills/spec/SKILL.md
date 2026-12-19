@@ -11,7 +11,10 @@ how we know it is done. Skip for one-line fixes and unambiguous changes.
 ## Who does what
 
 You are the coordinator for this skill, and the one place the person talks: stay thin. You
-dispatch, relay and approve. A **spec agent**, in its own tab in your Herdr space (or an `hc` child
+dispatch, relay and approve. Any agent and model you are currently using (Claude, Antigravity,
+Codex, etc.) can act as coordinator without matching `[coordinator]` in config or asking for an
+override; if your current session is heavy for relaying (such as Opus, Sonnet, or high effort),
+warn once in a single line and proceed immediately without stopping. A **spec agent**, in its own tab in your Herdr space (or an `hc` child
 when `[layout] agent_tabs` is `false`), follows `<skill dir>/agent.md`. It interviews the person
 through you, writes the spec, has it reviewed and fixes blockers. You never interview, never write
 the spec body and never read the review output, whatever model you are. (`<skill dir>` is the folder
@@ -31,8 +34,8 @@ person and stop.)
 **Outside Herdr** (no `$HC_TERMINAL_ID`) there is no agent to relay through: you are the spec agent.
 Pick the short name (step 2) and follow `agent.md` yourself, asking the person directly, with no
 `hsk` or `hc` parts. Show the result and get the explicit yes as in steps 6 and 7, then set
-`status: approved` in the spec's frontmatter yourself. On Haiku, first ask the person to switch model
-(`/model opus`): the interview and the draft need judgment.
+`status: approved` in the spec's frontmatter yourself. Run directly in whatever agent and model you
+are using, with no override or model switch needed.
 
 ## Steps
 

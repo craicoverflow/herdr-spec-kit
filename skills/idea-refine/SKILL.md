@@ -7,7 +7,8 @@ description: Refines raw ideas into sharp, actionable concepts through structure
 
 **First, check who runs this.** If your first message names a `Coordinator:`, you are an agent it started: carry on here, but
 ask the person only through it, with `python3 "$HSK" ask` (the question on stdin) wherever this skill says `AskUserQuestion`, as your instructions say. Otherwise,
-if your model is Haiku or you cannot tell (your system prompt names it), do not run this skill yourself: follow `relay.md`. Otherwise carry on here, and if you have no `AskUserQuestion` tool, ask in plain text and end your turn.
+run this skill directly in the agent and model you are currently using — whether Claude, Antigravity, Codex or anything else — with no override needed and no automatic jump to `relay.md` or `[idea]` in config.
+Only follow `relay.md` when the person explicitly asks to run `idea-refine` in a separate sub-agent. If you have no `AskUserQuestion` tool, ask in plain text and end your turn.
 
 ## Overview
 

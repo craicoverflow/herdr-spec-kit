@@ -2231,7 +2231,7 @@ footer {
     coord: {
       tag: 'hsk coordinator (default ~6k tok/req)',
       cmd: `CLAUDE_CODE_PROMPT_CACHE_TTL=1h ENABLE_CLAUDEAI_MCP_SERVERS=false claude --tools Bash,Read,Write,Edit,AskUserQuestion --model haiku --effort low --settings '{"disableClaudeAiConnectors":true}' --strict-mcp-config`,
-      note: 'Printed by `hsk coordinator` from your config: ~6k tokens/request instead of 41–55k for a default Haiku session. `[coordinator] model` and `effort` pick another (for example `sonnet` at `low`).'
+      note: 'Optional lean Claude session printed by `hsk coordinator` (~6k tokens/request vs 41–55k for a default Haiku session; `[coordinator] model` and `effort` pick another). Any current agent/model (Claude, Antigravity, Codex, etc.) can coordinate directly without matching it.'
     }
   };
 
@@ -2484,9 +2484,9 @@ footer {
     { name: 'spec', group: 'step1', step: 'Step 1', meta: 'opus:medium · 1h', desc: 'Dispatches one spec agent to interview you at the depth you pick, write the spec (including how you will know it worked live), and run up to two review rounds. Approved only on your explicit yes.' },
     { name: 'review', group: 'step1', step: 'Step 1 / 2', meta: 'read-only · 5m', desc: 'Fresh-context spec review, or plan review in plan mode (round 1 also checks task tier sizing). Blockers and suggestions; never edits.' },
     { name: 'plan', group: 'step2', step: 'Step 2', meta: 'sonnet:high · 1h', desc: 'Writes a thin plan, linted tasks file, and one stand-alone brief per task (plus optional outside-repo test baseline). Asks who may merge each PR and proposes check cards for live verification. Dispatches no task.' },
-    { name: 'run', group: 'step3', step: 'Step 3', meta: 'coordinator', desc: 'Dispatches each task serially as an ephemeral sub-agent, runs gates and the retry/triage ladder, watches PRs, merges, and verifies.' },
+    { name: 'run', group: 'step3', step: 'Step 3', meta: 'coordinator', desc: 'Runs in whichever agent and model you are using (warns once if heavy, never blocks). Dispatches each task serially as an ephemeral sub-agent, runs gates and the retry/triage ladder, watches PRs, merges, and verifies.' },
     { name: 'build', group: 'step3', step: 'Step 3', meta: 'worker contract', desc: 'What each task worker follows inside its worktree: thin slices, tests first, clean working tree, and a concise handoff note via hsk finish.' },
-    { name: 'idea-refine', group: 'any', step: 'Any phase', meta: 'MIT · agent-skills', desc: 'Refines a vague idea through divergent and convergent thinking (relayed via sub-agent on a Haiku coordinator). Adapted from Addy Osmani’s agent-skills.' },
+    { name: 'idea-refine', group: 'any', step: 'Any phase', meta: 'MIT · agent-skills', desc: 'Refines a vague idea through divergent and convergent thinking in whatever agent and model you are using (sub-agent relay is opt-in). Adapted from Addy Osmani’s agent-skills.' },
     { name: 'config', group: 'any', step: 'Any phase', meta: 'config.toml', desc: 'Edits local ~/.config/herdr-spec-kit/config.toml: tier models, coordinator/planner/spec model and effort, reviewer argv, lean flags, check-card KB, and timeouts — guided or key = value.' }
   ];
 

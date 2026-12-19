@@ -1,6 +1,6 @@
 {
   "name": "herdr-spec-kit",
-  "version": "0.41.0",
+  "version": "0.42.0",
   "description": "Spec-driven development for agents in Herdr: interview, spec, plan, then run tasks serially on the cheapest capable model",
   "license": "MIT",
   "repository": "https://github.com/craicoverflow/herdr-spec-kit",
