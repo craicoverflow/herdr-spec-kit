@@ -17,7 +17,7 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk diff <tasks-file> T<n>                      what one task changed; read-only
     hsk watch <tasks-file> [--once]                 poll waiting PRs (no tokens) until an event needs the coordinator
     hsk pr-rule <tasks-file> T<n>                   run the pr.md rule once, in a fresh agent, on a green PR
-    hsk fix <tasks-file> T<n> [--yes]               one fix round on a PR whose checks or pr.md turn failed
+    hsk fix <tasks-file> T<n> [--yes] [--note <text> | --request <text>]  one fix or person-requested change round on a PR
     hsk merge <tasks-file> T<n> [--yes]             re-check a ready PR on the forge, then merge or enqueue it
     hsk tick <tasks-file>                           one step of the run (inside Herdr or from cron), then exit
     hsk report <tasks-file>                         the whole run as one JSON line; read-only (report.py)
@@ -1258,8 +1258,8 @@ def cmd_pr_rule(a, cfg):
 
 
 def cmd_fix(a, cfg):
-    ev = driver.fix(a.file, a.id, cfg, yes=a.yes, note=a.note)
-    if a.yes:
+    ev = driver.fix(a.file, a.id, cfg, yes=a.yes, note=a.note, request=a.request)
+    if a.yes or a.request:
         driver.inbox_clear(run_key(tasks.TasksFile(a.file)), a.id)
     out(ev)
     return 0
@@ -2217,12 +2217,13 @@ def parser():
     s.add_argument("file")
     s.add_argument("id")
     s.set_defaults(fn=cmd_pr_rule)
-    s = sub.add_parser("fix", help="one fix round on a PR whose checks or pr.md turn failed; --yes on the person's yes")
+    s = sub.add_parser("fix", help="one fix round on a PR whose checks or pr.md turn failed, or a person-requested change (--request)")
     s.add_argument("file")
     s.add_argument("id")
     s.add_argument("--yes", action="store_true",
                    help="the person said yes: push to an approved PR, or grant one round past the cap")
     s.add_argument("--note", help="the person's words for the round, passed into its prompt unedited")
+    s.add_argument("--request", help="the person's words requesting a change to an open PR, passed into the round's prompt unedited")
     s.set_defaults(fn=cmd_fix)
     s = sub.add_parser("merge", help="merge a ready PR (or enqueue it) after re-checking it on the forge")
     s.add_argument("file")

@@ -45,6 +45,12 @@ FIX_MESSAGE = ("Follow {kit}/skills/build/SKILL.md. Fix round {round} of {allowe
                "Handoff: {handoff}. Failure: {tail}.{details} {rules} Update the handoff, then "
                "report with python3 \"$HSK\" finish {tasks} {tid} --status done < <handoff file>. Task: {tid}. "
                "Coordinator: {me}.{custom}{note}")
+REQUEST_MESSAGE = ("Follow {kit}/skills/build/SKILL.md. Change round {round} on PR {pr} (the person's request). "
+                   "Brief: {brief}. Handoff: {handoff}. "
+                   "The person's request, word for word:\n{request}\n"
+                   "{rules} Update the handoff, then report with "
+                   "python3 \"$HSK\" finish {tasks} {tid} --status done < <handoff file>. "
+                   "Task: {tid}. Coordinator: {me}.{custom}")
 
 # A finding in a review body has no thread to reply on: the round answers it on the PR itself.
 BODY_REPLY = ("A finding in a review body, with no thread, needs a reply on the PR: post one PR comment that links the "
@@ -458,9 +464,15 @@ def fresh_session(session):
     return None
 
 
-def fix(path, tid, cfg, yes=False, note=None):
-    """One fix round on a pushed PR whose checks or pr.md turn failed. `note`: the person's words for the
-    round, passed in unedited. Returns the event."""
+def fix(path, tid, cfg, yes=False, note=None, request=None):
+    """One fix round on a pushed PR whose checks or pr.md turn failed, or a person-requested change to an
+    open PR (`request`, verbatim). `note`: the person's words for a fix round, passed in unedited. Returns
+    the event."""
+    if request is not None:
+        if not request.strip():
+            raise hsk.Fail("--request cannot be empty")
+        if note:
+            raise hsk.Fail("give --request or --note, not both")
     ev = budget_gate(path, cfg)
     if ev:
         return dict(ev, task=tid)
@@ -469,11 +481,18 @@ def fix(path, tid, cfg, yes=False, note=None):
     pr = t.get("pr")
     if not pr:
         raise hsk.Fail("%s has no pr" % tid)
+    if t.get("merged"):
+        raise hsk.Fail("%s's PR %s is already merged; add a new task with tasks.py add instead" % (tid, pr))
     status = t.get("status")
-    if status not in ("waiting", "blocked") and not (status == "done" and not t.get("merged")):
-        raise hsk.Fail("%s is %s, not waiting or blocked" % (tid, status))
+    if status not in ("waiting", "blocked", "done"):
+        raise hsk.Fail("%s is %s, not waiting, blocked or done" % (tid, status))
     forge = forges.forge_for(pr)
     snap = snapshot(pr)
+    if request is not None:
+        if snap.get("state") == "MERGED":
+            raise hsk.Fail("%s's PR %s is already merged; add a new task with tasks.py add instead" % (tid, pr))
+        if snap.get("state") != "OPEN":
+            raise hsk.Fail("%s's PR %s is %s, not OPEN" % (tid, pr, snap.get("state") or "unknown"))
     branch = tf.branch_name(t)
     if snap.get("head_ref") != branch:
         # A watched or adopted PR: the kit pushes only to its own branch, never to a new one.
@@ -485,7 +504,7 @@ def fix(path, tid, cfg, yes=False, note=None):
                        % (pr, snap.get("head_ref"), branch)}
     settings, _, toml_path = tasks.pr_toml(tf, t)
     w = watch.read_sidecar(tf, t)
-    if (not yes and settings["checks"]["on_fail"] == "ask"
+    if (request is None and not yes and settings["checks"]["on_fail"] == "ask"
             and (w.get("stage_event") or {}).get("event") != "pr_rule_failed"):
         raise hsk.Fail('pr.toml says ask before a fix round (on_fail = "ask"); run hsk fix %s --yes only on the '
                        "person's yes" % tid)
@@ -495,12 +514,13 @@ def fix(path, tid, cfg, yes=False, note=None):
     event = w.get("stage_event") or {}
     repo_abs = tf.repo_abs(t.get("repo")) or tf.dir
     repo_cwd = repo_abs if os.path.isdir(repo_abs) else tf.dir
-    sha = event.get("sha") or snap.get("head_sha") or ""
-    custom_blocks = fix_instructions(tf, settings, toml_path, event.get("event"), {
+    sha = snap.get("head_sha") or "" if request is not None else (event.get("sha") or snap.get("head_sha") or "")
+    custom_blocks = fix_instructions(tf, settings, toml_path,
+                                     "person_request" if request is not None else event.get("event"), {
         "pr": pr, "head_sha": sha, "branch": branch, "task": tid, "repo": repo_abs, "tasks_file": tf.path})
     rounds = int(w.get("fix_rounds") or 0)
     allowed = watch.fix_cap(settings, w)
-    if rounds >= allowed and not yes:
+    if request is None and rounds >= allowed and not yes:
         hsk.tset(path, tid, status="blocked")
         log(key, tid, by="fix", status="blocked", was=status, why="fix_round_cap", rounds=rounds)
         return {"event": "blocked", "task": tid, "pr": pr, "why": "fix_round_cap",
@@ -508,13 +528,16 @@ def fix(path, tid, cfg, yes=False, note=None):
                        % (tid, allowed, pr, tid)}
     if repo_busy(tf, t):
         # Checked before a --yes is spent, so a retry later does not grant a second round.
-        w["stage"] = "fix_needed"
-        watch.write_sidecar(tf, t, w)
+        if request is None:
+            w["stage"] = "fix_needed"
+            watch.write_sidecar(tf, t, w)
         return {"event": "repo_busy", "task": tid}
-    if rounds >= allowed:
-        w["extra_fix_rounds"] = int(w.get("extra_fix_rounds") or 0) + 1
+    prev_stage, prev_stage_event = w.get("stage"), w.get("stage_event")
+    prev_extra = int(w.get("extra_fix_rounds") or 0)
+    prev_req = int(w.get("request_rounds") or 0)
+    grant_extra = request is not None or rounds >= allowed
+    if grant_extra:
         allowed += 1
-        watch.write_sidecar(tf, t, w)
     if status in ("blocked", "done"):
         hsk.tset(path, tid, status="waiting")
         tf, t = hsk.load(path, tid)
@@ -524,7 +547,12 @@ def fix(path, tid, cfg, yes=False, note=None):
     details = ""
     rules = ("Fix the cause, then commit and push to %s only, the PR's own branch. Never comment on, review or merge "
              "the PR, and never force-push." % branch)
-    if event.get("event") == "checks_failed":
+    if request is not None:
+        if attempt_count(t) > 0 and w.get("cost_recorded_attempt") != attempt_count(t):
+            write_cost(path, tid, w, "pass")
+        rules = ("Make the requested changes, then commit and push to %s only, the PR's own branch. Never comment on, "
+                 "review or merge the PR, and never force-push." % branch)
+    elif event.get("event") == "checks_failed":
         new_tail, ci_notes = failed_tail(tf, t, forge, pr, event, settings.get("ci"), repo_cwd)
         tail = new_tail or tail
         if ci_notes:
@@ -567,24 +595,40 @@ def fix(path, tid, cfg, yes=False, note=None):
         watch.write_sidecar(tf, t, w)
         hsk.tset(path, tid, status="blocked")
         return {"event": "blocked", "task": tid, "why": "git refused the branch: %s" % e}
+    if grant_extra:
+        w["extra_fix_rounds"] = prev_extra + 1
     w["fix_rounds"] = rounds + 1
     w["stage"] = "fixing"
-    w.setdefault("head_sha", snap.get("head_sha"))
+    if request is not None:
+        w["request_rounds"] = prev_req + 1
+        w["stage_event"] = {"event": "person_request", "task": tid, "pr": pr, "sha": sha}
+        if snap.get("head_sha"):
+            w["head_sha"] = snap.get("head_sha")
+    else:
+        w.setdefault("head_sha", snap.get("head_sha"))
     watch.write_sidecar(tf, t, w)
 
     tf, t = hsk.load(path, tid)
     o = tf.obj(t)
     custom = ("\n" + "\n".join(custom_blocks)) if custom_blocks else ""
-    note_text = ("\nThe person's note for this round, word for word:\n" + note) if note else ""
-    message = FIX_MESSAGE.format(kit=hsk.KIT, round=rounds + 1, allowed=allowed, pr=pr, what=what, brief=o["brief"],
-                                 handoff=o["handoff"] if o["handoff_exists"] else "none",
-                                 tail=tail if os.path.exists(tail) else "none", details=details, rules=rules,
-                                  tasks=o["tasks"], tid=tid, me=hsk.owner(), custom=custom,
-                                 note=note_text)
+    if request is not None:
+        message = REQUEST_MESSAGE.format(kit=hsk.KIT, round=rounds + 1, pr=pr, brief=o["brief"],
+                                         handoff=o["handoff"] if o["handoff_exists"] else "none",
+                                         request=request, rules=rules, tasks=o["tasks"], tid=tid,
+                                         me=hsk.owner(), custom=custom)
+    else:
+        note_text = ("\nThe person's note for this round, word for word:\n" + note) if note else ""
+        message = FIX_MESSAGE.format(kit=hsk.KIT, round=rounds + 1, allowed=allowed, pr=pr, what=what, brief=o["brief"],
+                                     handoff=o["handoff"] if o["handoff_exists"] else "none",
+                                     tail=tail if os.path.exists(tail) else "none", details=details, rules=rules,
+                                     tasks=o["tasks"], tid=tid, me=hsk.owner(), custom=custom,
+                                     note=note_text)
     tier, effort = t.get("tier") or o["worker_tier"], t.get("effort") or o["effort"]
     advisor = o.get("attempt_advisor") or o["advisor"]
     resume = fresh_session(t.get("session"))
     extra = {"task": tid, "pr": pr, "fix_round": rounds + 1}
+    if request is not None:
+        extra["request"] = True
     r = ("no-start", None)
     if resume:
         r = hsk.launch(path, tf, t, o, cfg, tier, effort, advisor, message, resume=resume,
@@ -596,7 +640,18 @@ def fix(path, tid, cfg, yes=False, note=None):
     if r[0] == "event":
         # It did not start: launch blocked the task and restored the repo.
         w = watch.read_sidecar(tf, t)
-        w["stage"] = "fix_needed"
+        w["stage"] = prev_stage if request is not None and prev_stage else "fix_needed"
+        if request is not None:
+            w["fix_rounds"] = rounds
+            w["extra_fix_rounds"] = prev_extra
+            if prev_req:
+                w["request_rounds"] = prev_req
+            else:
+                w.pop("request_rounds", None)
+            if prev_stage_event is not None:
+                w["stage_event"] = prev_stage_event
+            else:
+                w.pop("stage_event", None)
         watch.write_sidecar(tf, t, w)
         return r[1]
     _, term, session, start, start_ts, res, info = r
@@ -604,8 +659,8 @@ def fix(path, tid, cfg, yes=False, note=None):
     hsk.tset(path, tid, status="running", attempts="+" + token, owner=hsk.owner(), term=term, tab="",
              started=start, session=session, triage="")
     hsk.save_wait(tf, t, kind="report", turn=0, since_ts=start_ts)
-    log(key, tid, by="fix", status="running", was="waiting", stage="fixing", term=term, round=rounds + 1,
-        **({"note": True} if note else {}))
+    log(key, tid, by="fix", status="running", was=status, stage="fixing", term=term, round=rounds + 1,
+        **({"note": True} if note else {}), **({"request": True} if request is not None else {}))
     return hsk.started_event(term, token, branch, session, res, info, **extra)
 
 
@@ -788,6 +843,8 @@ def settle_fix(path, tid):
                     "restored": rr.get("restored")}
     if head and head == base and (prev.get("event") == "feedback_found" or w.get("answer_round")):
         return settle_reply(path, tid, tf, t, w, head, rr)
+    if prev.get("event") == "person_request":
+        w.pop("stage_event", None)
     w["stage"] = "fix_needed"
     write_cost(path, tid, w, "fail")
     watch.write_sidecar(tf, t, w)
@@ -838,6 +895,8 @@ def fix_failed(path, tid, reason, result):
         return {"event": "blocked", "task": tid, "pr": t.get("pr"), "why": "the answered agent ended: %s" % reason,
                 "say": "%s's agent, resumed with the person's answer, ended (%s) without a report." % (tid, reason),
                 "restored": rr.get("restored")}
+    if (w.get("stage_event") or {}).get("event") == "person_request":
+        w.pop("stage_event", None)
     write_cost(path, tid, w, result)
     w["stage"] = "fix_needed"
     watch.write_sidecar(tf, t, w)

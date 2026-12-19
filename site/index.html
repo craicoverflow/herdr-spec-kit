@@ -3115,6 +3115,7 @@ footer {
         'Evaluates dependency edges (`needs T1`, `T2@merged`, `T2@verified`) and effective merge authority: the strictest of the task line, `pr.toml`, a check card’s `merge_advice` and its pre-merge trial.',
         'Runs `verify cmd:…` or an approved `verify check:<card> <args>` (sha256-pinned script, `--phase before|after`); only exit 0 verifies.',
         'Lints `## Sizing` cards against the fixed rubric, checks Coverage tables, and skips Round 1 cold plan-review on simple 1–2 task lint-clean plans.',
+        'Adds or amends tasks and briefs (`tasks.py add`, `tasks.py amend`), validating with `lint --plan` in memory and refusing on any error.',
         'Creates isolated Herdr git worktrees (`~/.herdr/worktrees/<repo>/<branch>`) and renders the read-only `board`.'
       ],
       extra: 'Exit codes: 0 ok · 1 usage · 2 grammar/lint · 3 unapproved tasks file · 4 git refused · 5 gate/verify failed',
@@ -3195,7 +3196,7 @@ footer {
       bullets: [
         '`hsk merge` re-verifies PR state, exact green head SHA (`--match-head-commit`), checks, and approvals right before merging or enqueuing — never `--admin`.',
         '`budget_gate` pauses the run, ends live agents, and writes an inbox alert if run-phase spend hits `[run] max_run_dollars`.',
-        '`hsk fix --note` passes your words into a fix round unedited; `hsk answer` resumes a task’s saved session when no agent is live, without spending a fix round.',
+        '`hsk fix --request` starts a change round on an open PR with your words verbatim (recorded as a kit push without spending `max_fix_rounds`); `hsk fix --note` passes your words into a fix round unedited; `hsk answer` resumes a task’s saved session when no agent is live.',
         'A fix round after `pr_rule_failed` that pushed nothing hands the PR back to the rule for a re-check instead of blocking.',
         '`hsk tick` takes one deterministic step under `.tick.lock` and exits — runnable inside Herdr or headless from `cron` / `systemd --user`.'
       ],

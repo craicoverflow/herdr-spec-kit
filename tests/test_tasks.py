@@ -2724,3 +2724,229 @@ class RoleStats(unittest.TestCase):
         self.assertTrue(p.stdout.startswith("api  sonnet:low  n=1"))
         p = subprocess.run([sys.executable, SCRIPT, "stats", "--role", "spec"], capture_output=True, text=True, env=env)
         self.assertTrue(p.stdout.startswith("spec  opus:medium  n=1  first-try pass=-  median $2.0000"))
+
+
+class AddAndAmend(unittest.TestCase):
+    """tasks.py add and tasks.py amend: add or modify tasks and briefs with lint --plan enforcement."""
+
+    BRIEF = (
+        "# T{n}: Follow-up task\n\n"
+        "Deliver the split-out work.\n\n"
+        "## Scope\n"
+        "- In: `src/a.py`\n"
+        "- Out: `src/b.py`\n"
+        "- Branch: `{branch}`, from `main`\n\n"
+        "## Sizing\n"
+        "{card}\n\n"
+        "## Gate\n"
+        "pr\n\n"
+        "## Handoff\n"
+        "Write your handoff to plans/x-handoffs/T{n}.md.\n"
+    )
+    HAIKU_CARD = "D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02"
+    SONNET_CARD = "D0 S1 V1 R0 N0 C0 → sonnet:medium · advisor none · budget $0.38"
+
+    def make_fixture(self, body=None, briefs=None):
+        if body is None:
+            body = (
+                line(1, "repo . · tier haiku · effort medium · gate pr · merge ask · status done", checked=True)
+                + line(2, "needs T1 · repo . · tier haiku · effort medium · gate pr · merge ask · status pending")
+            )
+        fx = Fixture(self, body)
+        for n in (briefs if briefs is not None else [1, 2]):
+            fx.write_brief(n, self.BRIEF.format(n=n, branch="x/T%d" % n, card=self.HAIKU_CARD))
+        return fx
+
+    def draft(self, fx, name, text):
+        p = os.path.join(fx.root, name)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+        return p
+
+    def test_add_inserts_after_task_auto_id_and_writes_brief(self):
+        fx = self.make_fixture()
+        before_lines = fx.text().splitlines()
+        draft = self.draft(fx, "draft.md", self.BRIEF.format(n=3, branch="x/T3", card=self.SONNET_CARD))
+        code, out, err = run(
+            "add", fx.path, "--after", "T1",
+            "--line", "needs T1 · repo . · tier sonnet · effort medium · gate pr · merge ask",
+            "--brief", draft,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out["ok"], out["id"]), (True, "T3"))
+        self.assertEqual(out["line"],
+                         "- [ ] [[x-briefs/T3]] · T3 · needs T1 · repo . · tier sonnet · effort medium · "
+                         "gate pr · merge ask · status pending")
+        after_lines = fx.text().splitlines()
+        self.assertEqual(len(after_lines), len(before_lines) + 1)
+        t1_idx = next(i for i, l in enumerate(after_lines) if "· T1 ·" in l)
+        self.assertIn("· T3 ·", after_lines[t1_idx + 1])
+        self.assertIn("· T2 ·", after_lines[t1_idx + 2])
+        self.assertTrue(os.path.isfile(out["brief"]))
+        with open(out["brief"], encoding="utf-8") as f:
+            self.assertIn("# T3: Follow-up task", f.read())
+        code, lout, lerr = run("lint", fx.path, "--plan")
+        self.assertEqual(code, 0, (lout, lerr))
+
+    def test_add_default_end_explicit_id_and_stdin_brief(self):
+        fx = self.make_fixture()
+        brief_text = self.BRIEF.format(n=5, branch="x/T5", card=self.HAIKU_CARD)
+        p = subprocess.run(
+            [sys.executable, SCRIPT, "add", fx.path, "--id", "T5",
+             "--line", "needs T2 · repo . · tier haiku · effort medium · gate pr · merge never",
+             "--brief", "-"],
+            input=brief_text, capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        self.assertEqual((out["ok"], out["id"]), (True, "T5"))
+        lines = [l for l in fx.text().splitlines() if l.startswith("- [")]
+        self.assertIn("· T5 ·", lines[-1])
+        # Duplicate ID is refused.
+        draft = self.draft(fx, "dup.md", brief_text)
+        code, _, err = run(
+            "add", fx.path, "--id", "T5",
+            "--line", "repo . · tier haiku · effort medium · gate pr · merge never",
+            "--brief", draft,
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("already exists", err)
+
+    def test_add_refuses_lint_errors_without_writing_files(self):
+        fx = self.make_fixture()
+        before = fx.text()
+        brief_dest = os.path.join(fx.plans, "x-briefs", "T3.md")
+        good_draft = self.draft(fx, "good.md", self.BRIEF.format(n=3, branch="x/T3", card=self.HAIKU_CARD))
+        # Missing explicit merge on PR task (lint --plan check).
+        code, out, err = run(
+            "add", fx.path, "--after", "T2",
+            "--line", "needs T2 · repo . · tier haiku · effort medium · gate pr",
+            "--brief", good_draft,
+        )
+        self.assertEqual(code, 2)
+        self.assertFalse(out["ok"])
+        self.assertIn("merge", "\n".join(out["errors"]))
+        self.assertIn("merge", err)
+        self.assertEqual(fx.text(), before)
+        self.assertFalse(os.path.exists(brief_dest))
+        # Brief with wrong branch.
+        bad_branch = self.draft(fx, "branch.md", self.BRIEF.format(n=3, branch="x/T1", card=self.HAIKU_CARD))
+        code, out, _ = run(
+            "add", fx.path, "--line", "repo . · tier haiku · effort medium · gate pr · merge ask",
+            "--brief", bad_branch,
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("branch", "\n".join(out["errors"]))
+        self.assertEqual(fx.text(), before)
+        self.assertFalse(os.path.exists(brief_dest))
+        # Brief naming -spec.md.
+        bad_spec = self.draft(fx, "spec.md", self.BRIEF.format(n=3, branch="x/T3", card=self.HAIKU_CARD) + "See x-spec.md.\n")
+        code, out, _ = run(
+            "add", fx.path, "--line", "repo . · tier haiku · effort medium · gate pr · merge ask",
+            "--brief", bad_spec,
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("-spec.md", "\n".join(out["errors"]))
+        self.assertEqual(fx.text(), before)
+        self.assertFalse(os.path.exists(brief_dest))
+        # Sizing card mismatch with task line.
+        code, out, _ = run(
+            "add", fx.path, "--line", "repo . · tier sonnet · effort medium · gate pr · merge ask",
+            "--brief", good_draft,
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("sizing card", "\n".join(out["errors"]))
+        self.assertEqual(fx.text(), before)
+        self.assertFalse(os.path.exists(brief_dest))
+
+    def test_add_refuses_unknown_after_and_existing_brief_but_accepts_same_path(self):
+        fx = self.make_fixture()
+        draft = self.draft(fx, "t3.md", self.BRIEF.format(n=3, branch="x/T3", card=self.HAIKU_CARD))
+        code, _, err = run(
+            "add", fx.path, "--after", "T99",
+            "--line", "repo . · tier haiku · effort medium · gate pr · merge ask",
+            "--brief", draft,
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("T99", err)
+        # Pre-existing brief at destination: refuses another source path, accepts the destination itself.
+        dest = os.path.join(fx.plans, "x-briefs", "T3.md")
+        fx.write_brief(3, self.BRIEF.format(n=3, branch="x/T3", card=self.HAIKU_CARD))
+        code, _, err = run(
+            "add", fx.path, "--line", "repo . · tier haiku · effort medium · gate pr · merge ask",
+            "--brief", draft,
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("already exists", err)
+        code, out, err = run(
+            "add", fx.path, "--line", "repo . · tier haiku · effort medium · gate pr · merge ask",
+            "--brief", dest,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["id"], "T3")
+
+    def test_amend_scope_updates_brief_and_preserves_branch(self):
+        fx = self.make_fixture()
+        before_tasks = fx.text()
+        code, out, err = run("amend", fx.path, "T2", "scope=Drop src/a.py; moved to T3")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out["ok"], out["id"], out["changed"]["scope"]),
+                         (True, "T2", "Drop src/a.py; moved to T3"))
+        self.assertEqual(fx.text(), before_tasks)
+        with open(os.path.join(fx.plans, "x-briefs", "T2.md"), encoding="utf-8") as f:
+            brief = f.read()
+        self.assertIn("- Branch: `x/T2`, from `main`", brief)
+        self.assertRegex(brief, r"- Amended \(\d{4}-\d{2}-\d{2}\): Drop src/a\.py; moved to T3\n\n## Sizing")
+        self.assertEqual(run("lint", fx.path, "--plan")[0], 0)
+        # Brief without ## Scope gets one inserted before ## Handoff.
+        fx.write_brief(1, "# T1: Minimal\n\n## Sizing\n" + self.HAIKU_CARD + "\n\n## Handoff\nx\n")
+        code, out, err = run("amend", fx.path, "T1", "scope=Only touch docs")
+        self.assertEqual(code, 0, err)
+        with open(os.path.join(fx.plans, "x-briefs", "T1.md"), encoding="utf-8") as f:
+            b1 = f.read()
+        self.assertRegex(b1, r"## Scope\n- Amended \(\d{4}-\d{2}-\d{2}\): Only touch docs\n\n## Handoff")
+        # Scope naming -spec.md is refused and brief is untouched.
+        code, out, _ = run("amend", fx.path, "T1", "scope=See x-spec.md")
+        self.assertEqual(code, 2)
+        self.assertIn("-spec.md", "\n".join(out["errors"]))
+        with open(os.path.join(fx.plans, "x-briefs", "T1.md"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), b1)
+
+    def test_amend_plan_keys_flags_brief_and_refusals(self):
+        fx = self.make_fixture()
+        code, out, err = run(
+            "amend", fx.path, "T2",
+            "merge=auto", "after_merge=main_ci", "kind=api", "carry=on",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["changed"],
+                         {"merge": "auto", "after_merge": "main_ci", "kind": "api", "carry": True})
+        # New plan segments sit before `status`.
+        t2_line = [l for l in fx.text().splitlines() if "· T2 ·" in l][0]
+        self.assertLess(t2_line.index("kind api"), t2_line.index("status pending"))
+        self.assertIn(" · carry · ", t2_line)
+        # Clear a segment and a flag.
+        code, out, err = run("amend", fx.path, "T2", "kind=", "carry=")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["changed"], {"kind": None, "carry": False})
+        # Replace brief together with tier change matching the new brief's sizing card.
+        new_brief = self.draft(fx, "new_t2.md", self.BRIEF.format(n=2, branch="x/T2", card=self.SONNET_CARD))
+        code, out, err = run("amend", fx.path, "T2", "--brief", new_brief, "tier=sonnet")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["changed"]["tier"], "sonnet")
+        self.assertEqual(run("lint", fx.path, "--plan")[0], 0)
+        # Runner key is refused.
+        code, _, err = run("amend", fx.path, "T2", "status=done")
+        self.assertEqual(code, 1)
+        self.assertIn("tasks.py set", err)
+        # Removing merge from a PR task is refused by lint --plan, leaving file untouched.
+        before = fx.text()
+        code, out, _ = run("amend", fx.path, "T2", "merge=")
+        self.assertEqual(code, 2)
+        self.assertIn("merge", "\n".join(out["errors"]))
+        self.assertEqual(fx.text(), before)
+        # Changing tier without matching the brief's sizing card is refused.
+        code, out, _ = run("amend", fx.path, "T2", "tier=opus")
+        self.assertEqual(code, 2)
+        self.assertIn("sizing card", "\n".join(out["errors"]))
+        self.assertEqual(fx.text(), before)
