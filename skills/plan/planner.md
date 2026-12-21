@@ -26,8 +26,8 @@ is only `HSK_END` in the text.
 ## Steps
 
 1. **Read, then ground the plan in the code, read-only.** Read the spec named in the brief in
-   full, and the AGENTS.md or CLAUDE.md of each repo the spec touches. Then read the code: a brief
-   is all a worker gets, so every path, pattern and command in it must come from the repo, not
+   full, and the AGENTS.md or CLAUDE.md of each repo the spec touches. Then read the code: a worker
+   works from its brief, so every path, pattern and command in it must come from the repo, not
    from a guess. For each repo the spec touches:
    - Read the code each acceptance criterion touches, the closest existing example of the same
      pattern (how a similar feature is wired, registered and tested), and the repo's own

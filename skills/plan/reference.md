@@ -100,8 +100,9 @@ stack its branch on the other task's branch, or check that branch out. Never lea
 
 ## The task brief
 
-A worker may run in a different repo and never sees the spec or the plan. The brief is the only
-home of the task's detail and stands alone. A brief never names the spec file or the plan file and
+A worker may run in a different repo and works from the brief. Its start message names the spec, plan
+and tasks files as a fallback, which it reads only when the brief leaves the intent open: needing them
+means the brief has a gap. So the brief is the home of the task's detail and stands alone. A brief never names the spec file or the plan file and
 never says "see the spec": whatever the worker needs from them is copied into `## Details` or
 `## Boundaries`. For a task in a folder that is not a git repo, the Branch line is `none`.
 

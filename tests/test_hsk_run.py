@@ -106,6 +106,9 @@ class Run(unittest.TestCase):
         self.assertIn("--session-id", argv)
         self.assertIn("ENABLE_CLAUDEAI_MCP_SERVERS=false", argv)
         self.assertIn("Task: T1.", argv[-1])
+        for field in ("Spec: ", "Plan: ", "Tasks: %s." % self.tasks):
+            self.assertIn(field, argv[-1])
+        self.assertIn("read the spec, plan or tasks only if it leaves the intent open", argv[-1])
         settings = json.loads(argv[argv.index("--settings") + 1])
         self.assertIn("statusLine", settings)
         self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")

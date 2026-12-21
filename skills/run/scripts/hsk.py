@@ -503,12 +503,15 @@ def run_label(tf):
 
 
 def worker_message(tf, t, o, branch, handover=False, context=None):
+    """The worker's start message. It works from the brief; the spec, plan and tasks paths are a labelled
+    fallback."""
     rules = tasks.ask_rules(o["repo_abs"]) if o["repo_abs"] else []
     parts = ["Follow %s/skills/build/SKILL.md." % KIT,
              ("Next task: read %s and do exactly what it says. Same branch." if handover
               else "Read %s and do exactly what it says. Branch: " + (branch or "none") + ".") % o["brief"],
              "Task: %s. Spec: %s. Plan: %s. Tasks: %s. Coordinator: %s." % (
-                 t.id, o["spec"] or "none", o["plan"] or "none", o["tasks"], owner())]
+                 t.id, o["spec"] or "none", o["plan"] or "none", o["tasks"], owner()),
+             "Work from the brief; read the spec, plan or tasks only if it leaves the intent open."]
     if rules:
         parts.append("Avoid commands matching: %s." % ", ".join(rules))
     if context:
