@@ -13,7 +13,7 @@ budget, a worker that reported, exited or sits in a dialog, an event from the PR
 ready task or a pending `verify`. The steps are the commands below (`dispatch`, `settle`, `triage`,
 `pr-rule`, `fix`, `merge`), called in code.
 
-`hsk drive <tasks> [--interval SECONDS]` runs the same step in a loop, with no model in it. It blocks until
+`hsk drive <tasks> [--interval SECONDS]` (default 60) runs the same step in a loop, with no model in it. It blocks until
 an event needs the person, the run is finished or the run is paused. Then it prints one JSON line (`event`,
 and `say` when there is one) and exits 0.
 
@@ -238,7 +238,8 @@ incomplete list never passes, however long it stays so. After `pr.toml`'s `[timi
 
 **Outcomes**, checked first on every poll: a merge records `merged` and `merge_sha` (a `waiting` task
 becomes `done`), removes the group's Herdr worktree and stops watching; a closed PR blocks; a head commit the kit did not push blocks
-(`head_moved`); a merge conflict says `conflict` once per head, which starts a fix round ([hsk fix](#hsk-fix)).
+(`head_moved`); a PR that conflicts with its base branch, and is not in the merge queue, says
+`conflict`, goes to `fix_needed` and gets a fix round ([hsk fix](#hsk-fix)). If the conflict goes away first, it goes back to `checks`.
 
 **Bot reviews and feedback.** Once the counted checks pass on the head SHA:
 - For each login in `[approval] bots`, `hsk watch` waits at zero tokens (stage `bot_review`, backoff ceiling from `[timing] bot_review`, default `20m`) until that bot has a submitted review (`APPROVED`, `CHANGES_REQUESTED` or `COMMENTED`) whose commit SHA equals the current head. If `[timing] bot_review` expires first, the task blocks with `bot_timeout`: "no bot review yet" is never treated as clean. On a new head after a fix push, `[approval.rerequest."<bot>"] cmd` (if set; 60s limit, shell-quoted `{pr}`, `{head_sha}`, `{task}`, `{repo}`, `{tasks_file}`) runs once per head to trigger bots that do not run on push.
@@ -304,7 +305,8 @@ when its author is in `[approval] bots` and only after pushing the fix; it never
 (addressed human threads do not re-trigger `feedback_found` on the new head unless new feedback arrives, and
 `ready` waits until the human resolves them). A finding in a review body has no thread, so the round
 answers it with a PR comment that links the review, even when it changes nothing.
-`hsk drive` waits on it and settles it like any worker. A conflict stops the run only when its fix round fails. A round that pushed sets the task back to
+`hsk drive` waits on it and settles it like any worker. On a `conflict` the worker merges the
+base branch into the PR's branch; the run stops only if that round fails. A round that pushed sets the task back to
 `waiting` for the watcher. A round that pushed nothing, exited, went silent or timed out blocks the
 task: no retry, triage or escalation on a pushed branch. One exception: after `pr_rule_failed`, a round
 that pushed nothing may still have fixed the PR (a description edited with `gh pr edit` makes no commit), so
@@ -326,7 +328,7 @@ nothing has fixed nothing, and it blocks.
 - **Round cap.** `[checks] max_fix_rounds` rounds per task (default 2). At the cap the task blocks
   with `fix_round_cap`; `--yes` on the person's yes grants one more.
 - **Ask first.** With `[checks] on_fail = "ask"`, the watcher says `ask` (`kind: checks_failed`) instead
-  of `checks_failed`, and `hsk fix` refuses a failed-checks round without `--yes`.
+  of `checks_failed` (or `kind: conflict`), and `hsk fix` refuses the round without `--yes`.
 - **Approval guard.** On an approved PR whose branch rules clear approvals on a push, `hsk fix` refuses
   without `--yes`, and the watcher says `ask` instead of `checks_failed`. One `--yes` covers both the
   guard and the cap.

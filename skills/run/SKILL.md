@@ -104,7 +104,8 @@ yourself.
 When a check card or its trial lowered the merge, `say` gives the reason: pass it on. `hsk merge` checks
 everything again on the forge, then merges or joins the merge queue.
 
-A merge conflict starts a fix round by itself. You hear of it only if that round fails.
+A merge conflict starts a fix round by itself. You hear of it only if that round fails, or if `hsk` must ask
+first (`on_fail = "ask"`, or a push that clears an approval).
 
 ## Dialogs
 
