@@ -1768,6 +1768,64 @@ class Once(TickCase):
         self.assertEqual(self.tick()["inbox"], "merge")
 
 
+class NoReport(TickCase):
+    """A worker that never reports is nudged once and then goes down the ladder, as under hsk wait."""
+
+    def worker(self, ago=5, turn=1, line=RUNNING, **sidecar):
+        self.tasksfile([line])
+        self.live_worker("done")
+        os.unlink(os.path.join(self.handoffs, ".T1.report"))
+        write(os.path.join(self.handoffs, ".T1.wait.json"),
+              json.dumps({"kind": "report", "turn": 0, "since_ts": time.time() - ago}))
+        self.turn(turn)
+
+    def turn(self, n, status="done"):
+        with open(self.hc_state) as f:
+            s = json.load(f)
+        s["terminals"]["f1"].update(turn=n, status=status)
+        write(self.hc_state, json.dumps(s))
+
+    def sent(self):
+        with open(self.hc_state) as f:
+            return [r["argv"] for r in json.load(f).get("log", []) if r["argv"][:1] == ["send"]]
+
+    def triaged(self):
+        """The class the ladder's triage gives: brief blocks the task."""
+        self.hc(rules=[{"on": "run", "name": "triage", "status": "done", "turn_add": 1, "write": [
+            [os.path.join(self.handoffs, "T1-triage.md"), "class: brief\nthe brief is wrong\n"],
+            [os.path.join(self.handoffs, ".T1-triage.md.ok"), {}]]}])
+
+    def test_a_silent_worker_is_nudged_once_then_triaged(self):
+        self.worker()
+        self.triaged()
+        self.assertEqual(self.tick(), {"state": "idle"})
+        self.assertEqual(len(self.sent()), 1)
+        self.assertIn("No report received", self.sent()[0][-1])
+        self.assertEqual(self.tick(), {"state": "idle"})  # the nudge's own turn has not ended
+        self.turn(2)
+        out = self.tick()
+        self.assertEqual((out["step"], out["event"]), ("triage", "blocked"), out)
+        self.assertIn("the brief is wrong", out["say"])
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_a_worker_past_its_time_is_triaged(self):
+        self.worker(ago=61 * 60, turn=0)
+        self.triaged()
+        self.turn(0, "working")
+        self.assertEqual(self.tick()["step"], "triage")
+        self.assertEqual([l["result"] for l in self.ledger() if l.get("role") == "worker"], ["timeout"])
+
+    def test_a_silent_fix_round_blocks_without_triage(self):
+        self.worker(line=RUNNING.replace("cmd:true", "pr") + " · pr " + URL % 1)
+        self.set_sidecar(1, stage="fixing", fix_rounds=1)
+        self.tick()
+        self.turn(2)
+        out = self.tick()
+        self.assertEqual((out["step"], out["event"]), ("fix_failed", "blocked"))
+        self.assertIn("ended (silent)", out["say"])
+        self.assertEqual(self.hc_runs(), [])
+
+
 class EventNames(unittest.TestCase):
     """Every event name the scripts can produce is classified in driver.py, or listed here as one that no tick
     step returns. A new name fails this test until someone decides who hears of it."""

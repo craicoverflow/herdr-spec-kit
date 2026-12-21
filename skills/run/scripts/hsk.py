@@ -903,6 +903,11 @@ def budget_check(tf, t, cfg):
     return check
 
 
+def report_nudge(tasks_file, tid):
+    return ("No report received. Write your handoff and run python3 \"$HSK\" finish %s %s --status done|blocked "
+            "< <handoff file>, then end your turn." % (tasks_file, tid))
+
+
 def wait_check(tf, t, cfg):
     """hsk wait's check hook: the task's own over-budget check, when its brief has a budget."""
     return budget_check(tf, t, cfg) or (lambda: None)
@@ -941,8 +946,7 @@ def cmd_wait(a, cfg):
             if m.get("status") == "blocked":
                 return {"event": "blocked", "why": read_text(o["handoff"]).strip()}
             return {"event": "done"}
-        nudge = ("No report received. Write your handoff and run python3 \"$HSK\" finish %s %s --status done|blocked "
-                 "< <handoff file>, then end your turn." % (o["tasks"], t.id))
+        nudge = report_nudge(o["tasks"], t.id)
     r = hcio.wait_report(term, deadline, w.get("turn", 0), report, nudge, wait_check(tf, t, cfg),
                          busy_key=o.get("session"))
     ev = r["event"]

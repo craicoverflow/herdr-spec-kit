@@ -1142,7 +1142,7 @@ class Tick:
     # Looking.
 
     def worker_seen(self, t):
-        """What a running task's agent shows on one look: ("done"|"blocked"|"exited", None), ("dialog", (kind,
+        """What a running task's agent shows on one look: ("done"|"blocked"|"exited"|"silent"|"timeout", None), ("dialog", (kind,
         msg)), ("pr_rule", got) for a finished pr.md turn, or None while it works."""
         tf = self.tf
         if pr_rule_running(tf, t):
@@ -1157,7 +1157,7 @@ class Tick:
         m = hsk.marker_since(hsk.report_marker(tf, t), since)
         if m:
             return ("blocked" if m.get("status") == "blocked" else "done", None)
-        live, s, kind, msg, _ = hsk.hcio.state(term)
+        live, s, kind, msg, turn = hsk.hcio.state(term)
         if not live:
             return ("exited", None)
         if s == "blocked":
@@ -1166,6 +1166,27 @@ class Tick:
         inbox = tasks.read_inbox(tf) or {}
         if (inbox.get("event"), inbox.get("task")) == ("dialog", t.id):
             inbox_clear(self.key, t.id)  # someone answered it: the next one is new
+        if since and time.time() >= since + 60 * self.cfg.timeout_minutes():
+            return ("timeout", None)
+        return self.turn_ended(t, term, s, turn, w, since)
+
+    def turn_ended(self, t, term, s, turn, w, since):
+        """A worker whose turn ended with no report, as hsk wait treats one: one nudge, then ("silent", None)."""
+        tf = self.tf
+        if hsk.hcio.busy(t.get("session")):
+            # It waits on a background command of its own: a turn end counts again from the next one.
+            if turn > int(w.get("turn") or 0):
+                hsk.save_wait(tf, t, **dict(w, turn=turn))
+            return None
+        if s not in ("done", "idle") or turn <= int(w.get("turn") or 0):
+            return None
+        m = hsk.marker_since(hsk.report_marker(tf, t), since)
+        if m:  # it landed between the two looks
+            return ("blocked" if m.get("status") == "blocked" else "done", None)
+        if w.get("nudged"):
+            return ("silent", None)
+        before = hsk.hcio.send(term, hsk.report_nudge(tf.obj(t)["tasks"], t.id))
+        hsk.save_wait(tf, t, **dict(w, turn=before, nudged=True))
         return None
 
     def poll_prs(self):
@@ -1201,9 +1222,10 @@ class Tick:
             if kind != "permission":
                 hsk.tset(path, tid, status="blocked")
             return "dialog", {"event": "dialog", "task": tid, "term": t.get("term"), "kind": kind, "msg": msg}
+        result = {"exited": "exit", "silent": "fail", "timeout": "timeout"}[what]
         if fixing(self.tf, t):
-            return "fix_failed", fix_failed(path, tid, "exited", "exit")
-        return "triage", hsk.triage(path, tid, self.cfg, "exit")
+            return "fix_failed", fix_failed(path, tid, what, result)
+        return "triage", hsk.triage(path, tid, self.cfg, result)
 
     def on_pr_event(self, ev):
         name, tid = ev.get("event"), ev.get("task")
