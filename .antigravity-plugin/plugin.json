@@ -2,6 +2,6 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "herdr-spec-kit",
   "displayName": "Herdr Spec Kit",
-  "version": "0.42.0",
+  "version": "0.43.0",
   "description": "Spec-driven development for agents in Herdr: interview, spec, plan, then run tasks serially on the cheapest capable model"
 }
