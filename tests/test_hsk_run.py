@@ -757,7 +757,7 @@ class Run(unittest.TestCase):
         self.rules([{"on": "run", "name": "^t1-", "status": "done", "turn_add": 1, "write": self.report(1)}])
         self.hsk("dispatch", self.tasks, "T1")
         out = self.hsk("settle", self.tasks, "T1")
-        self.assertEqual((out["event"], out["why"]), ("waiting", "the handoff names no PR"))
+        self.assertEqual((out["event"], out["why"]), ("no_pr", "the handoff names no PR"))
         self.assertNotIn("ended", out)
         self.assertEqual(self.task(1)["status"], "waiting")
         self.assertFalse(self.state().get("removed"))

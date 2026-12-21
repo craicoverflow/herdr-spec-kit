@@ -13,8 +13,8 @@ event. Standard library only. hsk.py exposes each one as a subcommand.
               merge, waiting on an open PR, pending only with no PR at all
     tick      look at the run once (live workers, open PRs), take one deterministic step, record it and exit;
               inside Herdr or outside it (cron, a systemd --user timer), so no coordinator session has to stay up
-    drive     the tick step in a loop, holding the tick lock for its whole life; returns on an event that needs
-              the person, a finished run or a pause
+    drive     the tick step in a loop, holding the tick lock for its whole life; returns on an event for the
+              person (once per occurrence), a finished run or a pause
 
 The helpers (launch, restore, task-line writes) live in hsk.py; hsk.py registers itself as the module
 `hsk` before it imports this one, so both share one copy.
@@ -22,6 +22,7 @@ The helpers (launch, restore, task-line writes) live in hsk.py; hsk.py registers
 
 import contextlib
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -940,7 +941,6 @@ def task_over_budget(path, tid, cfg, ev):
 def fingerprint(tf):
     """What idle counts as a change: each task's segments, a live worker's turn, the watcher's PR snapshot and
     merge-commit rollup keys."""
-    import hashlib
     parts = []
     for t in tf.tasks():
         w = watch.read_sidecar(tf, t)
@@ -974,14 +974,16 @@ def idle_for(d, cfg):
 
 # hsk tick.
 
-# Stops that need the person: tick writes them to the run's inbox.
+# Every event a tick step can return is in exactly one of these (tests/test_driver.py, EventNames).
+# Stops that need the person: tick writes them to the run's inbox. So does an event in none of the three.
 PERSON_EVENTS = ("blocked", "dialog", "trust", "ask", "closed", "head_moved", "main_failed", "no_checks",
-                 "bot_timeout", "dequeued", "pr_stopped", "over_budget", "merge_refused", "error",
-                 "idle")
-# Watcher events whose record is the whole step.
-RECORD_ONLY = ("main_passed", "merged", "checks_passed")
-# Watcher events the coordinator tells the person (their `say` line) without stopping the run.
-NOTICES = ("bot_assessed", "awaiting_approval", "on_ready_failed")
+                 "bot_timeout", "dequeued", "over_budget", "merge_refused", "error", "idle", "manual", "no_pr")
+# Told to the person (their `say` line), with nothing to answer. `ready` is one under the merge policy `never`;
+# under `ask` it is a question (step `ask`).
+NOTICES = ("bot_assessed", "awaiting_approval", "on_ready_failed", "escalated", "ready")
+# Progress: recorded in events.jsonl, and drive goes on.
+RECORD_ONLY = ("main_passed", "merged", "checks_passed", "started", "retry", "pass", "waiting", "done", "verified",
+               "repo_busy", "fix_pushed", "pr_rule_failed", "conflict", "enqueued", "merge_requested")
 
 
 def inbox_write(key, event, tid, kind, say):
@@ -990,8 +992,36 @@ def inbox_write(key, event, tid, kind, say):
     return entry
 
 
+def occurrence(tf, tid, event, kind, say):
+    """What makes an event the same one as before: its words, and the PR head and attempts of its task."""
+    t = tf.by_id.get(tid)
+    state = [watch.read_sidecar(tf, t).get("head_sha"), t.get("attempts")] if t else None
+    return hashlib.sha1(json.dumps([event, kind, say, state]).encode()).hexdigest()[:16]
+
+
+def told(key, tid):
+    """The occurrences task tid's person was already told of (drive.json)."""
+    return (ledger.read_drive(key).get("told") or {}).get(tid or "") or []
+
+
+def tell(key, tid, occ):
+    d = ledger.read_drive(key).get("told") or {}
+    ledger.write_drive(key, told=dict(d, **{tid or "": (d.get(tid or "") or []) + [occ]}))
+
+
+def untell(key, tid):
+    d = ledger.read_drive(key).get("told") or {}
+    if (tid or "") in d:
+        ledger.write_drive(key, told={k: v for k, v in d.items() if k != (tid or "")} or None)
+
+
 def inbox_clear(key, tid=None):
-    """Remove the inbox entry (only task tid's, when given): the person answered it."""
+    """The person answered: remove the inbox entry, and tell them again of what comes back (only task tid's,
+    when given)."""
+    if tid is None:
+        ledger.write_drive(key, told=None)
+    else:
+        untell(key, tid)
     path = tasks.inbox_path(key)
     d = tasks.read_json(path)
     if d is not None and (tid is None or d.get("task") == tid):
@@ -1048,8 +1078,8 @@ DRIVE_INTERVAL = 60.0
 
 
 def drive(path, cfg, interval=DRIVE_INTERVAL):
-    """Repeat the tick step every `interval` seconds until the person is needed, the run is finished or it is
-    paused. Returns the one line to print. Holds the tick lock throughout, so a tick meanwhile says busy; when
+    """Repeat the tick step every `interval` seconds until there is something to tell the person, the run is
+    finished or it is paused. Returns the one line to print. Holds the tick lock throughout, so a tick meanwhile says busy; when
     another tick or drive has the lock, waits for it."""
     if not interval > 0:
         raise hsk.Fail("--interval must be more than 0 seconds")
@@ -1084,6 +1114,8 @@ def drive_exit(path, tf, line):
         entry = tasks.read_inbox(tf) or {}
         return {"event": line["event"], "task": line["task"], "kind": line["inbox"],
                 "say": entry.get("say") or line.get("say") or line["event"]}
+    if line.get("notice"):
+        return {"event": line["event"], "task": line["task"], "kind": "notice", "say": line.get("say") or line["event"]}
     return None
 
 
@@ -1095,6 +1127,10 @@ def drive_sleep(tf, seconds):
         if left <= 0:
             return
         time.sleep(min(left, max(hsk.hcio.poll(), 0.01)))
+
+
+def dialog_say(tid, term, kind, msg):
+    return "%s's agent %s sits in a %s dialog: %s" % (tid, term, kind or "?", msg or "")
 
 
 class Tick:
@@ -1125,10 +1161,11 @@ class Tick:
         if not live:
             return ("exited", None)
         if s == "blocked":
-            inbox = tasks.read_inbox(tf) or {}
-            if (inbox.get("event"), inbox.get("task")) == ("dialog", t.id):
-                return None  # already in the inbox
-            return ("dialog", (kind, msg))
+            occ = occurrence(tf, t.id, "dialog", kind, dialog_say(t.id, term, kind, msg))
+            return None if occ in told(self.key, t.id) else ("dialog", (kind, msg))
+        inbox = tasks.read_inbox(tf) or {}
+        if (inbox.get("event"), inbox.get("task")) == ("dialog", t.id):
+            inbox_clear(self.key, t.id)  # someone answered it: the next one is new
         return None
 
     def poll_prs(self):
@@ -1158,16 +1195,12 @@ class Tick:
         if what == "done":
             return "settle", hsk.settle(path, tid, self.cfg)
         if what == "blocked":
-            ev = hsk.blocked(path, tid, hsk.read_text(self.tf.handoff_path(t)).strip())
-            ev.setdefault("say", "%s's worker is blocked: read its handoff, then hsk answer %s %s" % (tid, path, tid))
-            return "blocked", ev
+            return "blocked", hsk.blocked(path, tid, hsk.read_text(self.tf.handoff_path(t)).strip())
         if what == "dialog":
             kind, msg = info
             if kind != "permission":
                 hsk.tset(path, tid, status="blocked")
-            return "dialog", {"event": "dialog", "task": tid, "kind": kind, "msg": msg,
-                              "say": "%s's agent %s sits in a %s dialog: %s" % (tid, t.get("term"), kind or "?",
-                                                                               msg or "")}
+            return "dialog", {"event": "dialog", "task": tid, "term": t.get("term"), "kind": kind, "msg": msg}
         if fixing(self.tf, t):
             return "fix_failed", fix_failed(path, tid, "exited", "exit")
         return "triage", hsk.triage(path, tid, self.cfg, "exit")
@@ -1204,9 +1237,7 @@ class Tick:
                 return "ask", {"event": "ready", "task": tid, "kind": "merge", "pr": ev.get("pr"),
                                "say": "%s%s is ready to merge; on the person's yes, hsk merge %s %s --yes"
                                       % (lowered, ev.get("pr"), path, tid)}
-            if lowered:
-                return "notice", dict(ev, say="%s%s is ready for the person to merge" % (lowered, ev.get("pr")))
-            return "notice", dict(ev)
+            return "notice", dict(ev, say="%s%s is ready for the person to merge" % (lowered, ev.get("pr")))
         if name in RECORD_ONLY:
             return name, dict(ev)
         if name in NOTICES:
@@ -1231,8 +1262,9 @@ class Tick:
             return "idle", nx
         if nx.get("state") == "ready":
             tid = nx["task"]["id"]
-            inbox_clear(self.key, tid)
             ev = hsk.dispatch(self.path, tid, self.cfg)
+            # After it: a start that raises is one error, not a new one on every step.
+            inbox_clear(self.key, tid)
             ev.setdefault("task", tid)
             return "dispatch", ev
         merged = {t.get("pr") for t in tf.tasks() if t.get("pr") and t.get("merged")}
@@ -1300,6 +1332,7 @@ class Tick:
                 step, res = self.on_pr_event(pr_event)
             else:
                 step, res = self.on_next()
+                untell(self.key, None)  # no error this time
                 if res is None:
                     return {"state": step}
                 tid = res.get("task")
@@ -1310,6 +1343,18 @@ class Tick:
 
     def record(self, step, tid, res, pr_event):
         event = res.get("event")
+        line = {"state": "stepped", "step": step, "task": tid, "event": event}
+        if event == "dialog" and not res.get("say"):
+            res = dict(res, say=dialog_say(tid, res.get("term"), res.get("kind"), res.get("msg")))
+        notice = event in NOTICES and step != "ask"
+        for_person = step == "ask" or event not in NOTICES + RECORD_ONLY
+        kind = res.get("kind") if event in ("ask", "ready", "dialog") and res.get("kind") else event
+        say = res.get("say") or "%s: %s" % (tid, res.get("why") or event)
+        if notice or for_person:
+            occ = occurrence(tasks.TasksFile(self.path), tid, event, kind, say)
+            if occ in told(self.key, tid):
+                return dict(line, repeated=True)
+            tell(self.key, tid, occ)
         rec = {"step": step, "event": event}
         if pr_event:
             rec["watch_event"] = pr_event.get("event")
@@ -1317,12 +1362,11 @@ class Tick:
             if res.get(k):
                 rec[k] = res[k] if k != "why" else str(res[k]).splitlines()[0][:200]
         log(self.key, tid, by="tick", **rec)
-        line = {"state": "stepped", "step": step, "task": tid, "event": event}
-        if (event in PERSON_EVENTS or step == "ask") and step != "notice":
-            kind = res.get("kind") if event in ("ask", "ready", "dialog") and res.get("kind") else event
-            say = res.get("say") or "%s: %s" % (tid, res.get("why") or event)
+        if for_person:
             inbox_write(self.key, event, tid, kind, say)
             line["inbox"] = kind
+        elif notice:
+            line["notice"] = event
         if res.get("say"):
             line["say"] = res["say"]
         if step == "idle":

@@ -566,6 +566,8 @@ def blocked(path, tid, why, kept=True, **extra):
         ev.update(branch_note(tf, t))
     else:
         ev.update(restore(path, tid))
+    # On one line, since the board prints it: the reason first, then where the branch is left.
+    ev["say"] = " ".join(("%s is blocked: %s %s" % (tid, why, ev.get("say") or "")).split())
     return ev
 
 
@@ -1141,6 +1143,8 @@ def escalate(path, tid, cfg, cls, triage_path):
                  **{"from": tier, "to": tasks.TIERS[tasks.TIERS.index(tier) + 1]})
     if res.get("event") == "started":
         res["event"] = "escalated"
+        res["say"] = " ".join(["%s moved up from %s to %s (%s)." % (tid, tier, res["attempt"], cls)]
+                              + ([res["say"]] if res.get("say") else []))
     return res
 
 
@@ -1170,7 +1174,10 @@ def cmd_escalate(a, cfg):
 
 
 def cmd_settle(a, cfg):
-    out(settle(a.file, a.id, cfg, a.gate_result, a.timeout))
+    ev = settle(a.file, a.id, cfg, a.gate_result, a.timeout)
+    if a.gate_result:
+        driver.inbox_clear(run_key(tasks.TasksFile(a.file)), a.id)
+    out(ev)
     return 0
 
 
@@ -1200,7 +1207,8 @@ def settle(path, tid, cfg, gate_result=None, timeout=1800):
         pr = m.group(1) if m else o["pr"]
         if not pr:
             tset(path, tid, status="waiting")
-            return dict({"event": "waiting", "task": tid, "why": "the handoff names no PR"}, **branch_note(tf, t))
+            return for_person(tf, t, "no_pr", "the handoff names no PR",
+                              "%s's worker reported done, but its handoff names no PR. What should it do?" % tid)
         # The worker ends at the push: no LLM waits on CI. `hsk watch` follows the PR, and the cost
         # line is written when its checks settle, so first-try pass rates stay honest.
         # A linted `gate pr` task is the last of its group, so ending the terminal is safe.
@@ -1220,8 +1228,15 @@ def settle(path, tid, cfg, gate_result=None, timeout=1800):
             res["worktree"] = o["worktree"]
         return res
     tset(path, tid, status="waiting")
-    return dict({"event": "waiting", "task": tid, "why": "manual gate: the person confirms it passed"},
-                **branch_note(tf, t))
+    return for_person(tf, t, "manual", "manual gate: the person confirms it passed",
+                      "%s's worker reported done, and its gate is yours to check: did it pass?" % tid)
+
+
+def for_person(tf, t, event, why, question):
+    """A settled task that waits on the person, with where its branch is left."""
+    note = branch_note(tf, t)
+    note["say"] = " ".join(x for x in (question, note.get("say")) if x)
+    return dict({"event": event, "task": t.id, "why": why}, **note)
 
 
 def cmd_watch(a, cfg):

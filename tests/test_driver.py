@@ -1543,6 +1543,7 @@ class Drive(DriveCase):
             inbox = json.load(f)
         self.assertEqual(out, {k: inbox[k] for k in ("event", "task", "kind", "say")})
         self.assertEqual((out["event"], out["task"]), ("blocked", "T1"))
+        self.assertTrue(out["say"].startswith("T1 is blocked: # T1 handoff"), out["say"])
 
     def test_a_merge_that_needs_a_yes_ends_it(self):
         self.tasksfile([waiting(1, "done") + " · merge ask"])
@@ -1551,13 +1552,52 @@ class Drive(DriveCase):
         self.assertEqual((out["event"], out["task"], out["kind"]), ("ready", "T1", "merge"))
         self.assertIn("hsk merge %s T1 --yes" % self.tasks, out["say"])
 
-    def test_a_notice_does_not_end_it(self):
+    def test_a_notice_ends_it_once(self):
         self.tasksfile([waiting(1, "done")])
         self.pr_records({1: dict(contexts=self.green(), reviewDecision="REVIEW_REQUIRED", headRefName="p/T1")})
-        p = self.start()
-        self.until(lambda: "notice" in [e.get("step") for e in self.events()])
+        out = self.drive()
+        self.assertEqual((out["event"], out["task"], out["kind"]), ("awaiting_approval", "T1", "notice"))
+        self.assertIn("waits for approval", out["say"])
+        self.assertFalse(os.path.exists(self.inbox))  # nothing to answer
+        # Started again it goes on: the merge finishes the run.
         self.pr_records({1: dict(state="MERGED", mergedAt="2026-12-11T10:00:00Z", mergeCommit={"oid": NEW_SHA})})
-        self.assertEqual(self.finish(p), {"event": "finished"})
+        self.assertEqual(self.drive(), {"event": "finished"})
+
+    def test_a_pr_the_person_merges_ends_it_when_ready(self):
+        self.tasksfile([waiting(1, "done") + " · merge never"])
+        self.pr_records({1: dict(contexts=self.green(), reviewDecision="APPROVED")})
+        self.assertEqual(self.drive(), {"event": "ready", "task": "T1", "kind": "notice",
+                                        "say": "%s is ready for the person to merge" % (URL % 1)})
+
+    def test_a_manual_gate_ends_it_and_the_result_goes_on(self):
+        self.tasksfile([PENDING.replace("cmd:true", "manual")])
+        self.hc(rules=[self.reports(1, "done")])
+        out = self.drive()
+        self.assertEqual((out["event"], out["task"], out["kind"]), ("manual", "T1", "manual"))
+        self.assertIn("did it pass?", out["say"])
+        code, _, err = self.e.hsk("settle", self.tasks, "T1", "--gate-result", "pass")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(os.path.exists(self.inbox))
+        self.assertEqual(self.drive(), {"event": "finished"})
+
+    def test_a_handoff_with_no_pr_ends_it(self):
+        self.tasksfile([PENDING.replace("cmd:true", "pr")])
+        self.hc(rules=[self.reports(1, "done")])
+        out = self.drive()
+        self.assertEqual((out["event"], out["task"]), ("no_pr", "T1"))
+        self.assertIn("names no PR", out["say"])
+
+    def test_an_escalation_is_told(self):
+        import driver
+        import hsk
+        self.tasksfile([RUNNING])
+        self.hc(rules=[{"on": "run", "status": "working"}])
+        env = {k: v for k, v in self.e.env.items() if v is not None}
+        with mock.patch.dict(os.environ, env, clear=True):
+            ev = hsk.escalate(self.tasks, "T1", hsk.kitconfig.Config(), "capability", None)
+            line = driver.Tick(self.tasks, None).record("settle", "T1", ev, None)
+        self.assertEqual((line["event"], line["notice"]), ("escalated", "escalated"), ev)
+        self.assertIn("T1 moved up from haiku to sonnet", line["say"])
 
     def test_a_run_that_stopped_being_watched_says_so(self):
         self.tasksfile([RUNNING])
@@ -1674,6 +1714,134 @@ class Drive(DriveCase):
         # The running worker is not taken for one that exited.
         self.assertEqual(self.task(1).get("status"), "running")
         self.assertEqual(self.events(), [])
+
+
+class Once(TickCase):
+    """Each occurrence of an event is told once; an answer or a change makes the next one new."""
+
+    def dialog(self, **term):
+        self.hc(terminals={"f1": dict({"name": "t1-t1", "argv": [], "cwd": None, "parent": None, "notify": False,
+                                       "state": "live", "status": "blocked", "kind": "permission", "msg": "Run ls?",
+                                       "turn": 0}, **term)})
+
+    def test_a_dialog_is_told_once_until_it_is_answered(self):
+        self.tasksfile([RUNNING])
+        self.dialog()
+        out = self.tick()
+        self.assertEqual((out["event"], out["inbox"]), ("dialog", "permission"))
+        self.assertIn("Run ls?", out["say"])
+        self.assertEqual(self.tick(), {"state": "idle"})
+        # Another task's question in the one inbox slot does not bring it back.
+        write(self.inbox, json.dumps({"event": "ready", "task": "T2", "kind": "merge", "say": "x", "time": "x"}))
+        self.assertEqual(self.tick(), {"state": "idle"})
+        self.assertEqual(self.e.hsk("resume", self.tasks)[0], 0)
+        self.assertEqual(self.tick()["event"], "dialog")
+
+    def test_the_same_dialog_later_is_a_new_one(self):
+        self.tasksfile([RUNNING])
+        self.dialog()
+        self.assertEqual(self.tick()["event"], "dialog")
+        self.dialog(status="working")
+        self.assertEqual(self.tick(), {"state": "idle"})
+        self.assertFalse(os.path.exists(self.inbox))
+        self.dialog()
+        self.assertEqual(self.tick()["inbox"], "permission")
+
+    def test_an_error_that_stays_is_told_once(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        os.unlink(os.path.join(self.e.bin, "hc"))
+        write(os.path.join(self.e.bin, "hc"), "#!/bin/sh\necho no >&2\nexit 1\n", 0o755)
+        out = self.tick()
+        self.assertEqual((out["event"], out["inbox"]), ("error", "error"))
+        logged = len(self.events())
+        out = self.tick()
+        self.assertEqual((out["event"], out["repeated"]), ("error", True))
+        self.assertNotIn("inbox", out)
+        self.assertEqual([e.get("step") for e in self.events()[logged:] if e.get("step")], [])
+
+    def test_a_new_head_asks_to_merge_again(self):
+        self.tasksfile([waiting(1, "done") + " · merge ask"])
+        self.pr_records({1: dict(contexts=self.green(), reviewDecision="APPROVED")})
+        self.assertEqual(self.tick()["inbox"], "merge")
+        self.set_sidecar(1, expect_new_head=True)
+        self.pr_records({1: dict(contexts=self.green(), reviewDecision="APPROVED", headRefOid=NEW_SHA)})
+        self.assertEqual(self.tick()["inbox"], "merge")
+
+
+class EventNames(unittest.TestCase):
+    """Every event name the scripts can produce is classified in driver.py, or listed here as one that no tick
+    step returns. A new name fails this test until someone decides who hears of it."""
+
+    ROUTED = {"checks_failed", "feedback_found", "pr_rule_ready"}  # hsk watch's, acted on by on_pr_event
+    NOT_FROM_A_STEP = {
+        "gate_pass", "gate_fail", "exited", "silent", "timeout",  # hcio.wait_report's, read by its callers
+        "triage", "failed", "stale", "dry_run", "dispatching", "review", "skipped",  # other commands and records
+        "person_request",  # a stage_event
+        "none", "pending", "already_watching", "on_ready",  # hsk watch and hsk on-ready by hand
+        "paused", "finished",  # drive's own
+    }
+    RECORDERS = ("log", "log_event", "log_task", "log_attempt", "save_wait")
+
+    def names(self):
+        """Constants given as an `event` in a dict display, a keyword or an item assignment, outside calls
+        that only write events.jsonl."""
+        import ast
+        found = {}
+
+        def constants(node):
+            if isinstance(node, ast.IfExp):
+                return constants(node.body) + constants(node.orelse)
+            return [node.value] if isinstance(node, ast.Constant) and isinstance(node.value, str) else []
+
+        def visit(node, where):
+            if isinstance(node, ast.Call):
+                f = node.func
+                if (f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)) in self.RECORDERS:
+                    return
+                for k in node.keywords:
+                    if k.arg in ("event", "event_"):
+                        found.update((n, where) for n in constants(k.value))
+            elif isinstance(node, ast.Dict):
+                for k, v in zip(node.keys, node.values):
+                    if isinstance(k, ast.Constant) and k.value == "event":
+                        found.update((n, where) for n in constants(v))
+            elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Subscript):
+                k = node.targets[0].slice
+                k = getattr(k, "value", k)  # Python 3.8's Index, or the constant's own value
+                if k == "event" or getattr(k, "value", None) == "event":
+                    found.update((n, where) for n in constants(node.value))
+            elif isinstance(node, ast.FunctionDef) and node.name == "for_person":
+                return
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "for_person":
+                found.update((n, where) for n in constants(node.args[2]))
+            for child in ast.iter_child_nodes(node):
+                visit(child, where)
+        for name in ("driver", "hsk", "watch", "hcio"):
+            with open(os.path.join(os.path.dirname(HSK), name + ".py"), encoding="utf-8") as f:
+                visit(ast.parse(f.read()), name)
+        return found
+
+    def test_every_event_name_is_classified_once(self):
+        import driver
+        groups = [driver.PERSON_EVENTS, driver.NOTICES, driver.RECORD_ONLY, tuple(self.NOT_FROM_A_STEP),
+                  tuple(self.ROUTED)]
+        flat = [n for g in groups for n in g]
+        self.assertEqual(sorted(flat), sorted(set(flat)), "a name is in two groups")
+        found = self.names()
+        self.assertEqual({n: w for n, w in found.items() if n not in flat}, {}, "unclassified event names")
+        self.assertEqual([n for n in flat if n not in found], [], "names nothing produces")
+        for n in ("manual", "no_pr", "escalated", "awaiting_approval"):
+            self.assertIn(n, found)
+
+    def test_a_name_no_one_classified_reaches_the_person(self):
+        case = TickCase("setUp")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.tasksfile([RUNNING])
+        import driver
+        with mock.patch.dict(os.environ, {k: v for k, v in case.e.env.items() if v is not None}, clear=True):
+            line = driver.Tick(case.tasks, None).record("new", "T1", {"event": "brand_new"}, None)
+        self.assertEqual(line["inbox"], "brand_new")
 
 
 class Conflict(DriveCase):
