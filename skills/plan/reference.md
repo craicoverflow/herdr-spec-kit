@@ -64,7 +64,7 @@ names are Haiku 5.5, Sonnet 5.5 and Opus 5.5.
 commit), and tasks that share a PR share a `worker W<n>`. This is the default: group consecutive
 tasks in one repo unless there is a reason to split.
 
-- A group: one repo, consecutive task numbers, one branch (`<prefix>/T<first>`), one PR.
+- A group: one repo, consecutive task lines, one branch (`<prefix>/T<first>`), one PR.
 - Only the last task may have a `pr` or `manual` gate. Give the others a `cmd` gate.
 - Each task after the first needs the one before it (`needs T<n-1>`).
 - Only the first task may need `@merged` or `@verified`. Others need only tasks in the group or before it.
@@ -243,6 +243,7 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
 
 #### Line grammar
 
+- Tasks run in the order of their lines, each once its `needs` are met. `T<n>` is only a name.
 - `- [ ] ` then segments joined by ` · `: the link `[[<prefix>-briefs/T<n>]]`, the ID `T<n>`, then
   `<keyword> <value>` segments.
 - `needs T<n>[@pr-ready|@merged|@verified], ...`; `worker W<n>` (optional); `repo <path>`; `tier haiku|sonnet|opus`;

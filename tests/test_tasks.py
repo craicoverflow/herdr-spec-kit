@@ -188,7 +188,7 @@ class Next(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertIn("approved", err)
 
-    def test_ready_lowest_number(self):
+    def test_ready_first_line_not_lowest_number(self):
         body = (
             line(1, "repo . · tier haiku · gate pr · status done", checked=True)
             + line(10, "needs T1 · repo . · tier haiku · gate pr · status pending")
@@ -198,7 +198,7 @@ class Next(unittest.TestCase):
         code, out, _ = self.nxt(body)
         self.assertEqual(code, 0)
         self.assertEqual(out["state"], "ready")
-        self.assertEqual(out["task"]["id"], "T2")
+        self.assertEqual(out["task"]["id"], "T10")
         self.assertEqual(out["pending"], 3)
 
     def test_running_wins(self):
@@ -210,8 +210,8 @@ class Next(unittest.TestCase):
         )
         _, out, _ = self.nxt(body)
         self.assertEqual(out["state"], "running")
-        self.assertEqual(out["task"]["id"], "T3")
-        self.assertEqual(out["running"], ["T3", "T4"])
+        self.assertEqual(out["task"]["id"], "T4")
+        self.assertEqual(out["running"], ["T4", "T3"])
         self.assertEqual(out["blocked"], ["T5"])
 
     def test_blocked_offers_nothing(self):

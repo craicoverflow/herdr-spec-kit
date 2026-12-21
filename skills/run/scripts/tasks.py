@@ -36,6 +36,8 @@ Cost is the task's ledger dollars plus, for the running task, its status-line se
 dollars already recorded for the task; `$-` when there is no data. Missing ledger or session files are not errors.
 `--watch` redraws every `--interval` seconds until Ctrl-C (exit 0).
 
+Tasks run in the order of their lines; a task's number is only its name. `needs` still gates each one.
+
 The only code that parses or writes task lines. Standard library only, Python 3.9+.
 
     tasks.py next <tasks-file> [--merged T4,T7]
@@ -264,7 +266,8 @@ class TasksFile:
         return frontmatter(self.raw, key)
 
     def tasks(self):
-        return sorted(self.by_id.values(), key=lambda t: t.n)
+        """The tasks in run order: the order of their lines in the file, not of their numbers."""
+        return sorted(self.by_id.values(), key=lambda t: t.index)
 
     def task(self, tid):
         if tid not in self.by_id:
@@ -343,7 +346,7 @@ class TasksFile:
             needs = []
         group = self.group(t)
         # The live agent of a group is the one the latest earlier member ran on.
-        earlier = [x for x in group if x.n < t.n and x.get("term")]
+        earlier = [x for x in group if x.index < t.index and x.get("term")]
         eff_merge, eff_after = merge_settings(self, t)
         uncapped = effective_merge(t.get("merge"), pr_toml(self, t)[0]["merge"]["policy"])
         lowered = {"effective_merge_reason": merge_cap(self, t)[1]} if eff_merge != uncapped else {}
@@ -574,9 +577,9 @@ def next_decision(tf, merged=()):
         return any(status[x.id] in PASSED for x in tf.group(t))
 
     # A group that has begun goes first, so nothing else switches its branch midway.
-    for t in sorted(pending, key=lambda x: (not (x.get("worker") and started(x)), x.n)):
+    for t in sorted(pending, key=lambda x: (not (x.get("worker") and started(x)), x.index)):
         unmet = [(i, k) for i, k in t.needs() if not edge_met(tf, i, k, merged)]
-        in_turn = all(status[x.id] in PASSED for x in tf.group(t) if x.n < t.n)
+        in_turn = all(status[x.id] in PASSED for x in tf.group(t) if x.index < t.index)
         if not unmet and in_turn and ready is None:
             ready = t
         elif unmet and all(k != "pr-ready" and status[i] in PASSED for i, k in unmet):
@@ -733,11 +736,17 @@ def cmd_set(tf, tid, pairs):
     return 0
 
 
+def comes_after(other, t):
+    """Whether `other` is t or still has to run after it. A task that has passed is behind every other."""
+    return other.index >= t.index and other.get("status") not in PASSED
+
+
 def lint_groups(tf):
     """Rules for tasks that share a worker: one agent, one repo, one branch, one PR."""
     errors = []
     groups = {}
-    for t in tf.tasks():
+    order = tf.tasks()
+    for t in order:
         worker = t.get("worker")
         if worker is None:
             continue
@@ -747,8 +756,8 @@ def lint_groups(tf):
             groups.setdefault(worker, []).append(t)
     for worker, members in groups.items():
         first, last = members[0], members[-1]
-        if [t.n for t in members] != list(range(first.n, first.n + len(members))):
-            errors.append("%s: tasks must have consecutive numbers" % worker)
+        if order[order.index(first):order.index(last) + 1] != members:
+            errors.append("%s: tasks must be on consecutive task lines" % worker)
         if len({tf.repo_abs(t.get("repo")) for t in members}) > 1:
             errors.append("%s: tasks must share one repo" % worker)
         for prev, t in zip(members, members[1:]):
@@ -768,13 +777,13 @@ def lint_groups(tf):
                 other = tf.by_id.get(nid)
                 if other is None:
                     continue
-                if other.n >= t.n:
+                if comes_after(other, t):
                     errors.append("%s: needs %s, which does not run before it" % (t.id, nid))
                 if t is first:
                     continue
                 if kind in ("merged", "verified"):
                     errors.append("%s: only the first task of %s may need @%s" % (t.id, worker, kind))
-                elif other.n > first.n and other.get("worker") != worker:
+                elif comes_after(other, first) and other.get("worker") != worker:
                     errors.append("%s: needs %s, which runs after %s starts" % (t.id, nid, worker))
     return errors
 
@@ -1506,7 +1515,7 @@ def lint_plan(tf):
         try:
             for nid, _ in t.needs():
                 other = tf.by_id.get(nid)
-                if other is not None and other.n >= t.n:
+                if other is not None and comes_after(other, t):
                     errors.append("%s: needs %s, which comes after it" % (t.id, nid))
         except ValueError:
             pass
@@ -1921,7 +1930,7 @@ IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", 
 
 def reset_target(tf, t):
     """(commit, None) to go back to, or (None, why not)."""
-    earlier = [x for x in tf.group(t) if x.n < t.n and x.get("status") in PASSED]
+    earlier = [x for x in tf.group(t) if x.index < t.index and x.get("status") in PASSED]
     if any(not x.get("head") for x in earlier):
         return None, "a passed task has no recorded commit"
     if earlier:
