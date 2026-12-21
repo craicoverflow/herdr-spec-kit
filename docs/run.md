@@ -46,6 +46,14 @@ The spec agent, the idea agent and the planner hand questions and results to `hs
 Bash call with a quoted heredoc (`<<'HSK_END'`); `hsk` writes the drafts file itself. That is one model turn
 less than writing the file first.
 
+Every role has `Bash`, so the `--settings` JSON also carries `permissions.deny` rules (`ROLE_DENY` in
+`adapters.py`): reviewers and triage are denied `git push` (also as `git -C <dir> push`), `gh pr merge` and
+`hsk merge`; workers are denied `gh pr merge`, so `hsk merge` stays the way a PR is merged. Deny rules in a configured
+`--settings` are kept beside them. A probe on Claude Code 2.1.354 showed the denied commands refused even with
+`--permission-mode bypassPermissions`. A rule matches the command as written: `/usr/bin/git push` or `sh -c '...'`
+passes, so this guards against a slip and is not a sandbox. It was not probed inside Code Mode, and agents on other
+CLIs get no rules.
+
 ## Code Mode for workers
 
 `[workers] code_mode` (default `false`) starts workers in Claude Code's experimental Code Mode, where Claude

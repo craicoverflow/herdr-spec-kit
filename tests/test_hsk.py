@@ -128,7 +128,8 @@ class Argv(unittest.TestCase):
                                "--prompt", "p", "--settings", '{"advisorModel":"opus"}')
         self.assertNotIn("--disable-slash-commands", r["argv"])
         self.assertEqual(json.loads(r["argv"][r["argv"].index("--settings") + 1]),
-                         {"disableClaudeAiConnectors": True, "advisorModel": "opus"})
+                         {"disableClaudeAiConnectors": True, "advisorModel": "opus",
+                          "permissions": {"deny": ["Bash(gh pr merge *)"]}})
 
     def test_lean_settings_from_config_per_role(self):
         self.e.config('[lean]\nskill_budget = 0\nexclude_dynamic = false\n\n[lean.planner]\nconnectors = true\n'
@@ -337,6 +338,40 @@ class ToolsAndCache(unittest.TestCase):
         for role, tools in adapters.ROLE_TOOLS.items():
             if role != "coordinator":
                 self.assertNotIn("AskUserQuestion", tools, role)
+
+    def deny(self, argv):
+        if "--settings" not in argv:
+            return []
+        self.assertEqual(argv.count("--settings"), 1)
+        return json.loads(argv[argv.index("--settings") + 1]).get("permissions", {}).get("deny", [])
+
+    def test_deny_rules_per_role(self):
+        for role in ("spec-review", "plan-review", "code-review", "triage"):
+            deny = self.deny(self.argv(role))
+            for rule in ("git push *", "git -C * push", "git -C * push *", "gh pr merge *",
+                         'python3 "$HSK" merge *', "python3 $HSK merge *",
+                         "python3 %s merge *" % os.path.join(os.path.realpath(SCRIPTS), "hsk.py")):
+                self.assertIn("Bash(%s)" % rule, deny, role)
+        self.assertEqual(self.deny(self.argv("worker")), ["Bash(gh pr merge *)"])
+        for role in ("spec", "idea", "planner"):
+            self.assertEqual(self.deny(self.argv(role)), [], role)
+
+    def test_deny_rules_do_not_depend_on_lean_and_keep_configured_ones(self):
+        self.e.config('[lean]\nconnectors = true\n\n[review]\nargv = ["claude", "--model", "sonnet", "--settings", '
+                      '\'{"permissions":{"allow":["Read"],"deny":["Bash(curl *)","Bash(gh pr merge *)"]}}\']\n')
+        a = self.argv("code-review")
+        deny = self.deny(a)
+        self.assertEqual(deny[:2], ["Bash(curl *)", "Bash(gh pr merge *)"])
+        self.assertEqual(deny.count("Bash(gh pr merge *)"), 1)
+        self.assertIn("Bash(git push *)", deny)
+        self.assertEqual(json.loads(a[a.index("--settings") + 1])["permissions"]["allow"], ["Read"])
+        self.assertIn("Bash(gh pr merge *)", self.deny(self.argv("worker")))
+        self.e.config('[review]\nargv = ["claude", "--settings", \'{"permissions":{"deny":"x"}}\']\n')
+        self.assertIn("permissions.deny", self.argv("code-review", code=2))
+
+    def test_other_clis_get_no_deny_rules(self):
+        self.e.config('[review]\nargv = ["agent", "--model", "gpt-5.6-sol-medium"]\n')
+        self.assertNotIn("--settings", self.argv("code-review"))
 
     def test_tools_config_replaces_a_list_or_turns_it_off(self):
         self.e.config('[lean.worker]\ntools = ["Bash", "Read", "Edit", "Write", "WebFetch"]\n\n'

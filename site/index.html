@@ -2084,8 +2084,8 @@ footer {
       </article>
       <article class="guard-card">
         <span class="guard-tag">[lean] + --tools</span>
-        <h3>Read-only by construction</h3>
-        <p>Connectors off, skill list capped, dynamic sections excluded. Reviewers and triage receive only <code>Bash,Read,Glob,Grep,ToolSearch</code> — no <code>Edit</code>, <code>Write</code>, <code>Agent</code>, or timers.</p>
+        <h3>Lean tools, denied pushes</h3>
+        <p>Connectors off, skill list capped, dynamic sections excluded. Reviewers and triage receive only <code>Bash,Read,Glob,Grep,ToolSearch</code> — no <code>Edit</code>, <code>Write</code>, <code>Agent</code>, or timers — and are denied <code>git push</code>, <code>gh pr merge</code> and <code>hsk merge</code>; workers are denied <code>gh pr merge</code>. A guard on the usual command forms, not a sandbox.</p>
       </article>
       <article class="guard-card">
         <span class="guard-tag">pr.toml + hsk merge</span>

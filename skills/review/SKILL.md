@@ -29,7 +29,10 @@ Each mode has its own file in this folder. Read only the one you need.
   reviews use `[review] argv`; spec reviews use the `[[review.rounds]]` entry for the round, or
   `[review] argv`. As a subagent, use Sonnet 5.5 at medium, and Opus 5.5 only for a hard or
   high-stakes spec. See `../run/cost-guidance.md`.
-- **Read-only.** Never dispatch the review as a task: it must not open a branch or a pull request.
+- **Read-only.** You change nothing: no edit, commit, push or merge. You have no Edit or Write tool, and
+  the kit starts a `claude` reviewer with rules that deny `git push`, `gh pr merge` and `hsk merge`. You
+  still have Bash, so the rest rests on you. Another reviewer CLI gets no such rules. Never dispatch the
+  review as a task: it must not open a branch or a pull request.
 
 ## Red flags
 

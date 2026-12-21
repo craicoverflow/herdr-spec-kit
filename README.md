@@ -274,8 +274,11 @@ changes this, for all roles or one (`[lean.spec] connectors = true` keeps connec
 profile that needs one). Project MCP servers are kept unless `strict_mcp = true`.
 
 Each role also gets a `--tools` list. Workers, the spec agent, the idea agent and the planner get
-`Bash,Read,Edit,Write,Glob,Grep,ToolSearch`; reviewers and triage get `Bash,Read,Glob,Grep,ToolSearch`, so they
-are read-only by construction. A lean worker's request went from 44.6k tokens to about 11k. `ToolSearch` keeps
+`Bash,Read,Edit,Write,Glob,Grep,ToolSearch`; reviewers and triage get `Bash,Read,Glob,Grep,ToolSearch`, with no
+Edit or Write tool. They still have `Bash`, so the kit also passes `permissions.deny` rules: reviewers and triage are
+denied `git push`, `gh pr merge` and `hsk merge`, and workers are denied `gh pr merge`. The rules match the usual
+form of each command (not `/usr/bin/git push` or `sh -c '...'`), so they are a guard, not a sandbox, and nothing
+stops a shell command that writes a file. Only `claude` agents get them. A lean worker's request went from 44.6k tokens to about 11k. `ToolSearch` keeps
 MCP tools usable, loaded when needed. `[lean.<role>] tools = [...]` replaces a role's list (add `WebFetch` for
 workers that need the web), and `tools = false` drops the flag. Only `claude` agents get it.
 
