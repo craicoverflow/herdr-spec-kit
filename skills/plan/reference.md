@@ -30,14 +30,14 @@ names are Haiku 5.5, Sonnet 5.5 and Opus 5.5.
 | Standard (default) | `sonnet` | everything else |
 
 - **Effort:** start at `medium`; add one level for each of V=2, R=2 and N=2 (levels: low, medium,
-  high, xhigh, max). Narrow open design (D=2, R=0, S=0) is at least `high`. The expected effort is
-  capped at `high`: `xhigh` and `max` always need an `override:` line. `sonnet` may be `low` when
-  D=S=V=R=C=0 and N<=1.
+  high, xhigh, max). Narrow open design (D=2, R=0, S=0) is at least `high`. The mapping stops at
+  `high`. `sonnet` may be `low` when D=S=V=R=C=0 and N<=1.
 - **Advisor:** `opus` on `sonnet` when D=1, or R=2 and V>=1, or D=2 with R=0 and S=0; `sonnet` on
   `haiku` when R=2; otherwise `none`.
-- **Override:** a card that departs from the mapping needs an `override: <reason>` line in the brief
-  (a profile's sizing hint goes there too, as `override: profile <file name>: <hint>`). `tasks.py lint`
-  errors on a departure without one, and on a task line whose tier, effort or advisor differs from the card.
+- **Override:** a card whose tier, effort or advisor the mapping does not give needs an
+  `override: <reason>` line in the brief. So `xhigh` and `max` always need one, and a `high` the mapping
+  gives needs nothing. A profile's sizing hint goes there too, as
+  `override: profile <file name>: <hint>`. `tasks.py lint` errors on a departure without one, and on a task line whose tier, effort or advisor differs from the card.
 - **Budget** (`budget $<n>` on the card): the median dollars that `tasks.py stats` shows for the task's
   `kind` (kind `none` when it has none) at that `tier:effort`, when its n is at least 5; otherwise the
   figure from the table in `cost-guidance.md`. For `max`, or when an advisor is set and the table has
@@ -70,8 +70,9 @@ tasks in one repo unless there is a reason to split.
 Every task has a gate: how the runner decides it is done. Never leave it empty.
 
 - `cmd:<command>`: an executable check run in the task's repo (tests, typecheck). Exit 0 passes.
-- `pr`: the task opens a PR, then a rule supplied on the user's machine (not part of this kit, see
-  `docs/extending-gates.md`) drives it to ready. Use for most code tasks in repos that gate on PRs.
+- `pr`: the task opens a PR and its CI checks must pass. An optional `pr.md` rule on the user's machine
+  (not part of this kit, see `docs/extending-gates.md`) is then judged once. Use for most code
+  tasks in repos that gate on PRs.
 - `manual`: the person confirms. Use only when nothing can be checked, and say why.
 
 A `cmd` gate must exercise the behaviour: a test run, a typecheck, a build, a script that calls the
@@ -81,8 +82,18 @@ config-only task, and say so in the reason.
 Prefer the narrowest command that still fails when the task is not done (one test file, not the
 whole suite), unless the task is the final verification task.
 
-A gate checks an exit code the repo controls (its tests, build or typecheck). Do not gate on a
-tool's warnings or on checks the repo cannot change.
+A `cmd` gate checks an exit code the repo controls (its tests, build or typecheck). Do not gate on a
+tool's warnings or on checks the repo cannot change. The other kinds are judged differently:
+
+| Gate | Who decides |
+|---|---|
+| `cmd:<command>` | the exit code |
+| `pr`, no `pr.md` rule | the PR's CI checks |
+| `pr`, with a `pr.md` rule | the PR's CI checks, then an agent turn that judges the PR against the rule |
+| `manual` | the person |
+
+`python3 ../run/scripts/tasks.py gate-rule <tasks file> T<n>` says whether a `pr` task has a rule (`path` is
+not `null`). The planner's result names the kind for each task, so the person approves it knowingly.
 
 ## Needs
 
@@ -112,7 +123,7 @@ never says "see the spec": whatever the worker needs from them is copied into `#
 <One paragraph: what this task delivers and why.>
 
 Follow the `herdr-spec-kit:build` skill. Size: <XS|S|M>.
-Effort: <level>. <One-line justification, required for high, xhigh or max.>
+Effort: <level>.
 
 ## Scope
 - In: <files and areas>

@@ -98,7 +98,7 @@ Task effort is chosen per task by the planner, never by config. A task with no e
 | `opus` | Opus 5.5 | hard or high-stakes tasks only | `medium` |
 
 - `high`, `xhigh` and `max` only for tasks that earned them (hard debugging, multi-file refactors,
-  long agentic runs), each with a one-line reason in the brief.
+  long agentic runs). When that needs an `override:` line: `../plan/reference.md`, "Tier".
 - Role agents (planner, spec agent, reviewers) take a model and an effort, set in config
   (`[planner] effort`, `[spec] effort`; reviewers take the effort in their argv).
 - Failure ladder, at most 3 worker attempts: after the first failure, the same agent gets the debugging

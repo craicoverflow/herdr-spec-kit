@@ -150,8 +150,9 @@ plans/<prefix>-handoffs/          (created by tasks.py when a task starts, fille
    `plans/.drafts/<prefix>-reply.md` with your Write tool, then run in the background
    `hsk agent reply <dispatch> --wait < plans/.drafts/<prefix>-reply.md`.
 6. **Relay to the person.** Show the result (`text`), as the relay rules say. It holds the task
-   count, the worker groups, the tier and gate per task, the lint and review results and the
-   untrusted repos. Add one line: check each task's worker, tier and gate, run `claude` once in each
+   count, the worker groups, the tier and gate kind per task (who decides it: an exit code, CI checks, an
+   agent judging `pr.md`, or the person), the lint and review results and the
+   untrusted repos. Add one line: check each task's worker, tier and gate kind, run `claude` once in each
    untrusted repo and accept the prompt before `run`, and approve the plan and the tasks file, the
    plan only, or say what to change. To revise, send the person's words as in step 5. "Looks fine"
    about one part is not approval of the whole; ask once more if unsure.

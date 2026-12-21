@@ -64,8 +64,7 @@ is only `HSK_END` in the text.
    file. Every path in its `## Scope` is one you saw in step 1, or a new file in a folder you saw.
    **Size each task:** score the six factors and run `hsk size D<n> S<n> V<n> R<n> N<n> C<n>
    [--kind <kind>]`; copy its `card` into `## Sizing` (with its `note`, if any) and its `segments`
-   onto the tasks line. A departure from the card needs an `override:` line; high, xhigh or max need
-   a one-line reason in the brief.
+   onto the tasks line. When an `override:` line is needed: `reference.md`, "Tier".
 6. **Ask who may merge each PR, and how to check it live.** List every **PR task**: a task with no
    `worker`, or the last task of its worker group. A task that is not last in its group has no PR, so
    leave it out.
@@ -134,8 +133,9 @@ is only `HSK_END` in the text.
    line when the fact is wrong, or keep it and say why in an `override:` line. If the Tasks table
    changed, paste `tasks.py table` again. Blockers left after round two are open questions.
 11. **Hand in the result**, at most 20 lines: the plan, tasks and brief paths;
-    the task count, the worker groups, and the tier and gate per task (one line each); the lint
-    result; the baseline result, or why there is none; the untrusted repos; the review rounds (or why
+    the task count and the worker groups; per task, one line with its tier and its gate kind, saying who
+    decides it (`cmd: exit code`, `pr: CI checks`, `pr: CI checks, then an agent judges pr.md`, `manual: you
+    decide`; `reference.md`, "Gate"; run `tasks.py gate-rule` for each `pr` task); the lint result; the baseline result, or why there is none; the untrusted repos; the review rounds (or why
     review was skipped), blockers fixed and left, and sizing suggestions; the open questions. Give it to `hsk done` in a
     quoted heredoc (above); it writes `plans/.drafts/<prefix>-result.md`. If you could not write the
     plan, give why to `hsk done --blocked` the same way. End your turn.

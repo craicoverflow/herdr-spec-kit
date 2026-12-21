@@ -30,8 +30,8 @@ programs). Report its errors as blockers and do not re-check them by hand.
 7. **Round 1 only: the sizing check.** Do not re-judge the tier. For each brief's `## Sizing` card,
    check its facts against the brief: is D really 0 (is the design settled)? Is V right (does a
    `cmd:` gate exercise the behaviour, or only lint)? Are S, R, N and C right? Flag a missing card, a
-   card off the mapping with no `override:`, an `override:` whose reason does not hold, and `high`,
-   `xhigh` or `max` with no one-line reason. Each is a suggestion (task ID and evidence, and the
+   card off the mapping with no `override:` (`../plan/reference.md`, "Tier") and an `override:` whose
+   reason does not hold. Each is a suggestion (task ID and evidence, and the
    factor's new value) unless it breaks a plan rule.
 8. Rounds after the first skip check 7: re-check only what the earlier blockers named.
 
