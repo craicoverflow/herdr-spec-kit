@@ -588,6 +588,18 @@ class Run(unittest.TestCase):
         self.hsk("wait", self.tasks, "T1")
         self.assertEqual(self.task(1)["status"], "blocked")
 
+    def test_a_brief_without_a_budget_raises_no_over_budget(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        path = os.path.join(self.plans, "p-briefs", "T1.md")
+        with open(path) as f:
+            text = f.read()
+        write(path, text.replace(" · budget $0.10", ""))
+        sys.path.insert(0, SCRIPTS)
+        import hsk
+        tf = hsk.tasks.TasksFile(self.tasks)
+        self.assertIsNone(hsk.budget_check(tf, tf.by_id["T1"], None))
+        self.assertEqual(hsk.tasks.lint_result(tf)["errors"], [])
+
     def test_wait_raises_over_budget_once(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
         self.rules([{"on": "run", "name": "^t1-", "status": "working", "turn_add": 1}])
@@ -963,12 +975,14 @@ class AgentOverrides(unittest.TestCase):
     def flag(self, argv, name):
         return argv[argv.index(name) + 1]
 
-    def test_spec_prompt_names_the_launch_effort(self):
+    def test_spec_prompt_names_the_interview_depth(self):
         config = '[layout]\nagent_tabs = false\n[spec]\neffort = "high"\n'
         cases = [("medium", None, "", ()),
                  ("high", config, "", ()),
                  ("low", config, "Overrides: effort=low\n", ()),
-                 ("max", config, "Overrides: effort=low\n", ("--effort", "max"))]
+                 ("max", config, "Overrides: effort=low\n", ("--effort", "max")),
+                 ("low", config + 'depth = "low"\n', "", ("--effort", "max")),
+                 ("medium", 'cost = "quality"\n[layout]\nagent_tabs = false\n', "", ())]
         for level, conf, text, flags in cases:
             with self.subTest(level=level):
                 self.setUp()
@@ -977,10 +991,10 @@ class AgentOverrides(unittest.TestCase):
                     self.e.config(conf)
                 self.hsk("agent", "start", "--role", "spec", "--run", "o", "--brief", brief, *flags)
                 argv = self.state()["terminals"]["f1"]["argv"]
-                self.assertTrue(argv[-1].endswith("Launch effort: %s." % level), argv[-1])
+                self.assertTrue(argv[-1].endswith("Interview depth: %s." % level), argv[-1])
         self.setUp()
         _, argv = self.start("planner", "Overrides: effort=low\n")
-        self.assertNotIn("Launch effort", argv[-1])
+        self.assertNotIn("Interview depth", argv[-1])
 
     def test_spec_effort_from_the_brief(self):
         out, argv = self.start("spec", "Short name: o\nOverrides: effort=low\n")
@@ -1210,7 +1224,7 @@ class PhaseAgents(unittest.TestCase):
         term = self.state()["terminals"]["f1"]
         self.assertIn("CLAUDE_CODE_PROMPT_CACHE_TTL=1h", term["argv"])
         self.assertIn("HSK_DRAFTS=" + self.drafts(), term["argv"])
-        self.assertTrue(term["argv"][-1].endswith("Coordinator: t0. Launch effort: medium."))
+        self.assertTrue(term["argv"][-1].endswith("Coordinator: t0. Interview depth: medium."))
         dispatch = out["dispatch"]
         out = self.hsk("agent", "wait", dispatch)
         self.assertEqual((out["event"], out["text"]), ("ask", "Q: who is it for?\nGUESS: you"))

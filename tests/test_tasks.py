@@ -1916,6 +1916,13 @@ class Sizing(unittest.TestCase):
         code, out, _ = run("lint", fx.path)
         return code, out
 
+    def test_the_budget_is_optional_but_must_parse(self):
+        sys.path.insert(0, os.path.dirname(SCRIPT))
+        import tasks
+        self.assertIsNone(tasks.read_card("## Sizing\nD0 S0 V0 R0 N0 C0 → haiku:medium · advisor none\n")["budget"])
+        self.ok((0, 0, 0, 0, 0, 0), "haiku", "medium", budget="$0.02")
+        self.bad((0, 0, 0, 0, 0, 0), "haiku", "medium", budget="cheap")
+
     def ok(self, *a, **k):
         code, out = self.check(*a, **k)
         self.assertEqual((code, out["errors"]), (0, []))

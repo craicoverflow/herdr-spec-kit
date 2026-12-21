@@ -2,6 +2,13 @@
 
 For the planner (`planner.md`) and for anyone editing a plan by hand. Paths are relative to this file.
 
+## Words
+
+- **gate**: how the runner decides a task is done, before its PR merges.
+- **verify**: the optional command that proves it live, after the merge.
+- **check card**: a reusable verify, kept in your `[kb]` folder.
+- **depth**: how far the spec interview goes. **effort**: how hard an agent thinks. **tier**: the model class.
+
 ## Tier
 
 Tier, effort and advisor for every task come from its **sizing card**, a line in the brief's
@@ -38,11 +45,12 @@ names are Haiku 5.5, Sonnet 5.5 and Opus 5.5.
   `override: <reason>` line in the brief. So `xhigh` and `max` always need one, and a `high` the mapping
   gives needs nothing. A profile's sizing hint goes there too, as
   `override: profile <file name>: <hint>`. `tasks.py lint` errors on a departure without one, and on a task line whose tier, effort or advisor differs from the card.
-- **Budget** (`budget $<n>` on the card): the median dollars that `tasks.py stats` shows for the task's
+- **Budget** (`budget $<n>` on the card, optional): the median dollars that `tasks.py stats` shows for the task's
   `kind` (kind `none` when it has none) at that `tier:effort`, when its n is at least 5; otherwise the
   figure from the table in `cost-guidance.md`. For `max`, or when an advisor is set and the table has
   no figure, use the next figure up and add a short note in the brief. The budget is recorded in the
-  ledger and shown by `stats`. It is not enforced.
+  ledger and shown by `stats`. It is not enforced. Without it the task gets no `over_budget` alert and, with
+  no ledger median either, adds nothing to the plan's projected spend; nothing else changes.
 - Write `effort <level>`, `advisor <model>` (only when not `none`) and optionally `kind <name>` on the
   tasks line, matching the card. Haiku takes `low` to `max`; `low` may skip checks.
 - When the call is close, take the lower value. A failed gate gets the same agent one effort level
@@ -269,7 +277,7 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
   pods). Good: `kubectl get pods -l app=x -o name | grep -q .`, or a `jq -e` assertion. That pipe exits 1
   (`fail`) when the cluster is unreachable; to record unknown instead, use
   `out=$(kubectl get pods -l app=x -o name) || exit 75; [ -n "$out" ]`.
-- **Check cards.** A check card is a reusable after-merge check: its steps in prose, with a script beside it.
+- **Check cards.** A check card is a reusable `verify`: its steps in prose, with a script beside it.
   `verify check:<card> <args>` runs one. A `@verified` edge works as it does for `verify cmd:`, which is
   unchanged.
   - Cards live in one KB folder, `~/.config/herdr-spec-kit/kb/` unless `[kb] dir` is set. A card is

@@ -37,8 +37,8 @@ are using, with no override or model switch needed.
 3. **Write the brief** to `specs/.drafts/<short-name>-brief.md` with your Write tool:
    `Short name: <short-name>`; the person's request, unedited; the repos and files they named
    (absolute paths). Nothing of your own, except the `Overrides:` line when the person gave one.
-   The spec agent's launch effort is also the interview depth it recommends in its first question. The person
-   picks the depth there, and that does not change the agent's effort.
+   The spec agent's first question is the interview's depth. It recommends `[spec] depth`, else the effort set
+   for the agent. The person picks the depth there, and that does not change the agent's effort.
 4. **Start the spec agent** as the protocol says. Judge the size from the person's request. Then wait for its
    events: `ask` comes first, and `done` goes to step 6.
 5. **Sending the person's words**: as the protocol says, for every answer and every revision.

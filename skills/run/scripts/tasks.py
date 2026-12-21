@@ -5,7 +5,8 @@ A task line may carry an optional `effort <level>` segment (planner-written, any
 each attempt as `<tier>` or `<tier>:<effort>`, so cost can be reviewed afterwards.
 
 A task line may also carry `advisor <model>` and `kind <label>`. `lint` reads each brief's `## Sizing` card
-(`D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02`, optional `override: <reason>`) and checks the
+(`D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02`, the budget optional, and an optional
+`override: <reason>`) and checks the
 line against the card and the card against a fixed mapping; a missing card only warns.
 
 A task line may carry one `verify` segment, a check that runs after the PR is merged: `verify cmd:<command>`,
@@ -117,7 +118,7 @@ LINK_RES = (re.compile(r"^\[\[.+-briefs/T(\d+)\]\]$"), re.compile(r"^\[\[.+-plan
 SIZING_RE = re.compile(r"^## Sizing\s*$", re.M)
 CARD_RE = re.compile(
     r"D([0-2])\s+S([0-2])\s+V([0-2])\s+R([0-2])\s+N([0-2])\s+C([0-2])\s*(?:→|->)\s*"
-    r"(\w+):(\w+)\s*·\s*advisor\s+(\w+)\s*·\s*budget\s*\$\s*([0-9]+(?:\.[0-9]+)?)")
+    r"(\w+):(\w+)\s*·\s*advisor\s+(\w+)(?:\s*·\s*budget\s*\$\s*([0-9]+(?:\.[0-9]+)?))?")
 HANDOFF_RE = re.compile(r"^## Handoff\s*$", re.M)
 SCOPE_RE = re.compile(r"^## Scope\s*$", re.M)
 
@@ -779,7 +780,8 @@ def lint_groups(tf):
 
 def read_card(text):
     """The brief's sizing card: None (no `## Sizing` section), "bad" (unparsable) or a dict
-    with the factors, tier, effort, advisor, budget and whether an `override:` reason is given."""
+    with the factors, tier, effort, advisor, budget (None when the card has none) and whether an `override:`
+    reason is given."""
     m = SIZING_RE.search(text)
     if m is None:
         return None
@@ -796,12 +798,14 @@ def read_card(text):
             continue
         c = CARD_RE.search(ln)
         if c and card is None:
+            if c.group(10) is None and "budget" in ln:
+                return "bad"  # a budget that cannot be read is an error, not no budget
             card = c
     if card is None:
         return "bad"
     d, sc, v, r_, n, c_ = (int(x) for x in card.groups()[:6])
     return {"D": d, "S": sc, "V": v, "R": r_, "N": n, "C": c_, "tier": card.group(7),
-            "effort": card.group(8), "advisor": card.group(9), "budget": float(card.group(10)),
+            "effort": card.group(8), "advisor": card.group(9), "budget": float(card.group(10)) if card.group(10) else None,
             "override": override}
 
 
@@ -2793,7 +2797,7 @@ def brief_budget(tf, t):
             card = read_card(f.read())
     except OSError:
         return None
-    return card["budget"] if isinstance(card, dict) and card["budget"] > 0 else None
+    return (card["budget"] or None) if isinstance(card, dict) else None
 
 
 def merge_wait_pr(tf, nid, kind):

@@ -2501,7 +2501,7 @@ footer {
       name: 'Interview',
       cmd: ':spec',
       title: 'One question at a time, relayed verbatim',
-      desc: '`spec` is the front door: it hands your rough ask to one spec agent (default Opus at medium effort). Its first question is how deep to go: `low` to `max`, recommending the depth that matches its effort. `medium` is one question at a time; `high` and up ask in rounds against a ten-area checklist. Each question goes out via `hsk ask` in a quoted heredoc and the agent ends its turn. Your coordinator shows it word for word and forwards your exact reply via `hsk agent reply`.',
+      desc: '`spec` is the front door: it hands your rough ask to one spec agent (default Opus at medium effort). Its first question is how deep to go: `low` to `max`, recommending `[spec] depth`. `medium` is one question at a time; `high` and up ask in rounds against a ten-area checklist. Each question goes out via `hsk ask` in a quoted heredoc and the agent ends its turn. Your coordinator shows it word for word and forwards your exact reply via `hsk agent reply`.',
       facts: [['Default model', 'opus:medium'], ['Depth', 'low · medium · high · xhigh · max'], ['Channel', 'hsk ask / reply']],
       ioHead: 'Draft relay mechanics (.drafts/)',
       ioBody: `spec agent  ──▶ asks first: how deep? (low … max, depth recorded in the spec)\nspec agent  ──▶ hsk ask <<'HSK_END' (writes <key>-ask.md & ends turn)\ncoordinator ──▶ hsk agent wait (wakes once, relays verbatim to you)\nyou         ──▶ answer in your own coordinator session\ncoordinator ──▶ hsk agent reply --wait (sends your unedited words)`
@@ -2582,12 +2582,12 @@ footer {
   /* ---------- Section 2: Skills Bento Grid ---------- */
   const SKILLS = [
     { name: 'spec', group: 'step1', step: 'Step 1', meta: 'opus:medium · 1h', desc: 'The front door, for a vague ask too. Dispatches one spec agent to interview you at the depth you pick, one question at a time or in rounds, write the spec (including how you will know it worked live), and run up to two review rounds. Approved only on your explicit yes.' },
-    { name: 'plan', group: 'step2', step: 'Step 2', meta: 'sonnet:high · 1h', desc: 'Writes a thin plan, linted tasks file, and one stand-alone brief per task (plus optional outside-repo test baseline). Asks who may merge each PR and proposes check cards for live verification. Dispatches no task.' },
+    { name: 'plan', group: 'step2', step: 'Step 2', meta: 'sonnet:high · 1h', desc: 'Writes a thin plan, linted tasks file, and one stand-alone brief per task (plus optional outside-repo test baseline). Asks who may merge each PR and proposes a check card to verify each one live. Dispatches no task.' },
     { name: 'run', group: 'step3', step: 'Step 3', meta: 'coordinator', desc: 'Runs in whichever agent and model you are using (warns once if heavy, never blocks). Dispatches each task serially as an ephemeral sub-agent, runs gates and the retry/triage ladder, watches PRs, merges, and verifies.' },
     { name: 'build', group: 'step3', step: 'Step 3', meta: 'worker contract', desc: 'What each task worker follows inside its worktree: thin slices, tests first, clean working tree, and a concise handoff note via hsk finish.' },
     { name: 'review', group: 'any', step: 'Used by spec & plan', meta: 'no edit tools · 5m', desc: 'Not a step you run: the mode the spec agent and the planner use for a fresh-context review of a spec or plan (round 1 of a plan also checks task tier sizing). Blockers and suggestions; never edits.' },
     { name: 'idea-refine', group: 'any', step: 'Any phase', meta: 'MIT · agent-skills', desc: 'Refines a vague idea through divergent and convergent thinking in whatever agent and model you are using (sub-agent relay is opt-in). Adapted from Addy Osmani’s agent-skills.' },
-    { name: 'config', group: 'any', step: 'Any phase', meta: 'config.toml', desc: 'Edits local ~/.config/herdr-spec-kit/config.toml: tier models, coordinator/planner/spec model and effort, reviewer argv, lean flags, check-card KB, and timeouts — guided or key = value.' }
+    { name: 'config', group: 'any', step: 'Any phase', meta: 'config.toml', desc: 'Edits local ~/.config/herdr-spec-kit/config.toml: one cost preset (lean, balanced, quality), tier models, coordinator/planner/spec model and effort, reviewer argv, lean flags, check-card KB, and timeouts — guided or key = value.' }
   ];
 
   const skillsGrid = $('#skills-grid');

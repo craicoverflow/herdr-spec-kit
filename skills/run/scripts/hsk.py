@@ -146,6 +146,7 @@ def base_argv(cfg, role, model=None, effort=None, round_=None):
         return ["claude", "--model", model], effort, None
     if role == "spec-review":
         import reviewers
+        cfg.preset()  # refuses an unknown `cost`
         try:
             r = reviewers.resolve(cfg.data, round_ or 1)
         except reviewers.ConfigError as e:
@@ -1558,8 +1559,8 @@ def cmd_agent_start(a, cfg):
         spec_model, spec_effort = spec_override(os.path.join(folder, "specs", "%s-spec.md" % key), a.role)
         model, effort = model or spec_model, effort or spec_effort
     if a.role == "spec":
-        # The interview's first question recommends the depth of this name (agent.md, Depth). Same precedence as base_argv: --effort, the brief, then config.
-        prompt += " Launch effort: %s." % (a.effort or effort or cfg.role_model("spec")[1])
+        # The interview's first question recommends this depth (agent.md, Depth).
+        prompt += " Interview depth: %s." % cfg.spec_depth(a.effort or effort)
     r = make_argv(cfg, a.role, key, prompt, model=a.model or model, effort=a.effort or effort, drafts=drafts,
                   register=not a.dry_run, dry_run=a.dry_run)
     if a.dry_run:

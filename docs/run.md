@@ -358,7 +358,7 @@ does not block.
 
 ## Check cards
 
-A check card is a reusable after-merge check: its steps in prose, with a script beside it. A task line runs
+A check card is a reusable `verify`: its steps in prose, with a script beside it. A task line runs
 one with `verify check:<card> <args>`. The card format and the script contract are in
 [reference.md](../skills/plan/reference.md).
 

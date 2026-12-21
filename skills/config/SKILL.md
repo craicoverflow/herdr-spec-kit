@@ -10,10 +10,25 @@ holds no secrets. The kit's scripts read it: `hsk` (`skills/run/scripts/hsk.py`)
 run, so a change applies to the next agent started. This skill reads and writes it. The other skills never open
 it. Changing it does not change any spec, plan or task.
 
+## Presets
+
+`cost = "lean" | "balanced" | "quality"` sets the model and effort of the agents the kit starts, in one word:
+
+| `cost` | Planner | Spec | Idea | Triage | Reviewer |
+|---|---|---|---|---|---|
+| `lean` | `sonnet:medium` | `sonnet:medium` | `sonnet:medium` | `haiku:medium` | `sonnet:low` |
+| `balanced` | `sonnet:high` | `opus:medium` | `sonnet:high` | `haiku:medium` | `sonnet:medium` |
+| `quality` | `opus:high` | `opus:high` | `opus:high` | `sonnet:medium` | `opus:medium` |
+
+`balanced` is the default. An explicit key below (`planner.model`, `review.argv`, ...) beats the preset, and
+`[[review.rounds]]` beat it for spec reviews. A preset does not touch workers (the planner sizes each task), the
+tiers, the coordinator or the interview depth. The model and effort are still confirmed at each start.
+
 ## Keys
 
 | Key | Meaning | Default |
 |---|---|---|
+| `cost` | The preset (above) | `balanced` |
 | `tiers.haiku.model` | Model the `run` skill uses for the trivial tier | `haiku` |
 | `tiers.sonnet.model` | Model for the standard tier | `sonnet` |
 | `tiers.opus.model` | Model for the complex tier | `opus` |
@@ -25,7 +40,8 @@ it. Changing it does not change any spec, plan or task.
 | `triage.model` | Model the `run` skill starts its read-only triage agent on after a second gate failure (`--model`) | `haiku` |
 | `triage.effort` | Effort the triage agent starts with (`--effort`; `[triage] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `medium` |
 | `spec.model` | Default model the `spec` skill starts its spec agent on (`--model`), confirmed at each start; the agent interviews the person through the coordinator, then drafts | `opus` |
-| `spec.effort` | Default effort the spec agent starts with, confirmed at each start (`--effort`; `[spec] effort`): `low`, `medium`, `high`, `xhigh` or `max`. It also sets the interview depth the agent recommends in its first question; the depth the person picks there does not change the effort | `medium` |
+| `spec.effort` | Default effort the spec agent starts with, confirmed at each start (`--effort`; `[spec] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `medium` |
+| `spec.depth` | The interview depth the spec agent recommends in its first question: `low`, `medium`, `high`, `xhigh` or `max`. The person chooses there | the `spec.effort` that is set, else `medium` |
 | `idea.model`, `idea.effort` | Model and effort for an opt-in `idea-refine` sub-agent (`relay.md`, when explicitly requested; by default `idea-refine` runs in your current agent) | `sonnet`, `high` |
 | `review.argv` | Command that starts the reviewer (the prompt is appended last) | `["claude","--model","sonnet","--effort","medium"]`, Sonnet 5.5 at medium; use Opus for a hard or high-stakes spec (or `["agent","--model","gpt-5.6-sol-medium"]` for the Cursor agent CLI) |
 | `profiles.dirs` | Folders searched (recursively) for domain profile files. Unset means `~/.config/herdr-spec-kit/profiles/` and `profiles/` in the current working folder; setting it replaces both; relative entries resolve against the current working folder | unset |
@@ -62,7 +78,9 @@ you write the file.
 
 1. Read the file. If it does not exist, say so and start from the defaults above.
 2. Show the current values as one table.
-3. Ask, with `AskUserQuestion` (or a numbered list when you don't have that tool), one question per group:
+3. Ask, with `AskUserQuestion` (or a numbered list when you don't have that tool), one question per group.
+   Start with **Cost**: `balanced` (Recommended), `lean`, `quality` or "set each model". Unless they pick the
+   last, ask **Models** only about the tiers and the coordinator, and skip **Reviewer command**.
    - **Models:** for each of the haiku, sonnet and opus tiers, the coordinator, the planner and the spec agent, the model to use, and the coordinator's, planner's and spec agent's effort. Offer the default first, marked
      "(Recommended)", and free text for any other model ID, for example one for the Cursor CLI.
    - **Reviewer command:** keep the current value, or type a new argv (a TOML array of strings, with no
@@ -79,6 +97,9 @@ you write the file.
    (`timeout_minutes`) works when exactly one key has that leaf name. If it matches several, list them and
    ask which one. If it matches none, list the keys above and stop.
 2. Validate the value:
+   - `cost`: `lean`, `balanced` or `quality`. If the file has keys that beat it (`[planner]`, `[spec]`, `[idea]`,
+     `[triage]` model or effort, `[review] argv`), list them and ask whether to remove them.
+   - `spec.depth`: one of `low`, `medium`, `high`, `xhigh`, `max`.
    - minutes: a positive whole number;
    - a model: any non-empty string;
    - `review.argv`: a non-empty TOML array of strings, and the first item must start an interactive agent.
@@ -112,11 +133,13 @@ Read the file first, so existing values are kept. Then write the whole file with
 shell redirect or `cat`: in this person's shell `cat` is an alias for `bat`, and a redirect has written empty
 files before). Use this layout, with every key set explicitly except `[ledger] billing`: write that table only
 when the person set it, so the default keeps following their login. Write `[coordinator]` (`model`, `effort`)
-only with the keys the person set:
+and `[spec] depth` only with the keys the person set. When `cost` is `lean` or `quality`, write it at the top, and of `[planner]`,
+`[triage]`, `[spec]`, `[idea]` and `[review]` only the keys the person set themselves: a written key beats the preset.
 
 ```toml
 # Machine-local herdr-spec-kit settings. Written by the config skill. Never commit this file.
 
+cost = "balanced"
 agent_timeout_minutes = 60
 
 [tiers.haiku]
@@ -191,7 +214,7 @@ use_gh_events = false
 
 Copy any other table the file has (`[kb]`, `[profiles]`) unchanged.
 
-Top-level keys such as `agent_timeout_minutes` must come before the first table. After a `[table]`
+Top-level keys such as `cost` and `agent_timeout_minutes` must come before the first table. After a `[table]`
 header, a key belongs to that table, so writing it lower down would change its meaning.
 
 Create the folder first with `mkdir -p ~/.config/herdr-spec-kit` (a Bash call). Comments in the file are

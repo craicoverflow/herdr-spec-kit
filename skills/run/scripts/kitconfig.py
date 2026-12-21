@@ -22,6 +22,7 @@ ROLE_LEAN = {COORDINATOR: {"skill_budget": 0, "exclude_dynamic": False, "strict_
 BILLING = ("subscription", "api", "cursor")
 
 DEFAULTS = {
+    "cost": "balanced",  # PRESETS
     "agent_timeout_minutes": 60,
     "tiers": {"haiku": {"model": "haiku"}, "sonnet": {"model": "sonnet"}, "opus": {"model": "opus"}},
     # The person's own session. model unset: the haiku tier's.
@@ -51,6 +52,19 @@ DEFAULTS = {
     # saying so; idle_hours: how long a run may sit unchanged before tick stops watching it.
     "run": {"stop_task_over_budget": False, "idle_hours": 24, "max_dynamic_tasks": 5, "use_gh_events": False},
 }
+
+# `cost`: one word for the models and efforts of the agents the kit starts. An explicit key beats it; it
+# leaves out workers (the planner sizes each task), the tiers and the coordinator. balanced is DEFAULTS.
+PRESETS = {
+    "lean": {"planner": {"model": "sonnet", "effort": "medium"}, "spec": {"model": "sonnet", "effort": "medium"},
+             "idea": {"model": "sonnet", "effort": "medium"},
+             "review": {"argv": ["claude", "--model", "sonnet", "--effort", "low"]}},
+    "balanced": {},
+    "quality": {"planner": {"model": "opus", "effort": "high"}, "spec": {"model": "opus", "effort": "high"},
+                "idea": {"model": "opus", "effort": "high"}, "triage": {"model": "sonnet", "effort": "medium"},
+                "review": {"argv": ["claude", "--model", "opus", "--effort", "medium"]}},
+}
+DEPTHS = ("low", "medium", "high", "xhigh", "max")  # how deep the spec agent interviews
 
 
 # Signs that Claude Code bills by the token: an API key, a gateway token or a cloud provider.
@@ -224,8 +238,8 @@ class Config:
         return self._data
 
     def get(self, *path):
-        """The value at path, else the default, else None."""
-        for source in (self.data, DEFAULTS):
+        """The value at path, else the `cost` preset's, else the default, else None."""
+        for source in (self.data, self.preset(), DEFAULTS):
             cur = source
             for key in path:
                 if not isinstance(cur, dict) or key not in cur:
@@ -235,6 +249,25 @@ class Config:
             if cur is not None:
                 return cur
         return None
+
+    def preset(self):
+        cost = self.data.get("cost", "balanced")
+        if not isinstance(cost, str) or cost not in PRESETS:
+            raise ConfigError("cost must be one of %s" % ", ".join(PRESETS))
+        return PRESETS[cost]
+
+    def spec_depth(self, effort=None):
+        """The interview depth the spec agent recommends: [spec] depth, else the effort given for this start,
+        else [spec] effort (what set the depth before the two had names of their own), else medium. A preset
+        sets thinking only, so its effort does not count."""
+        table = self.data.get("spec")
+        table = table if isinstance(table, dict) else {}
+        for value in (table.get("depth"), effort, table.get("effort")):
+            if value is not None:
+                if value not in DEPTHS:
+                    raise ConfigError("[spec] depth must be one of %s" % ", ".join(DEPTHS))
+                return value
+        return "medium"
 
     def role_model(self, role):
         """(model, effort) for a role agent the kit starts."""

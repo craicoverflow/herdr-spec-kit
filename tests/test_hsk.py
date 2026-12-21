@@ -546,6 +546,54 @@ class ToolsAndCache(unittest.TestCase):
         self.assertIn("tools", self.coordinator(code=2))
 
 
+class CostPresets(unittest.TestCase):
+    """`cost = lean | balanced | quality`: the table in skills/config/SKILL.md."""
+
+    TABLE = {  # planner, spec, idea, triage, reviewer
+        "lean": ("sonnet:medium", "sonnet:medium", "sonnet:medium", "haiku:medium", "sonnet:low"),
+        "balanced": ("sonnet:high", "opus:medium", "sonnet:high", "haiku:medium", "sonnet:medium"),
+        "quality": ("opus:high", "opus:high", "opus:high", "sonnet:medium", "opus:medium"),
+    }
+
+    def setUp(self):
+        self.e = Env(self)
+
+    def runs(self, role, code=0):
+        c, r, err = self.e.hsk("argv", "--role", role, "--run", "x", "--prompt", "p")
+        self.assertEqual(c, code, err)
+        if code:
+            return err
+        a = r["argv"]
+        return "%s:%s" % (a[a.index("--model") + 1], a[a.index("--effort") + 1])
+
+    def test_each_preset_resolves(self):
+        for cost, want in self.TABLE.items():
+            self.e.config('cost = "%s"\n' % cost)
+            got = tuple(self.runs(r) for r in ("planner", "spec", "idea", "triage", "spec-review"))
+            self.assertEqual(got, want, cost)
+            self.assertEqual(self.runs("plan-review"), want[-1], cost)
+        self.e.config("")
+        self.assertEqual(self.runs("spec"), "opus:medium")
+
+    def test_the_skill_states_the_same_table(self):
+        with open(os.path.join(SCRIPTS, "..", "..", "config", "SKILL.md"), encoding="utf-8") as f:
+            skill = f.read()
+        for cost, row in self.TABLE.items():
+            self.assertIn("| `%s` | %s |" % (cost, " | ".join("`%s`" % c for c in row)), skill)
+
+    def test_an_explicit_key_wins(self):
+        self.e.config('cost = "quality"\n[planner]\neffort = "low"\n[review]\n'
+                      'argv = ["claude", "--model", "haiku", "--effort", "low"]\n')
+        self.assertEqual((self.runs("planner"), self.runs("spec"), self.runs("spec-review")),
+                         ("opus:low", "opus:high", "haiku:low"))
+        self.e.config('cost = "quality"\n[[review.rounds]]\nargv = ["claude", "--model", "sonnet", "--effort", "high"]\n')
+        self.assertEqual((self.runs("spec-review"), self.runs("plan-review")), ("sonnet:high", "opus:medium"))
+
+    def test_an_unknown_preset_is_refused(self):
+        self.e.config('cost = "cheap"\n')
+        self.assertIn("cost must be one of lean, balanced, quality", self.runs("spec", code=2))
+
+
 class Overrides(unittest.TestCase):
     """The brief's `Overrides:` string (kitconfig.parse_overrides)."""
 
