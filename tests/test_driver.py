@@ -1624,7 +1624,7 @@ class PauseStopResume(TickCase):
 
 
 class Budget(TickCase):
-    """[run] max_run_dollars, stop_task_over_budget and idle_hours."""
+    """[run] stop_task_over_budget and idle_hours."""
 
     def setUp(self):
         super().setUp()
@@ -1646,12 +1646,6 @@ class Budget(TickCase):
                                       w1=0)])
         return sid
 
-    def prior(self):
-        """$10 of spec, planner and coordinator sessions: none of it is run-phase spend."""
-        self.session("spec", 4)
-        self.session("planner", 3)
-        self.session("coordinator", 3)
-
     def live(self, term="f1", status="working"):
         self.hc(terminals={term: {"name": "t1-t1", "argv": [], "cwd": None, "parent": None, "notify": False,
                                   "state": "live", "status": status, "kind": None, "msg": None, "turn": 0}},
@@ -1672,79 +1666,6 @@ class Budget(TickCase):
     def read_inbox(self):
         with open(self.inbox) as f:
             return json.load(f)
-
-    def test_prior_spec_planner_and_coordinator_spend_does_not_trip_the_default_cap(self):
-        self.prior()
-        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
-        self.hc(rules=[{"on": "run", "status": "working"}])
-        out = self.tick()
-        self.assertEqual((out["step"], out["event"]), ("dispatch", "started"))
-        code, out, err = self.e.hsk("cost", "p")
-        self.assertGreaterEqual(out["dollars"], 10)
-
-    def test_worker_spend_over_the_cap_stops_the_worker_and_resume_needs_more_budget(self):
-        self.prior()
-        self.session("worker", 6, task="T1")
-        self.tasksfile([RUNNING])
-        self.live()
-        out = self.tick()
-        self.assertEqual((out["step"], out["event"], out["inbox"]), ("budget_cap", "budget_cap", "budget_cap"))
-        self.assertIn("$6.00 of its $5.00 cap", out["say"])
-        with open(self.hc_state) as f:
-            self.assertEqual(json.load(f)["removed"], ["f1"])
-        self.assertEqual(self.task(1).get("status"), "blocked")
-        self.assertTrue(os.path.exists(os.path.join(self.plans, ".p.pause")))
-        self.assertEqual(self.read_inbox()["event"], "budget_cap")
-        self.assertEqual(self.drive()["budget_blocked"], ["T1"])
-        self.assertEqual(self.tick(), {"state": "paused"})
-        # Plain resume refuses; a non-positive top-up too.
-        code, out, err = self.e.hsk("resume", self.tasks)
-        self.assertEqual(code, 1)
-        self.assertIn("--add-budget", err)
-        code, out, err = self.e.hsk("resume", self.tasks, "--add-budget", "0")
-        self.assertEqual(code, 1)
-        self.assertTrue(os.path.exists(os.path.join(self.plans, ".p.pause")))
-        code, out, err = self.e.hsk("resume", self.tasks, "--add-budget", "5")
-        self.assertEqual(code, 0, err)
-        self.assertEqual((out["paused"], out["unblocked"]), (False, ["T1"]))
-        self.assertEqual(self.drive()["extra_budget_dollars"], 5)
-        self.assertNotIn("budget_blocked", self.drive())
-        self.assertEqual(self.task(1).get("status"), "pending")
-        out = self.tick()
-        self.assertEqual((out["step"], out["event"]), ("dispatch", "started"))
-
-    def test_raising_max_run_dollars_lets_plain_resume_continue(self):
-        self.session("worker", 6, task="T1")
-        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
-        code, out, err = self.e.hsk("dispatch", self.tasks, "T1")
-        self.assertEqual((code, out["event"], out["task"]), (0, "budget_cap", "T1"), err)
-        self.assertEqual(self.hc_runs(), [])
-        self.assertEqual(self.e.hsk("resume", self.tasks)[0], 1)
-        self.e.config("[run]\nmax_run_dollars = 20\n")
-        code, out, err = self.e.hsk("resume", self.tasks)
-        self.assertEqual(code, 0, err)
-
-    def test_zero_turns_the_cap_off(self):
-        self.session("worker", 6, task="T1")
-        self.e.config("[run]\nmax_run_dollars = 0\n")
-        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
-        self.hc(rules=[{"on": "run", "status": "working"}])
-        self.assertEqual(self.tick()["step"], "dispatch")
-
-    def test_wait_stops_on_the_cap(self):
-        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
-        self.hc(rules=[{"on": "run", "status": "working"}])
-        code, out, err = self.e.hsk("dispatch", self.tasks, "T1")
-        self.assertEqual(code, 0, err)
-        write(os.path.join(self.e.state, "herdr-spec-kit", "sessions", out["session"] + ".json"),
-              json.dumps({"cost": 5.5, "context_pct": 20}))
-        self.e.config("[run]\nmax_run_dollars = 5\n")
-        # The brief's budget is $0.10: give the task its own budget room so only the cap fires.
-        write(os.path.join(self.plans, "p-briefs", "T1.md"), "# T1: Task 1\n\n## Scope\n- Branch: `p/T1`, from "
-              "`main`\n")
-        code, out, err = self.e.hsk("wait", self.tasks, "T1")
-        self.assertEqual((code, out["event"], out["spent"], out["cap"]), (0, "budget_cap", 5.5, 5.0), err)
-        self.assertEqual(self.task(1).get("status"), "blocked")
 
     def over_3x(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
@@ -1824,12 +1745,12 @@ class Budget(TickCase):
         self.watch("--once")
         self.assertEqual(self.drive()["last_change_ts"], 1.0)
 
-    def test_run_config_types_are_checked(self):
+    def test_a_leftover_max_run_dollars_is_ignored(self):
+        """The dollar cap is gone: an old config that still sets it changes nothing and says nothing."""
+        self.e.config("[run]\nmax_run_dollars = 5\n")
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
-        self.e.config("[run]\nmax_run_dollars = \"five\"\n")
-        code, out, err = self.e.hsk("tick", self.tasks)
-        self.assertEqual(code, 2)
-        self.assertIn("max_run_dollars", err)
+        self.hc(rules=[{"on": "run", "status": "working"}])
+        self.assertEqual(self.tick()["step"], "dispatch")
 
 
 if __name__ == "__main__":

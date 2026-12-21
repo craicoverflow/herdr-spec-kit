@@ -134,7 +134,7 @@ class RunMeta(unittest.TestCase):
 PR = "https://github.com/o/r/pull/87"
 RUNNING_HERE = ("repo . · tier haiku · effort low · gate cmd:true · status running · term f1 · owner t0"
                 " · attempts haiku:low")
-RUN_KEYS = {"supports", "key", "title", "tasks_file", "spec", "paused", "pause_why", "budget", "cost", "coordinator", "live",
+RUN_KEYS = {"supports", "key", "title", "tasks_file", "spec", "paused", "pause_why", "cost", "coordinator", "live",
             "changed_at", "finished_at"}
 GROUP_KEYS = {"worker", "worktree", "branch", "pr", "pr_number", "pr_state"}
 TASK_KEYS = {"brief", "handoff", "id", "title", "summary", "tier", "effort", "status", "worker", "needs", "pr", "pr_number", "pr_state", "merge",
@@ -313,7 +313,6 @@ class ReportCase(unittest.TestCase):
              "until": None, "term": "t2"})))
         self.e.transcript(COORD, [entry("r1", "2026-12-01T09:10:00Z", out=100000)])
         write(self.state_path("sessions", SESSION + ".json"), json.dumps({"cost": 2.0, "context_pct": 40}))
-        self.e.config("[run]\nmax_run_dollars = 10\n")
 
     def report(self, **kw):
         out = self.hsk("report", self.tasks, **kw)
@@ -333,8 +332,6 @@ class Report(ReportCase):
         self.assertEqual((run["paused"], run["pause_why"], run["live"], run["finished_at"]),
                          (False, None, True, None))
         self.assertEqual(run["coordinator"], {"term": "t2", "window_open": True})
-        self.assertEqual(run["budget"]["cap"], 10)
-        self.assertGreater(run["budget"]["spent"], 0)
         self.assertGreater(run["cost"], 0)
         self.assertEqual(run["changed_at"], "2026-12-01T10:54:00Z")
         write(os.path.join(self.plans, ".p.pause"), "x\n")
@@ -530,12 +527,6 @@ class NeedsYou(StateCase):
         self.assertEqual(self.items(), [{"kind": "resume", "task": None, "pr": None, "question": None,
                                          "since": NINE}])
 
-    def test_resume_when_budget_blocked_even_with_no_task_to_unblock(self):
-        self.task_lines("status pending")
-        self.drive(budget_blocked=[])
-        self.events({"time": NINE, "event": "paused"}, {"time": TEN, "event": "budget_cap"})
-        self.assertEqual([(x["kind"], x["since"]) for x in self.items()], [("resume", TEN)])
-
     def test_since_is_the_event_then_polled_at_then_the_mtime(self):
         self.task_lines("status blocked")
         self.assertEqual(self.items()[0]["since"], EPOCH)
@@ -566,13 +557,11 @@ class RunState(StateCase):
     def run_info(self):
         return self.report()["run"]
 
-    def test_pause_why_person_then_budget(self):
+    def test_pause_why_person(self):
         self.task_lines("status pending")
         self.assertIsNone(self.run_info()["pause_why"])
         self.pause()
         self.assertEqual(self.run_info()["pause_why"], "person")
-        self.drive(budget_blocked=["T1"])
-        self.assertEqual(self.run_info()["pause_why"], "budget")
 
     def test_finished_at_only_when_every_task_is_done(self):
         self.task_lines("status done", "status pending")
@@ -994,14 +983,6 @@ class Events(test_driver.TickCase):
                         " · merged 2026-12-11T10:00:00Z" % (test_watch.URL % 1)])
         self.assertEqual(self.tick()["step"], "verify")
         self.assertEqual(self.lines("verified"), [self.line("verified", "tick")])
-
-    def test_budget_blocked(self):
-        self.session("worker", 6, task="T1")
-        self.tasksfile([test_driver.RUNNING])
-        self.live()
-        self.assertEqual(self.tick()["event"], "budget_cap")
-        self.assertEqual(self.lines("budget_blocked"),
-                         [self.line("budget_blocked", "budget_cap", None, blocked=["T1"])])
 
     def test_paused_and_resumed_stay_one_line_each(self):
         self.tasksfile([RUNNING_HERE.replace("status running", "status pending")])

@@ -27,8 +27,6 @@ test("each kind of event", () => {
     [{ event: "verified" }, "verified"],
     [{ event: "paused" }, "paused"],
     [{ event: "resumed" }, "resumed"],
-    [{ event: "budget_blocked", blocked: ["T1", "T2"] }, "budget blocked: T1, T2"],
-    [{ event: "budget_blocked", blocked: [] }, "budget blocked"],
     [{ event: "ready", sha: "a", effective_merge: "ask" }, "ready"],
     [{ event: "conflict", sha: "a" }, "conflict"],
   ]) assert.equal(text(fields), said);

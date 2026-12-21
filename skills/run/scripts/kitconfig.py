@@ -47,11 +47,9 @@ DEFAULTS = {
     # login: an hour for roles that wait on the person or a review round, 5 minutes for the rest.
     "cache": {"spec": "1h", "idea": "1h", "planner": "1h", "worker": "5m", "spec-review": "5m",
               "plan-review": "5m", "code-review": "5m", "triage": "5m"},
-    # Bounds on an unattended run. max_run_dollars: the hard cap on the run phase's agents (0: off);
-    # stop_task_over_budget: end a worker at 3x its brief's budget instead of only saying so; idle_hours:
-    # how long a run may sit unchanged before tick stops watching it.
-    "run": {"max_run_dollars": 5.0, "stop_task_over_budget": False, "idle_hours": 24, "max_dynamic_tasks": 5,
-            "use_gh_events": False},
+    # Bounds on an unattended run. stop_task_over_budget: end a worker at 3x its brief's budget instead of only
+    # saying so; idle_hours: how long a run may sit unchanged before tick stops watching it.
+    "run": {"stop_task_over_budget": False, "idle_hours": 24, "max_dynamic_tasks": 5, "use_gh_events": False},
 }
 
 
@@ -345,13 +343,13 @@ class Config:
         return pct, tokens
 
     def run(self, key):
-        """A [run] value, type-checked: numbers for max_run_dollars and idle_hours (>= 0), a whole number for
-        max_dynamic_tasks (>= 0), true or false for the rest."""
+        """A [run] value, type-checked: a number for idle_hours (>= 0), a whole number for max_dynamic_tasks
+        (>= 0), true or false for the rest."""
         table = self.data.get("run", {})
         if not isinstance(table, dict):
             raise ConfigError("[run] must be a table")
         v = self.get("run", key)
-        if key in ("max_run_dollars", "idle_hours"):
+        if key == "idle_hours":
             if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
                 raise ConfigError("[run] %s must be a number, 0 or more" % key)
             return float(v)
