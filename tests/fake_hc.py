@@ -13,6 +13,7 @@ Names are checked as hc 0.1.18 does: 1 to 32 of a-z 0-9 - _ .
 Each call is logged in "log" as {"argv": [...], "unset_id": bool, "busy": [busy markers present]}.
 """
 
+import fcntl
 import json
 import os
 import re
@@ -111,6 +112,9 @@ def find(s, ref):
 
 
 def main():
+    # One call at a time: an unlocked load and save could undo a concurrent call (a removed terminal comes back).
+    lock = open(PATH + ".lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)  # released when the process exits
     s = load()
     prog = os.path.basename(sys.argv[0])
     args = sys.argv[1:]
