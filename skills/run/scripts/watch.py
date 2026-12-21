@@ -7,7 +7,7 @@ Watched: tasks with a `pr` whose status is `waiting`, or `done` without `merged`
 
 Sidecar `plans/<prefix>-handoffs/.T<n>.watch.json` (written atomically): `head_sha`, `head_seen_at`,
 `merge_seen_at`, `stage` (checks, pr_rule, fix_needed, done, queued, main_ci, merged), `fix_rounds`,
-`extra_fix_rounds`, `handled_shas` (also `conflict:<sha>`, `ask:<sha>`, `dequeued:<sha>` and
+`extra_fix_rounds`, `handled_shas` (also `ask:<sha>`, `ask:conflict:<sha>`, `dequeued:<sha>` and
 `assessed:<bot>:<sha>`), `handled_comments`, `handled_reviews`, `rerun_shas`, `ready_notified_sha`, `awaiting_approval_sha`,
 `on_ready_sha`, `no_checks_alerted_sha`, `on_merged_sha`, `rule_recheck` (set by hsk settle: the next pr.md
 turn re-checks a fix round that pushed nothing), `summary`, `polled_at`,
@@ -23,16 +23,19 @@ Outcomes, checked before the checks on every poll: MERGED records `merged` and `
 or pr.toml) it records only `merge_sha`, sets stage `main_ci` and polls the merge commit's rollup with the
 same rule (empty is pending, never a pass): green records `merged` and emits `main_passed`, red blocks with
 `main_failed`, empty past `[timing] no_checks` (from `merge_seen_at`) blocks with `no_checks` (stage main_ci); CLOSED blocks; a head SHA the kit did not push
-blocks (`head_moved`; the new SHA is not taken); a DIRTY merge state emits `conflict` once per head.
+blocks (`head_moved`; the new SHA is not taken); a DIRTY merge state on a PR that is not in the merge
+queue emits `conflict` and sets the stage to fix_needed (a done task goes back to waiting), so a fix round
+resolves it and no `checks_passed` or `ready` comes while it lasts. When the PR stops conflicting without a
+round, the stage goes back to checks.
 
 Check policy (pr.toml, via tasks.pr_toml, re-read every poll): `[checks] require` picks the checks that count
 (`evaluate`); `[timing]` stage durations set each PR's poll backoff ceiling (`stage_ceiling`).
 
-Approval guard: a `checks_failed` (or a repeated `pr_rule_failed`) on a PR that is already approved, where a
+Approval guard: a `checks_failed` or `conflict` (or a repeated `pr_rule_failed`) on a PR that is already approved, where a
 push would clear the approval (`cleared_by_push`), emits `ask` (`push_clears_approval`) instead, once per
 head SHA; `hsk fix --yes` on the person's yes goes on from there. pr.toml's `[approval] cleared_by_push`
-overrides the forge's rules. With `[checks] on_fail = "ask"`, every `checks_failed` becomes an `ask` (kind
-`checks_failed`), once per head SHA, and `hsk fix` refuses without `--yes`.
+overrides the forge's rules. With `[checks] on_fail = "ask"`, every `checks_failed` or `conflict` becomes
+an `ask` of that kind, once per head SHA, and `hsk fix` refuses without `--yes`.
 
 Ready: a `done` task's PR whose checks pass on the current head and whose approval is satisfied (pr.toml's
 `[approval] require`: "forge" waits for `approved`, "none" does not) emits `ready` with the task's
@@ -421,12 +424,23 @@ def ask_feedback_event(t, pr, snap, event, guarded):
             "threads": event.get("threads") or [], "reviews": event.get("reviews") or [], "say": say}
 
 
+def ask_conflict_event(t, pr, snap, event, guarded):
+    say = ("PR #%s conflicts with %s, and pr.toml says ask before a fix round (on_fail = \"ask\")."
+           % (snap.get("number"), event.get("base") or "its base branch"))
+    if guarded:
+        say += " It is approved, and a fix push clears the approval."
+    say += " Ask the person; on their yes, run hsk fix %s --yes." % t.id
+    return {"event": "ask", "kind": "conflict", "task": t.id, "pr": pr, "say": say}
+
+
 def ask_event(t, pr, snap, event=None):
     kind_ev = (event or {}).get("event")
     if kind_ev == "feedback_found":
         what = "has review feedback"
     elif kind_ev == "pr_rule_failed":
         what = "failed its pr.md rule"
+    elif kind_ev == "conflict":
+        what = "conflicts with %s" % (event.get("base") or "its base branch")
     else:
         what = "its checks failed"
     say = ("PR #%s is approved and %s. A fix push clears the approval. Ask the person; on their "
@@ -906,12 +920,28 @@ class Watch:
                        "then run hsk resume to accept them." % (snap.get("number"), old[:7], sha[:7]))
                 return {"event": "head_moved", "task": t.id, "pr": pr, "old_sha": old, "new_sha": sha,
                         "say": say}, {}
-        if snap.get("merge_state") == "DIRTY":
-            tag = "conflict:%s" % sha
-            if tag not in (w.get("handled_shas") or []):
-                self.log(t, event="conflict", sha=sha)
-                return {"event": "conflict", "task": t.id, "pr": pr}, {"handled_shas": tag}
+        known = w.get("stage") == "fix_needed" and (w.get("stage_event") or {}).get("event") == "conflict"
+        merge_state = snap.get("merge_state")
+        if merge_state == "DIRTY" and not snap.get("queue"):
+            # A known conflict is repeated like any other fix_needed event (poll).
+            return None if known else self.conflict(t, w, snap, sha, settings)
+        if known and merge_state not in (None, "DIRTY", "UNKNOWN"):
+            # The base branch moved and the conflict went away: there is nothing left to fix.
+            self.set_stage(t, w, "checks")
+            w.pop("stage_event", None)
         return None
+
+    def conflict(self, t, w, snap, sha, settings):
+        """A PR that conflicts with its base branch needs a fix round, whatever its checks said: a push has to
+        resolve it and start them again. Returns (event, mark), or None once the person was asked."""
+        event = {"event": "conflict", "task": t.id, "pr": t.get("pr"), "sha": sha, "base": snap.get("base_ref")}
+        self.log(t, event="conflict", sha=sha)
+        if t.get("status") == "done":
+            self.tset(t.id, status="waiting")
+            self.log(t, status="waiting", was="done", why="conflict", sha=sha)
+        self.set_stage(t, w, "fix_needed")
+        w["stage_event"] = event
+        return self.guard(t, snap, sha, event, {}, settings)
 
     def merged(self, t, w, snap, settings):
         """Record the merge on the task line (one set), finishing a task that was still waiting. With an
@@ -1156,13 +1186,13 @@ class Watch:
 
     def guard(self, t, snap, sha, event, mark, settings):
         """The fix event, or `ask` in its place (once per head SHA / feedback batch: after that, nothing
-        until the person answers): kind checks_failed or feedback_found when pr.toml says
+        until the person answers): kind checks_failed, conflict or feedback_found when pr.toml says
         `[checks] on_fail = "ask"`, else kind push_clears_approval on an approved PR a push would clear."""
         kind_ev = event.get("event")
-        if kind_ev not in ("checks_failed", "pr_rule_failed", "feedback_found"):
+        if kind_ev not in ("checks_failed", "pr_rule_failed", "feedback_found", "conflict"):
             return event, mark
         pr = t.get("pr")
-        ask_fail = kind_ev in ("checks_failed", "feedback_found") and settings["checks"]["on_fail"] == "ask"
+        ask_fail = kind_ev in ("checks_failed", "feedback_found", "conflict") and settings["checks"]["on_fail"] == "ask"
         guarded = push_guarded(snap, forges.forge_for(pr), pr, settings["approval"])
         if not (ask_fail or guarded):
             return event, mark
@@ -1170,6 +1200,8 @@ class Watch:
             fb_hash = hashlib.sha1(json.dumps([event.get("threads") or [], event.get("reviews") or []],
                                               sort_keys=True).encode()).hexdigest()[:12]
             tag = "ask:fb:%s:%s" % (fb_hash, sha)
+        elif kind_ev == "conflict":
+            tag = "ask:conflict:%s" % sha
         else:
             tag = "ask:%s" % sha
         if tag in (read_sidecar(self.tf, t).get("handled_shas") or []):
@@ -1184,6 +1216,8 @@ class Watch:
         marks["handled_shas"] = flat
         if ask_fail and kind_ev == "feedback_found":
             out_ev = ask_feedback_event(t, pr, snap, event, guarded)
+        elif ask_fail and kind_ev == "conflict":
+            out_ev = ask_conflict_event(t, pr, snap, event, guarded)
         elif ask_fail:
             out_ev = ask_failed_event(t, pr, snap, event, guarded)
         else:

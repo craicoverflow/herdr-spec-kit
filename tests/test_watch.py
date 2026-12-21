@@ -385,14 +385,42 @@ class Merges(WatchCase):
         self.pr_records({1: {"headRefOid": NEW_SHA, "contexts": self.green()}})
         self.assertEqual(self.watch("--once")["event"], "checks_passed")
 
-    def test_conflict_once_per_head(self):
+    CONFLICT = {"event": "conflict", "task": "T1", "pr": URL % 1, "sha": SHA, "base": "main"}
+
+    def test_a_conflict_needs_a_fix_round_and_hides_green_checks(self):
         self.tasksfile([waiting(1)])
-        self.pr_records({1: {"mergeStateStatus": "DIRTY", "contexts": []}})
-        self.assertEqual(self.watch("--once"), {"event": "conflict", "task": "T1", "pr": URL % 1})
+        self.pr_records({1: {"mergeStateStatus": "DIRTY", "contexts": self.green()}})
+        self.assertEqual(self.watch("--once"), self.CONFLICT)
         self.assertEqual(self.task(1).get("status"), "waiting")
-        self.assertIn("conflict:" + SHA, self.sidecar(1)["handled_shas"])
+        self.assertEqual((self.sidecar(1)["stage"], self.sidecar(1)["stage_event"]), ("fix_needed", self.CONFLICT))
+        # Repeated until a round starts, never checks_passed; logged once.
+        self.assertEqual(self.watch("--once"), self.CONFLICT)
+        self.assertEqual([e.get("event") for e in self.events()].count("conflict"), 1)
+
+    def test_a_conflict_on_a_done_task_takes_it_back_to_waiting(self):
+        self.tasksfile([waiting(1, "done")])
+        self.pr_records({1: {"mergeStateStatus": "DIRTY", "contexts": self.green(), "reviewDecision": None}})
+        self.assertEqual(self.watch("--once"), self.CONFLICT)
+        self.assertEqual(self.task(1).get("status"), "waiting")
+        self.assertIn(("waiting", "conflict"), [(e.get("status"), e.get("why")) for e in self.events()])
+
+    def test_a_conflict_that_went_away_goes_back_to_the_checks(self):
+        self.tasksfile([waiting(1), "repo . · tier haiku · effort low · gate cmd:true · status running"])
+        self.pr_records({1: {"mergeStateStatus": "DIRTY", "contexts": self.green()}})
+        self.assertEqual(self.watch("--once"), self.CONFLICT)
+        self.assertEqual(self.watch("--once")["event"], "pending")  # the repo is busy: not repeated
+        self.pr_records({1: {"mergeStateStatus": "UNKNOWN", "contexts": self.green()}})
         self.assertEqual(self.watch("--once")["event"], "pending")
-        self.assertIn(("T1", "conflict"), [(e.get("task"), e.get("event")) for e in self.events()])
+        self.assertEqual(self.sidecar(1)["stage"], "fix_needed")
+        self.pr_records({1: {"mergeStateStatus": "CLEAN", "contexts": self.green()}})
+        self.assertEqual(self.watch("--once")["event"], "checks_passed")
+
+    def test_a_conflict_in_the_merge_queue_is_left_to_the_queue(self):
+        self.tasksfile([waiting(1, "done")])
+        self.set_sidecar(1, stage="queued", head_sha=SHA)
+        self.pr_records({1: {"mergeStateStatus": "DIRTY", "contexts": self.green(), "isMergeQueueEnabled": True,
+                             "mergeQueueEntry": {"state": "QUEUED", "position": 1, "estimatedTimeToMerge": 60}}})
+        self.assertEqual(self.watch("--once")["event"], "pending")
 
 
 FAIL_URL = "https://github.com/owner/repo/actions/runs/77/job/1"

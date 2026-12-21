@@ -1482,8 +1482,8 @@ class Tick(TickCase):
 PENDING = "repo . · tier haiku · effort low · gate cmd:true · status pending"
 
 
-class Drive(TickCase):
-    """hsk drive: the tick step in a loop, until the person is needed, the run is finished or paused."""
+class DriveCase(TickCase):
+    """Runs hsk drive in a subprocess."""
 
     def start(self, *extra, env=None, **popen):
         """hsk drive as the coordinator's background command runs: no terminal, no stdin, its own session."""
@@ -1514,6 +1514,10 @@ class Drive(TickCase):
         while not what():
             self.assertLess(time.monotonic(), end, "timed out")
             time.sleep(0.02)
+
+
+class Drive(DriveCase):
+    """hsk drive: the tick step in a loop, until the person is needed, the run is finished or paused."""
 
     def reports(self, n, status):
         """A fake hc rule: task n's worker takes its brief and reports `status`."""
@@ -1670,6 +1674,116 @@ class Drive(TickCase):
         # The running worker is not taken for one that exited.
         self.assertEqual(self.task(1).get("status"), "running")
         self.assertEqual(self.events(), [])
+
+
+class Conflict(DriveCase):
+    """A PR that conflicts with its base branch gets a fix round; only a failed round stops the run."""
+
+    def record(self, **over):
+        return fake_gh.pr(URL % 1, **dict(dict(contexts=self.green(), headRefName="p/T1", headRefOid=SHA,
+                                               mergeStateStatus="DIRTY"), **over))
+
+    def conflicted(self, line=None, **over):
+        self.tasksfile([line or waiting(1)])
+        write(self.gh_state, json.dumps({"prs": {URL % 1: self.record(**over)}}))
+
+    def fixer(self, push=True, exits=False, **after):
+        """The fix round's worker: it pushes a resolved head and reports done, reports with no push, or exits."""
+        writes = [[os.path.join(self.handoffs, "T1.md"), "# T1 handoff\n**Status:** done\n"],
+                  [os.path.join(self.handoffs, ".T1.report"), {"status": "done"}]]
+        if push:
+            rec = self.record(**dict(dict(headRefOid=NEW_SHA, mergeStateStatus="CLEAN",
+                                          reviewDecision="APPROVED"), **after))
+            writes.insert(0, [self.gh_state, json.dumps({"prs": {URL % 1: rec}})])
+        then = {"delay": 0.2, "state": "finished"} if exits else {"delay": 0.2, "status": "done", "turn_add": 1,
+                                                                  "write": writes}
+        self.hc(rules=[{"on": "run", "match": "Fix round", "status": "working", "then": [then]}])
+
+    def toml(self, text):
+        write(os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.toml"), text)
+
+    def steps(self):
+        return [(e["step"], e.get("event")) for e in self.events() if e.get("by") == "tick"]
+
+    def test_a_resolved_conflict_does_not_stop_the_run(self):
+        self.conflicted(waiting(1) + " · merge ask")
+        self.fixer()
+        out = self.drive()
+        # The next thing the person hears of is the merge.
+        self.assertEqual((out["event"], out["kind"]), ("ready", "merge"), out)
+        self.assertEqual(self.steps(), [("fix", "started"), ("settle", "waiting"),
+                                        ("checks_passed", "checks_passed"), ("ask", "ready")])
+        msg = self.hc_runs()[0]["argv"][-1]
+        for words in ("Fix round 1 of 2", "it conflicts with its base branch main", "merge origin/main into p/T1",
+                      "never a rebase", "Run the project's checks", "push to p/T1 only", "never force-push"):
+            self.assertIn(words, msg)
+        with open(os.path.join(self.handoffs, "T1-gate.tail.log")) as f:
+            self.assertIn("conflicts with main", f.read())
+        self.assertEqual((self.sidecar(1)["fix_rounds"], self.sidecar(1)["head_sha"]), (1, NEW_SHA))
+
+    def test_a_conflict_after_the_task_was_done_is_fixed_too(self):
+        self.conflicted(waiting(1, "done") + " · attempts haiku:low")
+        self.fixer()
+        self.assertEqual(self.tick()["step"], "fix")
+        self.assertEqual(self.task(1).get("attempts"), "haiku:low>haiku:low")
+        # The attempt that made the PR did not fail.
+        self.assertEqual([l["result"] for l in self.ledger() if l.get("role") == "worker"], ["pass"])
+
+    def test_a_round_that_pushed_nothing_stops_the_run(self):
+        self.conflicted()
+        self.fixer(push=False)
+        out = self.drive()
+        self.assertEqual((out["event"], out["task"]), ("blocked", "T1"))
+        self.assertIn("pushed nothing", out["say"])
+        self.assertEqual(self.task(1).get("status"), "blocked")
+
+    def test_a_worker_that_exits_stops_the_run(self):
+        self.conflicted()
+        self.fixer(exits=True)
+        out = self.drive()
+        self.assertEqual((out["event"], out["task"]), ("blocked", "T1"))
+        self.assertIn("fix round 1", out["say"])
+
+    def test_a_conflict_that_outlasts_the_round_cap_stops_the_run(self):
+        self.conflicted()
+        self.set_sidecar(1, stage="checks", head_sha=SHA, fix_rounds=1)
+        self.fixer(mergeStateStatus="DIRTY")
+        out = self.drive()
+        self.assertEqual((out["event"], out["task"]), ("blocked", "T1"))
+        self.assertIn("used its 2 fix rounds", out["say"])
+        self.assertEqual(len(self.hc_runs()), 1)
+
+    def test_on_fail_ask_asks_first(self):
+        self.toml('[checks]\non_fail = "ask"\n')
+        self.conflicted()
+        out = self.drive()
+        self.assertEqual((out["event"], out["kind"]), ("ask", "conflict"))
+        self.assertIn("hsk fix T1 --yes", out["say"])
+        self.assertEqual(self.tick(), {"state": "idle"})  # asked once
+        self.fixer()
+        code, out, err = self.e.hsk("fix", self.tasks, "T1", "--yes")
+        self.assertEqual((code, out["event"]), (0, "started"), err)
+
+    def test_an_approval_a_push_would_clear_asks_first(self):
+        self.toml("[approval]\ncleared_by_push = true\n")
+        self.conflicted(reviewDecision="APPROVED")
+        out = self.drive()
+        self.assertEqual((out["event"], out["kind"]), ("ask", "push_clears_approval"))
+        self.assertIn("conflicts with main", out["say"])
+        self.assertEqual(self.hc_runs(), [])
+
+    def test_a_merge_refused_over_a_conflict_becomes_a_fix_round(self):
+        import driver
+        self.conflicted(waiting(1, "done") + " · merge auto", merge_error="Pull Request is not mergeable")
+        self.set_sidecar(1, stage="done", head_sha=SHA, ready_notified_sha=SHA)
+        env = {k: v for k, v in self.e.env.items() if v is not None}
+        with mock.patch.dict(os.environ, env, clear=True):
+            step, ev = driver.Tick(self.tasks, None).on_pr_event(
+                {"event": "ready", "task": "T1", "pr": URL % 1, "sha": SHA, "effective_merge": "auto"})
+            self.assertEqual((step, ev["event"]), ("merge", "conflict"), ev)
+            self.assertNotIn("conflict", driver.PERSON_EVENTS)
+        self.fixer()
+        self.assertEqual(self.tick()["step"], "fix")
 
 
 class PauseStopResume(TickCase):

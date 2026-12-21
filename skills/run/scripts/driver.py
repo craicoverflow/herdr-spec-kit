@@ -2,8 +2,8 @@
 event. Standard library only. hsk.py exposes each one as a subcommand.
 
     pr_rule   run the optional pr.md rule once, on a PR whose checks are already green
-    fix       one worker pushes fix commits to the same PR after its checks (or pr.md turn) failed,
-              within a round cap, and never on an approved PR a push would clear without --yes
+    fix       one worker pushes fix commits to the same PR after its checks (or pr.md turn) failed or
+              it conflicted with its base branch, within a round cap, and never on an approved PR a push would clear without --yes
     merge     the only way the kit merges: refuses `never` and `ask` without --yes, re-checks the PR on the
               forge (open, head = the watched green SHA, [checks], [approval], [merge] when), then enqueues
               on a merge-queue branch or runs gh pr merge --<method> --match-head-commit <sha>
@@ -581,6 +581,17 @@ def fix(path, tid, cfg, yes=False, note=None, request=None):
             rules = ("Address the review feedback, then commit and push to %s only, the PR's own branch. You may "
                      "reply to a review thread. Never resolve a human's thread (do not resolve any thread on this "
                      "round).%s Never review or merge the PR, and never force-push." % (branch, body))
+    elif event.get("event") == "conflict":
+        base = event.get("base") or snap.get("base_ref") or "the PR's base branch"
+        if attempt_count(t) > 0 and w.get("cost_recorded_attempt") != attempt_count(t):
+            write_cost(path, tid, w, "pass")  # another merge caused it, not this attempt
+        hsk.write_text(tail, "Merge conflict: %s at %s conflicts with %s.\n" % (pr, sha, base))
+        what = "it conflicts with its base branch %s" % base
+        rules = ("Resolve the conflict: git fetch origin, then merge origin/%s into %s (a merge commit, never a "
+                 "rebase). Keep what both sides meant; do not drop either side's change to make the conflict go "
+                 "away. Run the project's checks on the result and fix what the merge broke, then commit and push "
+                 "to %s only, the PR's own branch. If the two sides cannot both hold, report blocked and say why. "
+                 "Never comment on, review or merge the PR, and never force-push." % (base, branch, branch))
     elif event.get("event") == "pr_rule_failed":
         what = "its pr.md rule failed (%s)" % event.get("why")
     else:
@@ -964,7 +975,7 @@ def idle_for(d, cfg):
 # hsk tick.
 
 # Stops that need the person: tick writes them to the run's inbox.
-PERSON_EVENTS = ("blocked", "dialog", "trust", "ask", "closed", "head_moved", "conflict", "main_failed", "no_checks",
+PERSON_EVENTS = ("blocked", "dialog", "trust", "ask", "closed", "head_moved", "main_failed", "no_checks",
                  "bot_timeout", "dequeued", "pr_stopped", "over_budget", "merge_refused", "error",
                  "idle")
 # Watcher events whose record is the whole step.
@@ -1169,7 +1180,7 @@ class Tick:
             if r[0] == "event":
                 return "pr_rule_start", r[1]
             return "pr_rule_start", {"event": "started", "task": tid, "term": r[1], "session": r[2]}
-        if name in ("checks_failed", "pr_rule_failed", "feedback_found"):
+        if name in ("checks_failed", "pr_rule_failed", "feedback_found", "conflict"):
             tf, t = hsk.load(path, tid)
             if tasks.pr_toml(tf, t)[0]["checks"]["on_fail"] == "fix":
                 return "fix", fix(path, tid, self.cfg)
@@ -1184,6 +1195,9 @@ class Tick:
                 try:
                     return "merge", merge(path, tid)
                 except hsk.Fail as e:
+                    if self.conflicts(ev.get("pr")):
+                        # Another merge came first: the next poll starts the fix round.
+                        return "merge", {"event": "conflict", "task": tid, "pr": ev.get("pr"), "why": str(e)}
                     return "merge", {"event": "merge_refused", "task": tid, "why": str(e),
                                      "say": "the kit did not merge %s: %s" % (ev.get("pr"), e)}
             if policy == "ask":
@@ -1201,6 +1215,13 @@ class Tick:
             return "ask", dict(ev, say=ev.get("say") or "%s: %s on %s needs your yes" % (tid, ev.get("kind"),
                                                                                          ev.get("pr")))
         return name, dict(ev, say=ev.get("say") or "%s: %s on %s needs you" % (tid, name, ev.get("pr")))
+
+    def conflicts(self, pr):
+        """Whether the PR conflicts with its base branch now: the forge may only find out at the merge."""
+        try:
+            return snapshot(pr).get("merge_state") == "DIRTY"
+        except hsk.Fail:
+            return False
 
     def on_next(self):
         """Steps 3 and 4: dispatch a ready task, else verify a merged PR. ("complete"|"idle", None) when neither."""
