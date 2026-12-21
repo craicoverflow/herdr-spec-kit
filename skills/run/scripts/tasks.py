@@ -45,6 +45,7 @@ The only code that parses or writes task lines. Standard library only, Python 3.
     tasks.py set  <tasks-file> T<n> <key>=<value>...
     tasks.py add  <tasks-file> [--after T<n>] [--id T<n>] --line "<segments>" --brief <path>
     tasks.py amend <tasks-file> T<n> [--brief <path>] [<key>=<value>...] [scope="..."]
+    tasks.py reorder <tasks-file> T<n> [--before T<m> | --after T<m>] [--needs "<list>"|none] [--yes --request "<words>"]
     tasks.py lint <tasks-file> [--plan]
     tasks.py table <tasks-file>
     tasks.py approval <tasks-file>
@@ -64,8 +65,12 @@ card is approved, passes the card lint and its script still has the approved sha
 Its JSON holds the script's `STEP <n> <name>: pass|fail|unknown` lines as `steps` and no other log text, and each
 run adds a row to <kb>/history.jsonl. `--phase before` (the pre-merge trial, `check:` only) changes no task.
 
+`reorder` is the only command that changes the order or a `needs` of a task already in the file. It refuses a task
+whose group has started, lints the result (--plan), and on an approved file needs the person's yes: without
+`--yes --request "<their words>"` it changes nothing and says what would change.
+
 JSON goes to stdout, errors to stderr. Exit codes: 0 ok, 1 usage error or unknown task,
-2 grammar or lint errors, 3 tasks file not approved (next only), 4 git refused (branch, restore, reset),
+2 grammar or lint errors, 3 tasks file not approved (next only), 4 refused (git: branch, restore, reset; reorder: a started task, or no yes),
 5 the gate or verify command failed (gate, verify). `verify` prints `result` pass, fail or unknown (also exit 5, never
 recorded as `verified`): unknown when the command exits 75 (cannot evaluate) or `--timeout` fires (`timed_out`). Runner key `triage` is one of brief, environment, flaky, capability
 (empty clears it); `cost` copies it into the ledger line. `cost` appends one line to the ledger
@@ -1276,6 +1281,8 @@ def cmd_amend(tf, tid, pairs, brief_src=None):
             continue
         if key in RUNNER_KEYS:
             raise Usage("%s is a runner key; use tasks.py set" % key)
+        if key == "needs":
+            raise Usage("amend does not change needs; use tasks.py reorder <file> %s --needs" % tid)
         if key not in PLAN_KEYS:
             raise Usage("%s is not an amendable key (one of %s, scope)" % (key, ", ".join(PLAN_KEYS)))
         if "\n" in value or "\r" in value:
@@ -1344,6 +1351,146 @@ def cmd_amend(tf, tid, pairs, brief_src=None):
     if new_brief is not None:
         changed["brief"] = brief_dest
     emit({"ok": True, "id": tid, "changed": changed, "warnings": res["warnings"]})
+    return 0
+
+
+def start_reason(tf, t):
+    """Why t counts as started, so its place and needs are history; None when nothing of it exists yet."""
+    if t.get("status") != "pending":
+        return "%s is %s" % (t.id, t.get("status"))
+    if t.get("merged") or t.get("merge_sha"):
+        return "%s is merged" % t.id
+    if t.get("pr"):
+        return "%s has a PR (%s)" % (t.id, t.get("pr"))
+    if t.get("attempts"):
+        return "%s has already been attempted" % t.id
+    return None
+
+
+def group_start_reason(tf, t):
+    """start_reason for t's whole worker group: one agent, one branch. A dispatch makes the worktree first and
+    records `running` only once the agent is up, so a worktree counts too."""
+    why = next(filter(None, (start_reason(tf, x) for x in tf.group(t))), None)
+    if why is None and read_worktree_top(tf, t) is not None:
+        why = "%s already has a worktree (it is starting, or a start failed)" % t.id
+    return why
+
+
+def stacked_on(tf, t):
+    """The task whose branch the brief of t says its branch starts from, or None."""
+    m = re.search(r"Branch:.*?\bfrom\s*`?%s/(T\d+)\b" % re.escape(tf.prefix), tf.read_brief(t))
+    return tf.by_id.get(m.group(1)) if m else None
+
+
+def all_needs(tf, t):
+    """The IDs t needs, directly or through another task."""
+    seen, todo = set(), [t]
+    while todo:
+        for nid, _ in todo.pop().needs():
+            if nid not in seen:
+                seen.add(nid)
+                todo.append(tf.by_id[nid])
+    return seen
+
+
+def refresh_plan_table(tf):
+    """Replace the Tasks table in the plan file with the current one. Returns the plan's path, or None when
+    there is no plan or no such table in it."""
+    plan = tf.doc_path("plans", "-plan.md")
+    if plan is None:
+        return None
+    with open(plan, encoding="utf-8", newline="") as f:
+        text = f.read()
+    new, n = re.subn(r"^%s(?:\r?\n\|[^\n]*)*" % re.escape(TABLE_HEAD), lambda m: table_text(tf), text, count=1, flags=re.M)
+    if not n:
+        return None
+    write_atomic(plan, new, mode_from=plan)
+    return plan
+
+
+def cmd_reorder(tf, tid, before=None, after=None, needs=None, yes=False, request=None):
+    """Move a task (with its worker group) before or after another, and/or replace its `needs`, as one write."""
+    anchor_id = before or after
+    if anchor_id is None and needs is None:
+        raise Usage("give --before, --after or --needs")
+    if needs is not None:
+        parts = [] if needs.strip() in ("", "none") else [p.strip() for p in needs.split(",")]
+        for p in parts:
+            if not NEED_RE.match(p):
+                raise Usage("bad needs entry %r" % p)
+        needs = ", ".join(parts)
+
+    with tasks_lock(tf):
+        cur = TasksFile(tf.path)
+        if cur.errors:
+            return fail_grammar(cur)
+        t = cur.task(tid)
+        why = group_start_reason(cur, t)
+        if why:
+            raise Refused("%s: too late to change the order or needs of %s" % (why, tid))
+        order = cur.tasks()
+        old_ids, block = [x.id for x in order], cur.group(t)
+        if anchor_id is not None:
+            anchor = cur.task(anchor_id)
+            if anchor in block:
+                raise Usage("%s and %s share worker %s: the group moves as one" % (tid, anchor_id, t.get("worker"))
+                            if anchor is not t else "cannot move %s next to itself" % tid)
+            why = start_reason(cur, anchor) if before else None
+            if why:
+                raise Refused("%s: nothing can run before it any more" % why)
+            order = [x for x in order if x not in block]
+            at = order.index(anchor) + (0 if before else 1)
+            order[at:at] = block
+        new_ids = [x.id for x in order]
+        old_needs = t.get("needs") or ""
+        if needs is None:
+            needs = old_needs
+        if new_ids == old_ids and needs == old_needs:
+            raise Usage("nothing to change: %s is already there, with those needs" % tid)
+
+        # The task lines swap places among themselves; every other line of the file stays where it is.
+        raw = list(cur.raw)
+        for slot, x in zip(cur.tasks(), order):
+            ln = TaskLine(slot.index, x.render())
+            ln.cr = slot.cr
+            if x is t and needs != old_needs:
+                if needs and ln.find("needs") is None:
+                    ln.segments.insert(ln.segments.index(tid) + 1, "needs " + needs)
+                else:
+                    ln.put("needs", needs)
+            raw[slot.index] = ln.render()
+        cand = TasksFile(cur.path, text="\n".join(raw))
+        res = lint_result(cand, plan=True)
+        if not cand.errors and needs != old_needs:
+            base = stacked_on(cand, cand.by_id[tid])
+            if base is not None and not all_needs(cand, cand.by_id[tid]) & {x.id for x in cand.group(base)}:
+                res["errors"].append("%s: its brief starts its branch from %s's, so it must need %s; amend the brief first"
+                                     % (tid, base.id, base.id))
+        if res["errors"]:
+            return fail_lint(res)
+
+        said = []
+        if new_ids != old_ids:
+            said.append("Order: %s -> %s" % (", ".join(old_ids), ", ".join(new_ids)))
+            if len(block) > 1:
+                said.append("%s move together (worker %s)" % (", ".join(x.id for x in block), t.get("worker")))
+        if needs != old_needs:
+            said.append("%s needs: %s -> %s" % (tid, old_needs or "none", needs or "none"))
+        say = ". ".join(said) + "."
+        approved = cur.status == "approved"
+        if approved and not (yes and request and request.strip()):
+            raise Refused("not changed: the plan is approved, so this needs the person's yes "
+                          "(--yes --request \"<their words>\"). %s" % say)
+        write_atomic(cur.path, "\n".join(raw), mode_from=cur.path)
+        plan = refresh_plan_table(cand)
+
+    if approved:
+        import watch  # imports this module
+        watch.log_event(cur.prefix, {"event": "reordered", "task": tid, "by": "reorder", "why": say,
+                                     "request": request})
+    emit({"ok": True, "id": tid, "before": old_ids, "after": new_ids,
+          "needs": {"before": old_needs or None, "after": needs or None}, "say": say, "plan": plan,
+          "warnings": res["warnings"]})
     return 0
 
 
@@ -1426,11 +1573,12 @@ def brief_size(text):
     return m.group(1) if m else None
 
 
-def cmd_table(tf):
+TABLE_HEAD = "| ID | Title | Needs | Worker | Repo | Size | Tier | Gate |"
+
+
+def table_text(tf):
     """The plan's Tasks table, rendered from the tasks file and the briefs."""
-    if tf.errors:
-        return fail_grammar(tf)
-    rows = ["| ID | Title | Needs | Worker | Repo | Size | Tier | Gate |", "|---|---|---|---|---|---|---|---|"]
+    rows = [TABLE_HEAD, "|---|---|---|---|---|---|---|---|"]
     for t in tf.tasks():
         try:
             with open(tf.brief_path(t), encoding="utf-8") as f:
@@ -1446,7 +1594,13 @@ def cmd_table(tf):
         rows.append("| [[%s-briefs/%s\\|%s]] | %s | %s | %s | `%s` | %s | %s | %s |" % (
             tf.prefix, t.id, t.id, (brief_title(text) or "?").replace("|", "/"), needs, t.get("worker") or "-",
             t.get("repo") or "?", brief_size(text) or "?", tier, gate))
-    print("\n".join(rows))
+    return "\n".join(rows)
+
+
+def cmd_table(tf):
+    if tf.errors:
+        return fail_grammar(tf)
+    print(table_text(tf))
     return 0
 
 
@@ -1598,7 +1752,7 @@ def ask_rules(repo):
 
 
 class Refused(Exception):
-    """Exit 4: git would not do it safely."""
+    """Exit 4: git would not do it safely, or `reorder` must not (a started task, no yes)."""
 
 
 def git(repo, *args, check=True):
@@ -3038,6 +3192,16 @@ def main(argv=None):
     s.add_argument("file")
     s.add_argument("id")
     s.add_argument("rest", nargs=argparse.REMAINDER, metavar="[--brief <path>] [key=value...]")
+    s = sub.add_parser("reorder", help="move a task that has not started and/or replace its needs, lint (--plan), "
+                                       "refuse on errors")
+    s.add_argument("file")
+    s.add_argument("id")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--before", default=None, help="run it right before this task ID")
+    g.add_argument("--after", default=None, help="run it right after this task ID")
+    s.add_argument("--needs", default=None, help="the whole new list, such as \"T1, T3@merged\", or none")
+    s.add_argument("--yes", action="store_true", help="the person said yes (required once the file is approved)")
+    s.add_argument("--request", default=None, help="the person's words asking for the change, unedited; logged")
     s = sub.add_parser("lint", help="check the file and its briefs")
     s.add_argument("file")
     s.add_argument("--plan", action="store_true", help="also the mechanical plan checks (Coverage, branches, needs order, gate programs)")
@@ -3086,7 +3250,7 @@ def main(argv=None):
     try:
         a = p.parse_args(argv)
         if not a.cmd:
-            raise Usage("a command is required: next, get, set, add, amend, lint, table, approval, repos, branch, restore, reset, gate, gate-rule, verify, cost, board or stats")
+            raise Usage("a command is required: next, get, set, add, amend, reorder, lint, table, approval, repos, branch, restore, reset, gate, gate-rule, verify, cost, board or stats")
         if a.cmd == "stats":
             return cmd_stats(a.kind, a.role)
         tf = TasksFile(a.file)
@@ -3120,6 +3284,8 @@ def main(argv=None):
                     pairs.append(tok)
                     i += 1
             return cmd_amend(tf, a.id, pairs, brief)
+        if a.cmd == "reorder":
+            return cmd_reorder(tf, a.id, a.before, a.after, a.needs, a.yes, a.request)
         if a.cmd == "repos":
             return cmd_repos(tf)
         if a.cmd == "branch":

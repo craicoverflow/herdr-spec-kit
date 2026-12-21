@@ -93,6 +93,7 @@ them without asking again. The control room retries, stops, escalates and resume
 | Pause or stop the whole run | `hsk pause <file>` (leaves live agents alone) or `hsk stop <file>` (ends them) |
 | Ask to change an open PR | `hsk fix <file> T<n> --request "<their words>"` (unedited; add `--yes` only if it refuses on an approved PR and they confirm). If it changes the task's scope too, `tasks amend <file> T<n> scope="<their words>"` |
 | Ask for a new task (or a change to a merged PR), or to amend one | `tasks add <file> [--after T<n>] --line "<segments>" --brief <path>` or `tasks amend <file> T<n> [key=value...] [scope="..."]` (both run `lint --plan` and refuse on errors) |
+| `Move T<n> before T<m>.`, `Make T<n> need T<m>.`, or other words that change the order or a dependency | `tasks reorder <file> T<n>` with `--before T<m>` or `--after T<m>`, and/or `--needs "<the whole new list>"` (`none` for no needs), then `--yes --request "<their words>"` (unedited). Tell them its `say`. If their words leave the tasks or the place open, run it without `--yes` first: it changes nothing and prints the new order. Tell them that line and add `--yes` only on their yes |
 | Ask to run the on_ready actions (assign reviewers, post to chat) | `hsk on-ready <file> T<n>`, then tell them its `say` line |
 
 After each, start `hsk drive` if none is running, except after a pause or a stop of the whole run.
@@ -148,7 +149,7 @@ file. Suggest a `/clear` only while you wait for the person.
 
 - Merging without `hsk merge`, or running `gh pr merge`. Approving, or marking anything accepted, on the
   person's behalf.
-- `hsk merge --yes`, `hsk fix --yes` or `hsk fix --request` without the person's explicit words.
+- `hsk merge --yes`, `hsk fix --yes`, `hsk fix --request` or `tasks reorder --yes` without the person's explicit words.
 - Choosing the next step yourself: running `hsk dispatch`, `wait`, `triage`, `watch` or `pr-rule` by hand,
   or a second `hsk drive` beside a live one.
 - Reading CI logs, or following a PR with a forge CLI.
@@ -158,5 +159,6 @@ file. Suggest a `/clear` only while you wait for the person.
 - Editing the tasks file by hand instead of with `tasks`.
 - Reading a gate log, code, a transcript or the ledger, or doing any of a task's work yourself.
 - `status=accepted` without the person's explicit yes.
-- Changing the person's words when you pass them to `hsk answer`, `hsk fix --note` or `hsk fix --request`.
+- Changing the person's words when you pass them to `hsk answer`, `hsk fix --note`, `hsk fix --request`
+  or `tasks reorder --request`.
 - `space.new` or `space.close`, or closing a tab or terminal you did not create.

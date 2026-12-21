@@ -244,6 +244,7 @@ The runner (`run`) is the only writer of the `status`, `attempts`, `owner`, `pr`
 #### Line grammar
 
 - Tasks run in the order of their lines, each once its `needs` are met. `T<n>` is only a name.
+  Once the file is approved, only `tasks.py reorder` changes the order or a `needs`, on the person's yes.
 - `- [ ] ` then segments joined by ` · `: the link `[[<prefix>-briefs/T<n>]]`, the ID `T<n>`, then
   `<keyword> <value>` segments.
 - `needs T<n>[@pr-ready|@merged|@verified], ...`; `worker W<n>` (optional); `repo <path>`; `tier haiku|sonnet|opus`;

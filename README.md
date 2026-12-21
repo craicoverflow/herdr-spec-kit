@@ -163,6 +163,10 @@ the merge to `ask`. A card's own `merge_advice` can lower it too. See [docs/run.
 skills call it; you rarely need to. Every command reads the config itself, prints one line of compact JSON
 and exits non-zero with a one-line reason. `tasks.py` stays the only reader and writer of the tasks file (including `tasks.py add` and `tasks.py amend` to add or amend tasks and briefs with `lint --plan` validation).
 
+To change the order of an approved plan, or what a task depends on, tell the coordinator ("Move T5 before T3."). It runs
+`tasks.py reorder` with your words. A task that has started stays where it is. See
+[docs/run.md](docs/run.md#order-and-dependencies).
+
 - `hsk report <tasks-file>`: the whole run as one JSON line, read-only (apart from its cost cache).
 - `hsk runs`: every known run as one JSON line, the latest changed first.
 
