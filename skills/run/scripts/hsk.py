@@ -2228,6 +2228,9 @@ def main(argv=None):
         p.print_usage(sys.stderr)
         return 1
     try:
+        name = os.path.basename(getattr(a, "file", None) or "")
+        if name.endswith("-tasks.md"):
+            ledger.restore_env(name[:-len("-tasks.md")])
         cfg = kitconfig.Config()
         return a.fn(a, cfg)
     except Event as e:

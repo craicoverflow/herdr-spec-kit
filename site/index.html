@@ -2112,8 +2112,8 @@ footer {
 
   <!-- MOD RECIPE -->
   <section class="wrap section-divider" id="mod" aria-labelledby="mod-heading">
-    <h2 id="mod-heading">Mod recipe: the control room.<br>See a run as a graph, act through the coordinator.</h2>
-    <p>The control room is a Herdr mod that draws one herdr-spec-kit run as a dependency graph in a dialog over your work. It only reads the run; every action is one sentence typed into the coordinator.</p>
+    <h2 id="mod-heading">Mod recipe: the control room.<br>See a run as a graph, and act on it.</h2>
+    <p>The control room is a Herdr mod that draws one herdr-spec-kit run as a dependency graph in a dialog over your work. Retry, stop, escalate and resume run <code>hsk</code> directly, with no coordinator and no tokens; merging, fixing and answering go to the coordinator as one sentence.</p>
     <ul>
       <li><strong>Shells:</strong> click a task with a live agent to open its terminal and type in it; a header button does the same for the coordinator.</li>
       <li><strong>Actions:</strong> Retry, Stop and Escalate a task (the last two ask first).</li>
@@ -2123,7 +2123,7 @@ footer {
     <ol>
       <li>Install the kit in your agent. In Claude Code, the <code>SessionStart</code> hook installs the mod where Herdr is and keeps it at the plugin's version; in other agents (Codex, Antigravity, Mistral Vibe, DeepSeek), run <code>python3 skills/run/scripts/hsk.py mod install</code> once by hand.</li>
       <li>Open it: <code>herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'</code>, or <strong>Control room</strong> in the command palette.</li>
-      <li>Needs a running coordinator for the buttons. Requires <code>herdr-app</code>, <code>hc</code> and Python 3.9+.</li>
+      <li>Merge, Fix and Answer need a running coordinator. Requires <code>herdr-app</code>, <code>hc</code> and Python 3.9+.</li>
     </ol>
     <p>Full recipe and developer notes: <a href="https://github.com/craicoverflow/herdr-spec-kit/blob/main/docs/mod-recipe.md">docs/mod-recipe.md</a>.</p>
   </section>

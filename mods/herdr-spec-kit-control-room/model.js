@@ -158,7 +158,7 @@ export function taskDocs(report, task) {
 
 const ACTIONS = { retry: "Retry", stop: "Stop", escalate: "Escalate" };
 
-/** The sentences a task can send its coordinator now. Retry unblocks a task with no agent left, Stop
+/** What can be done to a task now, each an hsk command. Retry unblocks a task with no agent left, Stop
  *  ends an agent, Escalate moves a task with no PR up a tier. Stop and Escalate ask first. */
 export function taskActions(report, task, terminals) {
   const { status } = task;
@@ -173,8 +173,8 @@ export function taskActions(report, task, terminals) {
   };
   return Object.keys(ACTIONS).filter((kind) => allowed[kind] && can(report, kind)).map((kind) => ({
     kind,
+    task: task.id,
     label: ACTIONS[kind],
-    sentence: sentence({ kind, task: task.id }),
     confirm: kind !== "retry",
   }));
 }
@@ -184,6 +184,7 @@ export function taskContext(report, task, { terminals, machine = null }) {
   const { term, window_open } = report.run.coordinator ?? {};
   return {
     machine,
+    tasksFile: report.run.tasks_file,
     coordinator: window_open === true && terminals.some((t) => t.address === term) ? term : null,
     actions: taskActions(report, task, terminals),
     docs: taskDocs(report, task),
@@ -439,21 +440,47 @@ export function ticker(events = []) {
     .filter(Boolean).slice(0, 50);
 }
 
-// ---- needs you: what waits on the person, and the one sentence each button sends the coordinator
+// ---- needs you: what waits on the person, and what each button does about it. An action that needs no
+// judgment runs `hsk` on the run's machine; any other is one sentence typed to the coordinator.
 
 export const NOT_RUNNING = "Start the coordinator to act on this run.";
+export const GO_ON = "Continue the run.";
+
+/** The hsk command that does `item`, or null for one the coordinator must judge. */
+export function command({ kind, task }, tasksFile) {
+  if (kind === "resume") return ["resume", tasksFile];
+  if (kind === "retry") return ["resume", tasksFile, task];
+  if (kind === "stop" || kind === "escalate") return [kind, tasksFile, task];
+  return null;
+}
+
+/** Does `item` with hsk: {at} when it went, else {error}. `run` takes a command and gives its JSON (null
+ *  where the kit is not installed). After anything but a stop there is work to follow, so `tell` types
+ *  GO_ON to the coordinator; it is null while none listens. */
+export async function perform(run, item, { tasksFile, tell = null }, now = Date.now) {
+  try {
+    const out = await run(command(item, tasksFile));
+    if (!out) return { error: "herdr-spec-kit is not installed on that machine." };
+    if (["blocked", "trust", "dialog"].includes(out.event)) {
+      return { error: String(out.say ?? out.why ?? out.msg ?? out.event).split("\n")[0] };
+    }
+    if (item.kind !== "stop" && tell) {
+      const told = await tell(GO_ON);
+      if (told.error) return { error: `the coordinator was not told to go on: ${told.error}` };
+    }
+    return { at: now() };
+  } catch (e) {
+    return { error: String(e?.message ?? e) };
+  }
+}
 
 const BUTTONS = { merge: "Merge", fix: "Fix", answer: "Answer", resume: "Resume", show: "Show agent" };
 
-/** What `item` sends, or null for nothing. `text` is the person's answer. */
+/** What `item` types to the coordinator, or null for nothing. `text` is the person's answer. */
 export function sentence(item, text) {
   const { kind, task, pr_number } = item;
   if (kind === "merge") return pr_number == null ? null : `Merge ${task}'s PR #${pr_number}.`;
   if (kind === "fix") return `${task}: send the code-review findings back to the worker and fix them.`;
-  if (kind === "resume") return "Resume the run.";
-  if (kind === "retry") return `Retry ${task}.`;
-  if (kind === "stop") return `Stop ${task}.`;
-  if (kind === "escalate") return `Escalate ${task}.`;
   const answer = kind === "answer" ? text?.trim() : "";
   return answer ? `Answer for ${task}: ${answer}` : null;
 }
@@ -496,7 +523,8 @@ function dialogs(report, terminals) {
 
 const millis = (since) => (typeof since === "string" ? Date.parse(since) : since ?? Infinity);
 
-/** {live, rows}: whether the coordinator can be told anything, and the bar's rows, oldest first.
+/** {live, rows}: whether the coordinator can be told anything, and the bar's rows, oldest first. A row
+ *  that is an hsk command (`direct`) needs no coordinator.
  *  `terminals` are Herdr's; `sent` is {rowKey: {pending} | {at} | {error}}. */
 export function needsRows(report, { terminals, sent = {}, file }) {
   if (report?.v !== 1) return { live: false, rows: [] };
@@ -509,6 +537,8 @@ export function needsRows(report, { terminals, sent = {}, file }) {
       const item = { ...found, pr_number: tasks.get(found.task)?.pr_number ?? null };
       const key = rowKey(file, item);
       const acts = item.kind !== "show";
+      const direct = command(item, null) != null;
+      const deaf = acts && !direct && !live;
       const was = acts ? sent[key] : undefined;
       return {
         ...item,
@@ -516,8 +546,9 @@ export function needsRows(report, { terminals, sent = {}, file }) {
         button: BUTTONS[item.kind],
         text: described(item, report),
         sent: was ?? null,
-        disabled: acts && (!live || Boolean(was?.pending || was?.at)),
-        tooltip: acts && !live ? NOT_RUNNING : null,
+        direct,
+        disabled: deaf || Boolean(was?.pending || was?.at),
+        tooltip: deaf ? NOT_RUNNING : null,
       };
     });
   return { live, rows };

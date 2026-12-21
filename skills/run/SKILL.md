@@ -86,11 +86,14 @@ Run `hsk settle` and `hsk triage` in the background too: they run the gate or th
 
 ## Task sentences
 
-The control room's buttons type these. They are the person's word, so act on them without asking again.
+The person says these, or the control room types them for its buttons. They are the person's word, so act on
+them without asking again. The control room retries, stops, escalates and resumes with `hsk` itself.
 `T<n>` is a task of this run.
 
 | They say | Do |
 |---|---|
+| `Continue the run.` | the control room changed the run: loop |
+| `Resume the run.` | `hsk resume <file>`, then loop |
 | `Retry T<n>.` | `hsk resume <file> T<n>`, then loop |
 | `Stop T<n>.` | `hsk stop <file> T<n>`: ends that task's agent and blocks it. Say so, and leave it blocked until they ask |
 | `Escalate T<n>.` | `hsk escalate <file> T<n>`, then act on its event |

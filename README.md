@@ -202,9 +202,9 @@ A near full-screen dialog in Herdr that shows one run live:
 
 It installs itself when a Claude Code session starts (`hsk mod install` does it by hand). Open it with
 `herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'`, a dialog over your work; a toast tells you
-when a run needs you. It only reads the run.
-Every action on a run is one sentence typed into the coordinator's terminal, so it needs a running
-coordinator. More in [docs/run.md](docs/run.md#control-room).
+when a run needs you. Retry, stop, escalate and resume run `hsk` directly, with no coordinator and no tokens.
+Merging, fixing and answering need judgment, so they are one sentence typed into the coordinator's
+terminal. More in [docs/run.md](docs/run.md#control-room).
 
 ## Status
 

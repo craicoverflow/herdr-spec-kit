@@ -423,6 +423,15 @@ After a fix on `main`, `tasks set <file> T<n> status=done` puts the task back un
 `tasks gate` writes the full log to `T<n>-gate.log` and a tail to `T<n>-gate.tail.log`: the
 error-looking lines and the last 80 lines. Retries and triage get the tail first.
 
+## Outside Herdr
+
+`hsk` also runs outside a Herdr terminal: from the control room, cron or a `systemd --user` timer. `hc` finds its
+server there without any `HC_` variable (checked on `hc` 0.1.23), but the `PATH` such a process gets often has
+neither `hc` nor `claude`. So each run keeps its coordinator's `PATH`, `CLAUDE_CONFIG_DIR`, `HSK_CONFIG`,
+`XDG_CONFIG_HOME` and `HSK_WORKTREES` in `runs/<key>/env.json`, and a command outside Herdr takes from it what it
+lacks: unset variables, and `PATH` folders after its own. If you set `XDG_STATE_HOME`, set it for the timer
+too: that is where the file is. Agents started this way have no parent and carry the label `hsk.run=<prefix>`.
+
 ## Task actions
 
 The person can act on one task, from the control room or by saying it to the coordinator:
@@ -467,8 +476,8 @@ It shows:
 - the graph: tasks left to right by `needs`, framed by worker group, with a PR pill that opens the PR;
 - the needs-you bar: the report's `needs_you` rows, and any worker Herdr sees at a permission dialog;
 - hover card: a task's title and the opening paragraph of its brief;
-- task actions: `Retry`, `Stop` and `Escalate` in a task's dialog (the last two ask first), each a sentence
-  to the coordinator;
+- task actions: `Retry`, `Stop` and `Escalate` in a task's dialog (the last two ask first), each an `hsk`
+  command that needs no coordinator;
 - reading: a task's brief, handoff and diff, and the run's spec, in a read-only viewer;
 - shell: a click on a task with a live agent (or `Show agent`) opens that agent's own terminal in a dialog,
   to watch or type in. ✕ closes it and leaves the agent running (Esc goes to the terminal); `Keep as tab`
@@ -488,19 +497,19 @@ On another connected machine it runs `hsk` there, the newest one in `~/.claude/p
 herdr-core. Nothing is installed on that machine beyond the plugin.
 
 It only reads `hsk runs` and `hsk report`, every 2 seconds while shown, and `hsk diff` and a task's files
-when you open them. It never runs a state-changing `hsk`
-or `tasks.py` command or writes to the run folder. What you type in a shell it opens goes to that agent, as
-in any pane. Each needs-you button and task action is a sentence sent with `hc send` to the
-coordinator's terminal, which acts on it as your word:
+when you open them. What you type in a shell it opens goes to that agent, as
+in any pane. A button that needs no judgment runs `hsk` on the run's machine, with no coordinator and no
+tokens; any other types a sentence into the coordinator's terminal with `hc send`, which acts on it as your word:
 
-| Button | Sentence |
+| Button | What it does |
 |---|---|
-| Merge (asks first) | `Merge T3's PR #12.` |
-| Fix | `T3: send the code-review findings back to the worker and fix them.` |
-| Answer | `Answer for T3: <your words>` |
-| Resume | `Resume the run.` |
-| Retry | `Retry T3.` |
-| Stop (asks first) | `Stop T3.` |
-| Escalate (asks first) | `Escalate T3.` |
+| Resume | `hsk resume <file>` |
+| Retry | `hsk resume <file> T3` |
+| Stop (asks first) | `hsk stop <file> T3` |
+| Escalate (asks first) | `hsk escalate <file> T3` |
+| Merge (asks first) | types `Merge T3's PR #12.` |
+| Fix | types `T3: send the code-review findings back to the worker and fix them.` |
+| Answer | types `Answer for T3: <your words>` |
 
-With no coordinator running the buttons are off.
+After Resume, Retry or Escalate it also tells a listening coordinator `Continue the run.` With no coordinator
+running, Merge, Fix and Answer are off. A refusal or a failed start shows on the button's row.

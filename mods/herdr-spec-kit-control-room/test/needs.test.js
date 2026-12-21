@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { sentence, needsRows, rowKey, pruneSent, deliver, NOT_RUNNING } from "../model.js";
+import {
+  sentence, needsRows, rowKey, pruneSent, deliver, command, perform, GO_ON, NOT_RUNNING,
+} from "../model.js";
 
 const load = (name) => JSON.parse(readFileSync(new URL(`../fixtures/${name}.json`, import.meta.url)));
 const FILE = "/tmp/example/demo/plans/demo-tasks.md";
@@ -28,7 +30,9 @@ test("each button's sentence, character for character", () => {
   assert.equal(sentence({ kind: "fix", task: "T3" }),
     "T3: send the code-review findings back to the worker and fix them.");
   assert.equal(sentence({ kind: "answer", task: "T3" }, "use sqlite"), "Answer for T3: use sqlite");
-  assert.equal(sentence({ kind: "resume", task: null }), "Resume the run.");
+  for (const kind of ["resume", "retry", "stop", "escalate"]) {
+    assert.equal(sentence({ kind, task: "T3" }), null); // an hsk command, not a sentence
+  }
 });
 
 test("an answer is trimmed, and an empty one sends nothing", () => {
@@ -96,23 +100,23 @@ test("the coordinator is live only with an open window and a known terminal", ()
   assert.equal(rows(report(), { terminals: [{ address: "t2" }] }).live, false);
 });
 
-test("not live: everything but Show agent is disabled, with the tooltip, and still listed", () => {
+test("not live: only what types a sentence is disabled, with the tooltip, and still listed", () => {
   const r = report({ needs_you: ["merge", "fix", "answer", "resume"]
     .map((kind, i) => need(kind, kind === "resume" ? null : "T1", at(10 + i))) });
   const gone = reporting("blocked", 20).slice(1); // the coordinator's t1 is not there
   const { rows: out } = rows(r, { terminals: gone });
   assert.deepEqual(out.map((x) => [x.kind, x.disabled]),
-    [["merge", true], ["fix", true], ["answer", true], ["resume", true], ["show", false]]);
+    [["merge", true], ["fix", true], ["answer", true], ["resume", false], ["show", false]]);
   assert.equal(NOT_RUNNING, "Start the coordinator to act on this run.");
   assert.deepEqual(out.map((x) => x.tooltip),
-    [NOT_RUNNING, NOT_RUNNING, NOT_RUNNING, NOT_RUNNING, null]);
+    [NOT_RUNNING, NOT_RUNNING, NOT_RUNNING, null, null]);
   assert.ok(rows(r).rows.every((x) => !x.disabled && x.tooltip == null));
 });
 
-test("paused.json with no live coordinator: Resume is disabled", () => {
+test("paused.json with no live coordinator: Resume still works", () => {
   const { live, rows: out } = rows(load("paused"), { terminals: [] });
   assert.equal(live, false);
-  assert.deepEqual(out.map((x) => [x.kind, x.disabled]), [["resume", true]]);
+  assert.deepEqual(out.map((x) => [x.kind, x.disabled]), [["resume", false]]);
 });
 
 test("another schema version has no rows", () => {
@@ -155,4 +159,41 @@ test("deliver returns the error of a non-zero exit or a rejected send", async ()
   assert.deepEqual(await deliver(exit, "t1", "x"), { error: "terminal is blocked" });
   assert.deepEqual(await deliver(quiet, "t1", "x"), { error: "hc send exited 3" });
   assert.deepEqual(await deliver(reject, "t1", "x"), { error: "timed out" });
+});
+
+test("retry, stop, escalate and resume are hsk commands; the rest need the coordinator", () => {
+  const of = (kind, id = "T3") => command({ kind, task: id }, FILE);
+  assert.deepEqual(of("resume", null), ["resume", FILE]);
+  assert.deepEqual(of("retry"), ["resume", FILE, "T3"]);
+  assert.deepEqual(of("stop"), ["stop", FILE, "T3"]);
+  assert.deepEqual(of("escalate"), ["escalate", FILE, "T3"]);
+  for (const kind of ["merge", "fix", "answer", "show"]) assert.equal(of(kind), null);
+});
+
+const doing = async (kind, reply, more = {}) => {
+  const calls = [];
+  const told = [];
+  const run = async (args) => { calls.push(args); return reply; };
+  const tell = async (text) => { told.push(text); return { at: 1 }; };
+  const result = await perform(run, { kind, task: "T3" }, { tasksFile: FILE, tell, ...more }, () => 5);
+  return { result, calls, told };
+};
+
+test("perform runs the command, then tells a listening coordinator to go on", async () => {
+  assert.deepEqual(await doing("retry", { ok: true }),
+    { result: { at: 5 }, calls: [["resume", FILE, "T3"]], told: [GO_ON] });
+  assert.deepEqual((await doing("escalate", { event: "escalated" })).told, [GO_ON]);
+  assert.deepEqual((await doing("stop", { ok: true })).told, []); // nothing follows a stop
+  assert.deepEqual((await doing("resume", { ok: true }, { tell: null })).result, { at: 5 });
+});
+
+test("perform says why it failed: a refusal, no kit, an agent that did not start", async () => {
+  const refused = async () => { throw new Error("hsk: T3 is already on opus, the top tier"); };
+  assert.deepEqual(await perform(refused, { kind: "escalate", task: "T3" }, { tasksFile: FILE }),
+    { error: "hsk: T3 is already on opus, the top tier" });
+  assert.match((await doing("stop", null)).result.error, /not installed/);
+  const blocked = await doing("escalate", { event: "blocked", why: "git refused\nmore" });
+  assert.deepEqual([blocked.result, blocked.told], [{ error: "git refused" }, []]);
+  const deaf = await doing("retry", { ok: true }, { tell: async () => ({ error: "blocked" }) });
+  assert.match(deaf.result.error, /not told to go on: blocked/);
 });
