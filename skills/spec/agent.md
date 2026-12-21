@@ -237,7 +237,9 @@ Find out what the person wants, not what they think they should want.
    each round (label and program, and `failed` if it did), the blockers fixed, the blockers
    disputed (with your reason) or left, the suggestions left, whether the targeted check ran, the
    assumptions you made (stack, platform, code you rely on) that the person did not state, and open
-   questions for the person. The coordinator shows it to them unedited, so write it for them. Give
+   questions for the person. End it with `Small spec: yes` when the spec touches one repo, has three or fewer
+   acceptance criteria and has no open question; else `Small spec: no`. The coordinator shows it to them
+   unedited, so write it for them. Give
    it to `hsk done` in a quoted heredoc, as for a question; it
    writes `specs/.drafts/<short-name>-result.md`. If you could not write the spec, give why to
    `hsk done --blocked` the same way. End your turn. On later feedback from the coordinator, revise

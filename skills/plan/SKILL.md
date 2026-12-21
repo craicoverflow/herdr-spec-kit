@@ -51,7 +51,8 @@ plans/<prefix>-handoffs/          (created at a task's start, filled by workers)
 ## Steps
 
 1. **Check the spec.** It must exist at `specs/<prefix>-spec.md` with `status: approved`. If not,
-   stop and send the person to `spec`.
+   stop and send the person to `spec`. **Exception:** a small `draft` spec that the person chose to approve
+   together with its plan. When you did not see them choose it, ask.
 2. **Check for an existing plan.** If `plans/<prefix>-plan.md` or `plans/<prefix>-tasks.md` already
    exists, ask the person before overwriting either. **Exception:** if the plan is `approved` and the
    tasks file is still `draft`, do not plan again: run
@@ -71,13 +72,17 @@ plans/<prefix>-handoffs/          (created at a task's start, filled by workers)
 6. **Relay to the person.** Show the result (`text`), as the relay rules say. It holds the task
    count, the worker groups, the tier and gate kind per task (who decides it: an exit code, CI checks, an
    agent judging `pr.md`, or the person), the lint and review results and the
-   untrusted repos. Add one line: check each task's worker, tier and gate kind, run `claude` once in each
+   untrusted repos, and ends with each task's effective merge policy and the projected spend (`hsk` adds
+   them; for a tasks file with no such result, run `tasks.py approval plans/<prefix>-tasks.md`).
+   Add one line: check each task's worker, tier and gate kind, run `claude` once in each
    untrusted repo and accept the prompt before `run`, and approve the plan and the tasks file, the
    plan only, or say what to change. To revise, send the person's words as in step 5. "Looks fine"
    about one part is not approval of the whole; ask once more if unsure.
    If the tasks file names a draft check card, say that each card needs its own yes (step 7).
 7. **Approve.** On an explicit yes: `hsk approve plan plans/<prefix>-plan.md --dispatch <dispatch>`,
-   with `--tasks` when the yes covers the tasks file too. It sets `status: approved` (the only edit to
+   with `--tasks` when the yes covers the tasks file too, and `--with-spec` when it also covers a small draft
+   spec: say so when you ask, and name the spec's path. `hsk` refuses that for a plan with more than one task;
+   then get a yes for the spec first (`hsk approve spec <spec path>`). It sets `status: approved` (the only edit to
    those files), ends the planner, deletes its draft files and freezes the phase's cost.
    With `--tasks`, do the card review first. `hsk` refuses while a named card is not approved.
 

@@ -1722,6 +1722,22 @@ def check_cards(tasks_file):
         raise Fail("nothing approved; %s" % "; ".join(bad))
 
 
+def not_small(spec, tasks_file=None):
+    """Why the spec needs an approval of its own, or None when one yes may cover it and its plan: the planner's
+    small-spec rule (planner.md step 3), three or fewer acceptance criteria and one task in one repo."""
+    m = re.search(r"^## Acceptance criteria\s*$(.*?)(?=^## |\Z)", read_text(spec), re.M | re.S)
+    n = len(re.findall(r"^\s*[-*] \[[ xX]\] ", m.group(1), re.M)) if m else 0
+    if not 1 <= n <= 3:
+        return "it has %d acceptance criteria (a small spec has 1 to 3)" % n
+    if tasks_file:
+        if not os.path.isfile(tasks_file):
+            return "there is no tasks file"
+        count = len(tasks.TasksFile(tasks_file).tasks())
+        if count != 1:
+            return "its plan has %d tasks (a small spec has 1)" % count
+    return None
+
+
 def cmd_approve(a, cfg):
     path = os.path.abspath(a.path)
     name = os.path.basename(path)
@@ -1730,13 +1746,31 @@ def cmd_approve(a, cfg):
             raise Fail("%s is not specs/<name>-spec.md" % path)
         prefix = name[:-len("-spec.md")]
         files = [path]
+        if a.tasks or a.with_spec:
+            raise Fail("--tasks and --with-spec go with approve plan")
+        if a.with_plan:
+            why = not_small(path)
+            if why:
+                raise Fail("the spec needs its own approval: %s" % why)
+            files = []  # stays a draft: `approve plan --with-spec` sets it
     else:
+        if a.with_plan:
+            raise Fail("--with-plan goes with approve spec")
         if not name.endswith("-plan.md"):
             raise Fail("%s is not plans/<prefix>-plan.md" % path)
         prefix = name[:-len("-plan.md")]
         files = [path] + ([os.path.join(os.path.dirname(path), prefix + "-tasks.md")] if a.tasks else [])
         if a.tasks:
             check_cards(files[1])
+        if a.with_spec:
+            folder = os.path.dirname(path)
+            spec = os.path.join(os.path.dirname(folder), "specs", prefix + "-spec.md")
+            if not os.path.isfile(spec):
+                raise Fail("there is no %s" % spec)
+            why = not_small(spec, os.path.join(folder, prefix + "-tasks.md"))
+            if why:
+                raise Fail("the spec needs its own approval: %s" % why)
+            files.insert(0, spec)
     for f in files:
         set_status(f, "approved")
     ended = None
@@ -1783,7 +1817,14 @@ def cmd_ask(a, cfg):
 def cmd_done(a, cfg):
     key, drafts = agent_drafts(a)
     path = os.path.join(drafts, "%s-%s.md" % (key, "blocked" if a.blocked else "result"))
-    write_text(path, stdin_text())
+    text = stdin_text()
+    if os.environ.get("HSK_ROLE") == "planner" and not a.blocked:
+        # On the approval screen with no step for the planner or the coordinator to forget.
+        tasks_file = os.path.join(os.path.dirname(os.path.abspath(drafts)), "%s-tasks.md" % key)
+        tf = tasks.TasksFile(tasks_file) if os.path.isfile(tasks_file) else None
+        if tf and not tf.errors:
+            text = "%s\n\n%s\n" % (text.rstrip("\n"), tasks.approval_text(tf))
+    write_text(path, text)
     write_text(event_path(drafts, key), json.dumps({"event": "blocked" if a.blocked else "done", "path": path,
                                                     "time": stamp()}))
     out({"ok": True, "path": path, "next": NO_TIMERS})
@@ -2079,6 +2120,9 @@ def parser():
     s.add_argument("what", choices=("spec", "plan"))
     s.add_argument("path")
     s.add_argument("--tasks", action="store_true", help="the yes covers the tasks file too")
+    s.add_argument("--with-plan", action="store_true",
+                   help="spec: a small one, to be approved with its plan; it stays a draft until then")
+    s.add_argument("--with-spec", action="store_true", help="plan: the yes covers the small draft spec too")
     s.add_argument("--dispatch", help="the agent's dispatch file, to end it")
     s.set_defaults(fn=cmd_approve)
 

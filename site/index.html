@@ -1836,7 +1836,7 @@ footer {
     <span class="kicker teal">One Place To Talk</span>
     <h2 id="workflow-heading">You answer one coordinator.<br>Every phase runs in fresh context.</h2>
     <p class="section-lead">
-      Agents never message you directly and never answer questions on your behalf. Your coordinator relays questions and results word for word, sets <code>status: approved</code> only on your explicit yes, and tells you to <code>/clear</code> between phases.
+      Agents never message you directly and never answer questions on your behalf. Your coordinator relays questions and results word for word, sets <code>status: approved</code> only on your explicit yes (one yes can cover a small spec and its one-task plan), and tells you to <code>/clear</code> between phases.
     </p>
 
     <div class="stage-tabs" role="tablist" aria-label="Spec-kit lifecycle stages" id="stage-tablist"></div>
@@ -2521,7 +2521,7 @@ footer {
       name: 'Plan & Lint',
       cmd: ':plan · tasks.py lint',
       title: 'Thin plan, tasks contract, and stand-alone briefs',
-      desc: 'A read-only planner in its own Herdr tab (default Sonnet at high, or `[planner] argv` such as `agy`) records a clean-clone baseline if gates need a build, scores `D S V R N C` with `hsk size`, asks you once who may merge each PR (showing matching check cards, or asking how to verify the task live and drafting one), writes `plans/<prefix>-tasks.md` and one stand-alone brief per task, and lints with `tasks.py lint --plan` (skipping cold review on simple 1–2 task single-repo D≤1, R≤1 lint-clean plans). `hsk approve plan --tasks` refuses while a named card is missing or unapproved.',
+      desc: 'A read-only planner in its own Herdr tab (default Sonnet at high, or `[planner] argv` such as `agy`) records a clean-clone baseline if gates need a build, scores `D S V R N C` with `hsk size`, asks you once who may merge each PR (showing matching check cards, or asking how to verify the task live and drafting one), writes `plans/<prefix>-tasks.md` and one stand-alone brief per task, and lints with `tasks.py lint --plan` (skipping cold review on simple 1–2 task single-repo D≤1, R≤1 lint-clean plans). The result ends with each task’s effective merge policy and the projected spend. `hsk approve plan --tasks` refuses while a named card is missing or unapproved.',
       facts: [['Default model', 'sonnet:high (1h cache)'], ['Sizing rubric', 'D S V R N C → tier:effort'], ['Approval', 'explicit yes required']],
       ioHead: 'Sample linted tasks-file line',
       ioBody: `- [ ] [[API-142-briefs/T2]] · T2 · needs T1 · worker W1 · repo ./api · tier sonnet · effort medium · advisor opus · gate pr · merge ask · verify cmd:./scripts/smoke.sh · status pending`

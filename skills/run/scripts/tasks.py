@@ -45,6 +45,7 @@ The only code that parses or writes task lines. Standard library only, Python 3.
     tasks.py amend <tasks-file> T<n> [--brief <path>] [<key>=<value>...] [scope="..."]
     tasks.py lint <tasks-file> [--plan]
     tasks.py table <tasks-file>
+    tasks.py approval <tasks-file>
     tasks.py repos <tasks-file>
     tasks.py branch  <tasks-file> T<n> [--base <ref>]
     tasks.py restore <tasks-file> T<n>
@@ -1437,6 +1438,51 @@ def cmd_table(tf):
             tf.prefix, t.id, t.id, (brief_title(text) or "?").replace("|", "/"), needs, t.get("worker") or "-",
             t.get("repo") or "?", brief_size(text) or "?", tier, gate))
     print("\n".join(rows))
+    return 0
+
+
+def projected_spend(tf, t):
+    """(dollars, source) one attempt at t should cost: the ledger's median for its kind and tier:effort from 5
+    runs up, else its brief's budget, else (None, None)."""
+    median, n = ledger_median(t.get("kind") or "none", t.get("tier"), t.get("effort"))
+    if median is not None and n >= 5:
+        return median, "ledger median, n=%d" % n
+    budget = brief_budget(tf, t)
+    return (budget, "budget") if budget else (None, None)
+
+
+def approval_text(tf):
+    """What the person approves with the plan and cannot read off the task lines: who may merge each PR once
+    pr.toml and the check card have had their say, and what the tasks should cost."""
+    lines, total, priced = ["Merge policy and projected spend:"], 0, 0
+    for t in tf.tasks():
+        last = tf.group(t)[-1]
+        if last is not t:
+            merge = "no PR of its own (ships with %s)" % last.id
+        else:
+            try:
+                merge = "merge " + merge_settings(tf, t)[0]
+                said = t.get("merge") or "never"
+                if merge != "merge " + said:
+                    why = merge_cap(tf, t)[1] or "pr.toml"
+                    merge += " (the line says %s; tightened by %s)" % (said, why)
+            except Usage as e:
+                merge = "merge unknown: %s" % e
+        dollars, source = projected_spend(tf, t)
+        if dollars is not None:
+            total, priced = total + dollars, priced + 1
+        lines.append("- %s: %s · %s" % (t.id, merge, "no budget" if dollars is None
+                                        else "$%.2f (%s)" % (dollars, source)))
+    count = len(tf.tasks())
+    lines.append("Projected: $%.2f%s, at list price, if each passes first time."
+                 % (total, "" if priced == count else " for %d of %d tasks" % (priced, count)))
+    return "\n".join(lines)
+
+
+def cmd_approval(tf):
+    if tf.errors:
+        return fail_grammar(tf)
+    print(approval_text(tf))
     return 0
 
 
@@ -2988,6 +3034,8 @@ def main(argv=None):
     s.add_argument("--plan", action="store_true", help="also the mechanical plan checks (Coverage, branches, needs order, gate programs)")
     s = sub.add_parser("table", help="the plan's Tasks table, from the tasks file and the briefs")
     s.add_argument("file")
+    s = sub.add_parser("approval", help="each task's effective merge policy and projected spend, for the plan's approval")
+    s.add_argument("file")
     s = sub.add_parser("repos", help="each repo: tasks, Claude Code trust and ask rules")
     s.add_argument("file")
     s = sub.add_parser("branch", help="create or reuse a Herdr git worktree on the task's branch")
@@ -3029,7 +3077,7 @@ def main(argv=None):
     try:
         a = p.parse_args(argv)
         if not a.cmd:
-            raise Usage("a command is required: next, get, set, add, amend, lint, table, repos, branch, restore, reset, gate, gate-rule, verify, cost, board or stats")
+            raise Usage("a command is required: next, get, set, add, amend, lint, table, approval, repos, branch, restore, reset, gate, gate-rule, verify, cost, board or stats")
         if a.cmd == "stats":
             return cmd_stats(a.kind, a.role)
         tf = TasksFile(a.file)
@@ -3083,6 +3131,8 @@ def main(argv=None):
             return cmd_board(tf, a.watch, a.interval)
         if a.cmd == "table":
             return cmd_table(tf)
+        if a.cmd == "approval":
+            return cmd_approval(tf)
         return lint(tf, a.plan)
     except Usage as e:
         print("tasks.py: %s" % e, file=sys.stderr)
