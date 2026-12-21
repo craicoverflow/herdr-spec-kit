@@ -13,6 +13,8 @@ event. Standard library only. hsk.py exposes each one as a subcommand.
               merge, waiting on an open PR, pending only with no PR at all
     tick      look at the run once (live workers, open PRs), take one deterministic step, record it and exit;
               inside Herdr or outside it (cron, a systemd --user timer), so no coordinator session has to stay up
+    drive     the tick step in a loop, holding the tick lock for its whole life; returns on an event that needs
+              the person, a finished run or a pause
 
 The helpers (launch, restore, task-line writes) live in hsk.py; hsk.py registers itself as the module
 `hsk` before it imports this one, so both share one copy.
@@ -994,26 +996,94 @@ def tick(path, cfg):
     if tf.errors:
         raise hsk.Fail("%s has grammar errors; run tasks.py lint" % path)
     ledger.record_run(tf)
+    with tick_lock(tf) as held:
+        return locked_step(path, tf, cfg) if held else {"state": "busy"}
+
+
+@contextlib.contextmanager
+def tick_lock(tf):
+    """Hold plans/.<prefix>.tick.lock; yields False when another tick or drive has it."""
     with open(os.path.join(tf.dir, ".%s.tick.lock" % tf.prefix), "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = True
         except OSError:
-            return {"state": "busy"}
+            held = False
+        yield held
+
+
+def locked_step(path, tf, cfg):
+    """The step tick and drive share; the caller holds the tick lock."""
+    if os.path.exists(pause_path(tf)):
+        return {"state": "paused"}
+    tk = Tick(path, cfg)
+    d = track_change(tf)
+    if d.get("idle"):
+        return {"state": "idle", "stopped": True}
+    gone = idle_for(d, cfg)
+    if gone is not None:
+        ledger.write_drive(tk.key, idle=True)
+        say = ("Nothing in the run has changed for %.0f hours ([run] idle_hours): tick stopped watching it. "
+               "hsk resume %s starts it again." % (gone / 3600, path))
+        return tk.record("idle", None, {"event": "idle", "say": say}, None)
+    line = tk.step()
+    track_change(load_run(path))
+    return line
+
+
+# hsk drive.
+
+DRIVE_INTERVAL = 60.0
+
+
+def drive(path, cfg, interval=DRIVE_INTERVAL):
+    """Repeat the tick step every `interval` seconds until the person is needed, the run is finished or it is
+    paused. Returns the one line to print. Holds the tick lock throughout, so a tick meanwhile says busy; when
+    another tick or drive has the lock, waits for it."""
+    if not interval > 0:
+        raise hsk.Fail("--interval must be more than 0 seconds")
+    while True:
+        tf = load_run(path)
+        with tick_lock(tf) as held:
+            while held:
+                # Without this, an hc that cannot answer reads as "every worker exited" (hcio.state).
+                hsk.hcio.hc("ls", "--json", timeout=30)
+                tf = load_run(path)
+                ledger.record_run(tf)
+                ev = drive_exit(path, tf, locked_step(path, tf, cfg))
+                if ev:
+                    return ev
+                drive_sleep(tf, interval)
         if os.path.exists(pause_path(tf)):
-            return {"state": "paused"}
-        tk = Tick(path, cfg)
-        d = track_change(tf)
-        if d.get("idle"):
-            return {"state": "idle", "stopped": True}
-        gone = idle_for(d, cfg)
-        if gone is not None:
-            ledger.write_drive(tk.key, idle=True)
-            say = ("Nothing in the run has changed for %.0f hours ([run] idle_hours): tick stopped watching it. "
-                   "hsk resume %s starts it again." % (gone / 3600, path))
-            return tk.record("idle", None, {"event": "idle", "say": say}, None)
-        line = tk.step()
-        track_change(load_run(path))
-        return line
+            return {"event": "paused"}
+        drive_sleep(tf, interval)
+
+
+def drive_exit(path, tf, line):
+    """The line drive ends with after this step, or None to go on."""
+    if line["state"] == "paused":
+        return {"event": "paused"}
+    if line["state"] == "complete":
+        return {"event": "finished"}
+    if line.get("stopped"):
+        return {"event": "idle", "task": None, "kind": "idle",
+                "say": "The run stopped being watched after [run] idle_hours without a change. hsk resume %s starts "
+                       "it again." % path}
+    if line.get("inbox"):
+        entry = tasks.read_inbox(tf) or {}
+        return {"event": line["event"], "task": line["task"], "kind": line["inbox"],
+                "say": entry.get("say") or line.get("say") or line["event"]}
+    return None
+
+
+def drive_sleep(tf, seconds):
+    """Sleep `seconds`, or less when the run is paused meanwhile."""
+    end = time.monotonic() + seconds
+    while not os.path.exists(pause_path(tf)):
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(left, max(hsk.hcio.poll(), 0.01)))
 
 
 class Tick:

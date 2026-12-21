@@ -20,6 +20,7 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk fix <tasks-file> T<n> [--yes] [--note <text> | --request <text>]  one fix or person-requested change round on a PR
     hsk merge <tasks-file> T<n> [--yes]             re-check a ready PR on the forge, then merge or enqueue it
     hsk tick <tasks-file>                           one step of the run (inside Herdr or from cron), then exit
+    hsk drive <tasks-file> [--interval SECONDS]     step the run until the person is needed, it is finished or paused
     hsk report <tasks-file>                         the whole run as one JSON line; read-only (report.py)
     hsk runs                                        every known run as one JSON line; read-only
 
@@ -1277,6 +1278,11 @@ def cmd_tick(a, cfg):
     return 0
 
 
+def cmd_drive(a, cfg):
+    out(driver.drive(a.file, cfg, a.interval))
+    return 0
+
+
 def cmd_pause(a, cfg):
     out(driver.pause(a.file))
     return 0
@@ -2213,6 +2219,12 @@ def parser():
                                     "record it and exit; works outside Herdr (cron, a timer)")
     s.add_argument("file")
     s.set_defaults(fn=cmd_tick)
+    s = sub.add_parser("drive", help="repeat the tick step until an event needs the person, the run is finished or "
+                                     "it is paused; prints one line; needs no model, so run it in the background")
+    s.add_argument("file")
+    s.add_argument("--interval", type=float, default=driver.DRIVE_INTERVAL, metavar="SECONDS",
+                   help="seconds between steps (default 60)")
+    s.set_defaults(fn=cmd_drive)
     for name, fn, h in (("pause", cmd_pause, "pause the run: tick and drive do nothing until resume"),
                         ("stop", cmd_stop, "pause, end the run's live agents, block running tasks, restore "
                                            "branches; with a task ID, end only that task's agent and block it")):

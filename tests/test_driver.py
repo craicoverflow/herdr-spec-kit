@@ -6,14 +6,16 @@ Run from the repo root: python3 -m unittest tests.test_driver -v
 
 import json
 import os
+import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import fake_gh  # noqa: E402
-from test_hsk import entry, write  # noqa: E402
+from test_hsk import HSK, entry, write  # noqa: E402
 from test_watch import FAIL_URL, SHA, URL, WatchCase, check_card, read_lines, waiting  # noqa: E402
 
 NEW_SHA = "b" * 40
@@ -1475,6 +1477,199 @@ class Tick(TickCase):
         self.assertEqual(self.task(1).get("status"), "blocked")
         with open(self.inbox) as f:
             self.assertEqual(json.load(f)["event"], "bot_timeout")
+
+
+PENDING = "repo . · tier haiku · effort low · gate cmd:true · status pending"
+
+
+class Drive(TickCase):
+    """hsk drive: the tick step in a loop, until the person is needed, the run is finished or paused."""
+
+    def start(self, *extra, env=None, **popen):
+        """hsk drive as the coordinator's background command runs: no terminal, no stdin, its own session."""
+        e = {k: v for k, v in dict(self.e.env, **(env or {})).items() if v is not None}
+        p = subprocess.Popen([sys.executable, HSK, "drive", self.tasks] + list(extra or ("--interval", "0.05")),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             env=e, start_new_session=True, **popen)
+        self.addCleanup(self.reap, p)
+        return p
+
+    def reap(self, p):
+        if p.poll() is None:
+            p.kill()
+        p.communicate()
+
+    def finish(self, p):
+        out, err = p.communicate(timeout=60)
+        self.assertEqual(p.returncode, 0, err)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 1, out)
+        return json.loads(lines[0])
+
+    def drive(self, *extra, **kw):
+        return self.finish(self.start(*extra, **kw))
+
+    def until(self, what):
+        end = time.monotonic() + 30
+        while not what():
+            self.assertLess(time.monotonic(), end, "timed out")
+            time.sleep(0.02)
+
+    def reports(self, n, status):
+        """A fake hc rule: task n's worker takes its brief and reports `status`."""
+        return {"on": "run", "match": r"Task: T%d\." % n, "status": "working", "then": [
+            {"delay": 0.2, "status": "done", "turn_add": 1, "write": [
+                [os.path.join(self.handoffs, "T%d.md" % n), "# T%d handoff\n**Status:** %s\n" % (n, status)],
+                [os.path.join(self.handoffs, ".T%d.report" % n), {"status": status}]]}]}
+
+    def test_a_run_goes_from_pending_to_finished(self):
+        self.tasksfile([PENDING, "needs T1 · " + PENDING])
+        self.hc(rules=[self.reports(1, "done"), self.reports(2, "done")])
+        self.assertEqual(self.drive(), {"event": "finished"})
+        self.assertEqual([self.task(n).get("status") for n in (1, 2)], ["done", "done"])
+        self.assertFalse(os.path.exists(self.inbox))
+        self.assertEqual([e["step"] for e in self.events() if e.get("by") == "tick"],
+                         ["dispatch", "settle", "dispatch", "settle"])
+
+    def test_a_blocked_worker_ends_it_with_the_inbox_words(self):
+        self.tasksfile([PENDING])
+        self.hc(rules=[self.reports(1, "blocked")])
+        out = self.drive()
+        with open(self.inbox) as f:
+            inbox = json.load(f)
+        self.assertEqual(out, {k: inbox[k] for k in ("event", "task", "kind", "say")})
+        self.assertEqual((out["event"], out["task"]), ("blocked", "T1"))
+
+    def test_a_merge_that_needs_a_yes_ends_it(self):
+        self.tasksfile([waiting(1, "done") + " · merge ask"])
+        self.pr_records({1: dict(contexts=self.green(), reviewDecision="APPROVED")})
+        out = self.drive()
+        self.assertEqual((out["event"], out["task"], out["kind"]), ("ready", "T1", "merge"))
+        self.assertIn("hsk merge %s T1 --yes" % self.tasks, out["say"])
+
+    def test_a_notice_does_not_end_it(self):
+        self.tasksfile([waiting(1, "done")])
+        self.pr_records({1: dict(contexts=self.green(), reviewDecision="REVIEW_REQUIRED", headRefName="p/T1")})
+        p = self.start()
+        self.until(lambda: "notice" in [e.get("step") for e in self.events()])
+        self.pr_records({1: dict(state="MERGED", mergedAt="2026-12-11T10:00:00Z", mergeCommit={"oid": NEW_SHA})})
+        self.assertEqual(self.finish(p), {"event": "finished"})
+
+    def test_a_run_that_stopped_being_watched_says_so(self):
+        self.tasksfile([RUNNING])
+        self.live_worker("done")
+        self.assertEqual(self.tick()["step"], "settle")
+        self.tasksfile([PENDING])
+        path = os.path.join(self.e.state, "herdr-spec-kit", "runs", "p", "drive.json")
+        import driver
+        import tasks
+        env = {k: v for k, v in self.e.env.items() if v is not None}
+        with mock.patch.dict(os.environ, env, clear=True):
+            fp = driver.fingerprint(tasks.TasksFile(self.tasks))
+        write(path, json.dumps({"fingerprint": fp, "last_change_ts": 1, "idle": True}))
+        out = self.drive()
+        self.assertEqual((out["event"], out["kind"]), ("idle", "idle"))
+        self.assertIn("hsk resume", out["say"])
+        self.assertEqual(self.hc_runs(), [])
+
+    def test_a_paused_run_returns_at_once(self):
+        self.tasksfile([PENDING])
+        write(os.path.join(self.plans, ".p.pause"), "")
+        self.assertEqual(self.drive("--interval", "600"), {"event": "paused"})
+        self.assertEqual(self.hc_runs(), [])
+
+    def test_a_pause_ends_a_long_sleep(self):
+        self.tasksfile([PENDING])
+        self.hc(rules=[{"on": "run", "status": "working"}])
+        p = self.start("--interval", "600")
+        self.until(lambda: self.task(1).get("status") == "running")
+        self.assertEqual(self.e.hsk("pause", self.tasks)[0], 0)
+        self.assertEqual(self.finish(p), {"event": "paused"})
+
+    def test_it_holds_the_tick_lock_and_waits_for_it(self):
+        import fcntl
+        self.tasksfile([PENDING])
+        self.hc(rules=[{"on": "run", "status": "working"}])
+        with open(os.path.join(self.plans, ".p.tick.lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            p = self.start()
+            time.sleep(0.6)
+            self.assertIsNone(p.poll())
+            self.assertEqual(self.hc_runs(), [])
+        self.until(lambda: self.task(1).get("status") == "running")
+        self.assertEqual(self.tick(), {"state": "busy"})
+        self.assertEqual(self.e.hsk("pause", self.tasks)[0], 0)
+        self.assertEqual(self.finish(p), {"event": "paused"})
+        self.assertEqual(self.tick(), {"state": "paused"})
+
+    def test_a_pause_ends_the_wait_for_the_lock(self):
+        import fcntl
+        self.tasksfile([PENDING])
+        with open(os.path.join(self.plans, ".p.tick.lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            write(os.path.join(self.plans, ".p.pause"), "")
+            self.assertEqual(self.drive("--interval", "600"), {"event": "paused"})
+
+    def test_the_interval_must_be_positive(self):
+        self.tasksfile([PENDING])
+        code, _, err = self.e.hsk("drive", self.tasks, "--interval", "0")
+        self.assertEqual(code, 1)
+        self.assertIn("--interval", err)
+
+    # The environment of a background process.
+
+    def test_a_background_command_of_the_coordinator_starts_its_children(self):
+        self.tasksfile([PENDING])
+        self.hc(rules=[self.reports(1, "blocked")])
+        self.drive(env={"HC_TERMINAL_ID": "t0"})
+        argv = self.hc_runs()[0]["argv"]
+        self.assertEqual(argv[argv.index("--parent") + 1], "t0")
+
+    def bare_env(self):
+        """What a systemd timer gives: no HC_ variable, no hc or claude on PATH, no config folders. python3 is
+        for the fake hc's own first line."""
+        bare = os.path.join(self.e.root, "bare")
+        os.makedirs(bare)
+        os.symlink(sys.executable, os.path.join(bare, "python3"))
+        return {"PATH": bare + ":/usr/bin:/bin", "HC_TERMINAL_ID": None, "CLAUDE_CONFIG_DIR": None,
+                "HSK_CONFIG": None, "XDG_CONFIG_HOME": None, "HSK_WORKTREES": None}
+
+    def test_a_process_outside_herdr_takes_the_coordinators_environment(self):
+        self.tasksfile([PENDING])
+        write(os.path.join(self.plans, ".p.pause"), "")
+        # Any drive or tick inside Herdr records it (runs/p/env.json), a paused one too.
+        self.assertEqual(self.drive(env={"HC_TERMINAL_ID": "t0"}), {"event": "paused"})
+        os.unlink(os.path.join(self.plans, ".p.pause"))
+        self.hc(rules=[self.reports(1, "blocked")])
+        self.assertEqual(self.drive(env=self.bare_env())["event"], "blocked")
+        # Its workers get the PATH and the Claude folder too.
+        argv = self.hc_runs()[0]["argv"]
+        self.assertIn("--no-parent", argv)
+        self.assertIn("CLAUDE_CONFIG_DIR=" + self.e.claude, argv)
+        self.assertIn(self.e.bin, next(a for a in argv if a.startswith("PATH=")).partition("=")[2].split(":"))
+
+    def test_without_the_state_folder_it_fails_before_any_step(self):
+        # env.json lives under XDG_STATE_HOME, so a timer must set that itself when the person does.
+        self.tasksfile([PENDING])
+        write(os.path.join(self.plans, ".p.pause"), "")
+        self.drive(env={"HC_TERMINAL_ID": "t0"})
+        os.unlink(os.path.join(self.plans, ".p.pause"))
+        code, out, err = self.e.hsk("drive", self.tasks, env=dict(self.bare_env(), XDG_STATE_HOME=None))
+        self.assertEqual((code, out), (1, None))
+        self.assertIn("hc is not on PATH", err)
+        self.assertEqual(self.task(1).get("status"), "pending")
+
+    def test_an_hc_that_does_not_answer_fails_before_any_step(self):
+        self.tasksfile([RUNNING])
+        hc = os.path.join(self.e.bin, "hc")
+        os.unlink(hc)
+        write(hc, "#!/bin/sh\necho 'no server' >&2\nexit 1\n", 0o755)
+        code, out, err = self.e.hsk("drive", self.tasks)
+        self.assertEqual((code, out), (1, None))
+        self.assertIn("no server", err)
+        # The running worker is not taken for one that exited.
+        self.assertEqual(self.task(1).get("status"), "running")
+        self.assertEqual(self.events(), [])
 
 
 class PauseStopResume(TickCase):
