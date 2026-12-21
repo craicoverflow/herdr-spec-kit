@@ -50,6 +50,22 @@ ROLE_TOOLS = {
 }
 
 
+# permissions.deny per role, for `claude` only (probed on Claude Code 2.1.354: each form below was refused
+# even under bypassPermissions). Every role has Bash, so a tool list alone does not make a
+# reviewer read-only. A rule matches the command as Claude writes it: `/usr/bin/git push` or
+# `sh -c '...'` still passes, so this stops the usual form and is not a sandbox. The hsk rules name each
+# way the kit's prompts spell the command, with no leading wildcard: `*merge*` would also match a review
+# whose heredoc mentions a merge.
+HSK_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hsk.py")
+GH_MERGE = "Bash(gh pr merge *)"
+HSK_MERGE = tuple("Bash(python3 %s merge *)" % x for x in ('"$HSK"', "$HSK", HSK_PY))
+READ_DENY = ("Bash(git push *)", "Bash(git -C * push)", "Bash(git -C * push *)", GH_MERGE) + HSK_MERGE
+ROLE_DENY = {
+    "worker": (GH_MERGE,) + HSK_MERGE,
+    "spec-review": READ_DENY, "plan-review": READ_DENY, "code-review": READ_DENY, "triage": READ_DENY,
+}
+
+
 # Code Mode (experimental, docs/spike-code-mode.md): Claude writes JavaScript (the REPL tool) that makes
 # several tool calls in one step. Workers only, opt-in. It starts only with REPL in --tools (probe 2) and
 # only on these models; the kit passes the full ID, since an alias can pick an older model on some providers.
@@ -170,6 +186,18 @@ def role_tools(role, lean, code_mode=False):
     return ",".join(t)
 
 
+def with_deny(settings, rules):
+    """settings with `rules` added to permissions.deny, keeping any deny rules and permissions it has."""
+    if not rules:
+        return settings
+    perms = settings.get("permissions") or {}
+    have = perms.get("deny") if isinstance(perms, dict) else None
+    if not isinstance(perms, dict) or not isinstance(have or [], list):
+        raise AdapterError("the configured --settings has a malformed permissions.deny")
+    deny = list(have or [])
+    return dict(settings, permissions=dict(perms, deny=deny + [r for r in rules if r not in deny]))
+
+
 def lean_parts(role, lean, code_mode=False):
     """(env, flags, settings) for a Claude agent's lean start.
 
@@ -199,8 +227,8 @@ def lean_parts(role, lean, code_mode=False):
 def build(base, role, prompt, *, session=None, effort=None, lean=None, env=(), settings=None,
           extra_args=(), placeholder="{prompt}", resume=None, code_mode=False):
     """The full argv: `env` with the kit's variables, the program with its effort, session id, lean
-    flags and one --settings JSON (Claude only), extra args, then the prompt (in place of
-    `{prompt}` when the base has it, else last).
+    flags and one --settings JSON (Claude only, with the role's ROLE_DENY rules), extra args, then the
+    prompt (in place of `{prompt}` when the base has it, else last).
 
     code_mode (Claude only): CODE_MODE_ENV=1 in the env, REPL in --tools and the full model ID. A
     resume must pass the same code_mode as the start: a Code Mode session resumed without it moves to
@@ -253,6 +281,7 @@ def build(base, role, prompt, *, session=None, effort=None, lean=None, env=(), s
                 raise AdapterError("the configured --settings is not JSON")
             all_settings = dict(mine, **all_settings)
             argv = without(argv, "--settings")
+        all_settings = with_deny(all_settings, ROLE_DENY.get(role, ()))
         if all_settings:
             argv += ["--settings", json.dumps(all_settings, separators=(",", ":"))]
         tools = None

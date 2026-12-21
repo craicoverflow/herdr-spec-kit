@@ -503,12 +503,15 @@ def run_label(tf):
 
 
 def worker_message(tf, t, o, branch, handover=False, context=None):
+    """The worker's start message. It works from the brief; the spec, plan and tasks paths are a labelled
+    fallback."""
     rules = tasks.ask_rules(o["repo_abs"]) if o["repo_abs"] else []
     parts = ["Follow %s/skills/build/SKILL.md." % KIT,
              ("Next task: read %s and do exactly what it says. Same branch." if handover
               else "Read %s and do exactly what it says. Branch: " + (branch or "none") + ".") % o["brief"],
              "Task: %s. Spec: %s. Plan: %s. Tasks: %s. Coordinator: %s." % (
-                 t.id, o["spec"] or "none", o["plan"] or "none", o["tasks"], owner())]
+                 t.id, o["spec"] or "none", o["plan"] or "none", o["tasks"], owner()),
+             "Work from the brief; read the spec, plan or tasks only if it leaves the intent open."]
     if rules:
         parts.append("Avoid commands matching: %s." % ", ".join(rules))
     if context:
@@ -1555,8 +1558,7 @@ def cmd_agent_start(a, cfg):
         spec_model, spec_effort = spec_override(os.path.join(folder, "specs", "%s-spec.md" % key), a.role)
         model, effort = model or spec_model, effort or spec_effort
     if a.role == "spec":
-        # The interview's first question recommends this effort, and the level then sets its depth
-        # (agent.md, Effort). Same precedence as base_argv: --effort, the brief, then config.
+        # The interview's first question recommends the depth of this name (agent.md, Depth). Same precedence as base_argv: --effort, the brief, then config.
         prompt += " Launch effort: %s." % (a.effort or effort or cfg.role_model("spec")[1])
     r = make_argv(cfg, a.role, key, prompt, model=a.model or model, effort=a.effort or effort, drafts=drafts,
                   register=not a.dry_run, dry_run=a.dry_run)

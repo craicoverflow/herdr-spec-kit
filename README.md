@@ -23,7 +23,7 @@ manifest that points at that one folder:
 | Mistral Vibe | `plugin.json` (Agent Plugins 1.0) | `git clone https://github.com/craicoverflow/herdr-spec-kit ~/.vibe/plugins/herdr-spec-kit` (or `./.vibe/plugins/`), then `/reload-plugins` |
 | DeepSeek (TUI) | `skills/` (no plugin format) | `git clone --depth 1 https://github.com/craicoverflow/herdr-spec-kit /tmp/herdr-spec-kit && mkdir -p .agents/skills && cp -r /tmp/herdr-spec-kit/skills/* .agents/skills/` (or `~/.deepseek/skills/`) |
 
-In Claude Code, skills are namespaced by the plugin (`/herdr-spec-kit:interview`, `:spec`, `:review`, `:plan`,
+In Claude Code, skills are namespaced by the plugin (`/herdr-spec-kit:spec`, `:review`, `:plan`,
 `:run`, `:build`, `:idea-refine` and `:config`) and the `SessionStart` hook installs and updates the control room
 where the Herdr app is. In other agents, run `python3 skills/run/scripts/hsk.py mod install` by hand for the control
 room. Skills refer to each other by short name (`plan`). The runner needs Herdr Core (`hc`) and `python3` (3.9+) on
@@ -62,12 +62,11 @@ After you change the skills, reinstall the plugin or bump its version first.
 
 | Step | Skill | What it does |
 |---|---|---|
-| 1 | `interview` | The front door: hands your ask to `spec`, whose spec agent first asks how deep to go, then asks one question at a time or in rounds by that level, through your own session, until the intent is clear. |
-| 1 | `spec` | Dispatches one spec agent (model and effort from `[spec]` in your config, default Opus at medium; [override it](#per-workflow-overrides) with `/herdr-spec-kit:spec effort=low`) that first asks how deep to interview you (`low`, `medium`, `high`, `xhigh` or `max`), interviews you at that level, then writes and reviews the spec (at most two rounds, optionally a different reviewer model each). An override given here is stored in the spec's frontmatter for `plan`. The coordinator relays its questions, your answers and its result word for word, and gets your approval. |
-| 1 | `review` | Fresh-context spec review, or plan review in plan mode (round 1 also checks each task's tier is right sized). Blockers and suggestions; never edits. |
+| 1 | `spec` | The front door, for a vague ask too. Dispatches one spec agent (model and effort from `[spec]` in your config, default Opus at medium; [override it](#per-workflow-overrides) with `/herdr-spec-kit:spec effort=low`) that first asks how deep to interview you (`low`, `medium`, `high`, `xhigh` or `max`), interviews you at that depth, one question at a time or in rounds, then writes and reviews the spec (at most two rounds, optionally a different reviewer model each). An override given here is stored in the spec's frontmatter for `plan`. The coordinator relays its questions, your answers and its result word for word, and gets your approval. |
 | 2 | `plan` | Writes a thin plan (task index and spec coverage), the tasks file (repo, tier, gate, needs per task) and one stand-alone brief per task that carries the detail. Lints the tasks file with `tasks.py lint --plan`, has a fresh reviewer check the plan when `review_required` is `true` (skipping the cold reviewer on simple 1–2 task single-repo `D<=1, R<=1` lint-clean plans) and sets `status: approved` only on your explicit yes. Dispatches one planner agent in its own Herdr tab, which reads the code read-only (and, when gates need a build, records a test baseline built outside the repo), writes the files and starts the reviewer when needed; the coordinator relays the result and gets your approval. Before writing the tasks file, the planner asks you once who may merge each PR. Takes a [per-workflow override](#per-workflow-overrides), such as `/herdr-spec-kit:plan planner=sonnet:low`. Dispatches no task. |
 | 3 | `run` | The coordinator. Runs each task as an ephemeral sub-agent of itself (recorded as the task's owner) and checks its gate. On a failed gate it resumes the same agent's session one effort level up (`claude --resume --effort`), then has a read-only triage agent classify the failure; only a `capability` failure moves up a tier (at most 3 worker attempts). Reads and writes the tasks file only through `skills/run/scripts/tasks.py`, and checks each repo is trusted by Claude Code before the first dispatch. |
 | 3 | `build` | What each worker follows: thin slices, tests first, handoff note. |
+| in 1, 2 | `review` | Not a step you run: the mode the spec agent and the planner use for a fresh-context review of the spec or the plan (round 1 of a plan also checks each task's tier is right sized), and a worker for a code review when its brief asks. Blockers and suggestions; never edits. |
 | any | `idea-refine` | Refines a vague idea through divergent and convergent thinking. Copied from [Addy Osmani's agent-skills](https://github.com/addyosmani/agent-skills) (MIT; see `skills/idea-refine/LICENSE`). |
 | any | `config` | Edits your local `config.toml`: models (tiers, planner, spec), the reviewer command, timeouts. Run it with no arguments for a guided session, or with `key = value` to set one key. In Claude Code, invoke it as `/herdr-spec-kit:config`, because `/config` is Claude Code's own command. |
 
@@ -87,8 +86,8 @@ Coordinators only coordinate, so Haiku is the lean target model for Claude coord
 agent and model you are currently running (Claude, Antigravity, Codex, etc.) can coordinate directly
 (it gives a one-line warning if heavy, and proceeds without stopping). `idea-refine` likewise runs
 directly in whatever agent and model you are using; relaying it through a separate `[idea]` sub-agent
-(`relay.md`) is opt-in when you explicitly ask for it. A live run with a Haiku coordinator has not
-been tested yet.
+(`relay.md`) is opt-in when you explicitly ask for it. A Haiku coordinator at low effort has driven one
+small live run from interview to acceptance (see [Status](#status)).
 
 Tiers are `haiku`, `sonnet`, `opus`. Each tier's model is set in your local config (use the
 `config` skill), as are the planner's and the spec agent's models and efforts (`[planner] effort`, default `high`;
@@ -105,7 +104,7 @@ for a PR (see [docs/extending-gates.md](docs/extending-gates.md); a GitHub examp
 ### Per-workflow overrides
 
 You can set the effort, and the model, of the spec, planner and idea agents for one workflow without editing
-`config.toml`. Give it with the skill call (`/herdr-spec-kit:spec effort=low`, or the same at `interview`,
+`config.toml`. Give it with the skill call (`/herdr-spec-kit:spec effort=low`, or the same at
 `plan` or `idea-refine`) or in plain words ("keep this cheap, low effort").
 
 The string is `key=value` pairs separated by spaces:
@@ -130,8 +129,9 @@ The question uses `AskUserQuestion`, which the coordinator line now includes, so
 that is already open needs a restart with the new line (`hsk coordinator`) to get it. Until then it asks as a
 numbered list.
 
-The spec agent's effort is also the recommended answer to its first question, how deep to interview. You pick the
-level there, and choosing one does not change the agent's thinking effort.
+Effort is how hard an agent thinks; depth is how far the interview goes. The spec agent's effort (`[spec] effort`)
+also sets the interview depth it recommends in its first question. You pick the depth there, and that does not
+change its effort.
 
 A second local file, `~/.config/herdr-spec-kit/gates/pr.toml`, is the PR policy the scripts read with no
 agent: which checks count, fix rounds, approval, how to merge, whether to wait for the merge commit's CI,
@@ -215,11 +215,12 @@ Run live in [docs/e2e-review-report.md](docs/e2e-review-report.md) (2026-12-07, 
 no `herdr-app`): a 5.5 minute wait, the retry ladder (effort raise, triage, a tier-up with an advisor setting), the `pr`
 gate with a stub `gh`, a spec review with two `review.rounds`, and `verify`. Not tested live: a wait longer than the
 1 hour prompt cache, a natural `capability` triage and an advisor call, the `pr` gate against a real PR and CI (or
-a rule that runs for an hour), `/clear` recovery, a non-Claude reviewer, a coordinator on Haiku, the spec agent's
-interview relayed through `hsk ask`, and anything that needs `herdr-app` (the spec agent's `pane.split`
-reviewers and tabs). That live run predates the `hsk` commands: `hsk` is tested against a fake `hc` and
-`herdr-app` (`tests/fake_hc.py`), and its `hc` calls were checked against the real `hc` 0.1.18 with a shell
-child, but no live run has used it yet. Design notes:
+a rule that runs for an hour), `/clear` recovery, a non-Claude reviewer, and anything that needs `herdr-app` (the
+spec agent's `pane.split` reviewers and tabs). That live run predates the `hsk` commands. A second one (2026-12-09,
+version 0.17.0, a toy repo, `agent_tabs = false`) used them end to end: a Haiku coordinator at low effort relayed the
+spec agent's interview through `hsk ask` (3 questions), then the spec, the plan and 3 Haiku tasks with `cmd` gates.
+It is one small run of an older version. `hsk` is otherwise tested against a fake `hc` and `herdr-app`
+(`tests/fake_hc.py`). Design notes:
 [docs/ideas/herdr-task-runner.md](docs/ideas/herdr-task-runner.md).
 
 ## Config
@@ -274,8 +275,11 @@ changes this, for all roles or one (`[lean.spec] connectors = true` keeps connec
 profile that needs one). Project MCP servers are kept unless `strict_mcp = true`.
 
 Each role also gets a `--tools` list. Workers, the spec agent, the idea agent and the planner get
-`Bash,Read,Edit,Write,Glob,Grep,ToolSearch`; reviewers and triage get `Bash,Read,Glob,Grep,ToolSearch`, so they
-are read-only by construction. A lean worker's request went from 44.6k tokens to about 11k. `ToolSearch` keeps
+`Bash,Read,Edit,Write,Glob,Grep,ToolSearch`; reviewers and triage get `Bash,Read,Glob,Grep,ToolSearch`, with no
+Edit or Write tool. They still have `Bash`, so the kit also passes `permissions.deny` rules: reviewers and triage are
+denied `git push`, `gh pr merge` and `hsk merge`, and workers are denied `gh pr merge` and `hsk merge`. The rules match the usual
+form of each command (not `/usr/bin/git push` or `sh -c '...'`), so they are a guard, not a sandbox, and nothing
+stops a shell command that writes a file. Only `claude` agents get them. A lean worker's request went from 44.6k tokens to about 11k. `ToolSearch` keeps
 MCP tools usable, loaded when needed. `[lean.<role>] tools = [...]` replaces a role's list (add `WebFetch` for
 workers that need the web), and `tools = false` drops the flag. Only `claude` agents get it.
 

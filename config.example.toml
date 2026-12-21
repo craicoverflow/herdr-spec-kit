@@ -158,8 +158,8 @@ effort = "medium"
 
 # Model and effort for the spec agent that the spec skill starts: it interviews you through the
 # coordinator, then drafts the spec. Passed as `--model` and `--effort`.
-# `effort` sets the agent's thinking, and is the interview depth the agent recommends in its first
-# question.
+# `effort` is how hard the agent thinks. It also sets the interview depth the agent recommends in its
+# first question. You pick the depth there, and that does not change the effort.
 # Default effort when unset: "medium"
 # A person can override these per workflow (`spec=<value>` or `effort=<e>`, syntax above [planner]).
 [spec]
@@ -207,3 +207,16 @@ argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 # Default when unset: 120
 [gates.pr]
 timeout_minutes = 120
+
+# Bounds on a run that nobody is watching.
+#   stop_task_over_budget  true: at 3x its brief's budget, end the task's worker and block the task.
+#                          false: only tell you. Default when unset: false
+#   idle_hours             how long a run may sit unchanged before `hsk tick` stops watching it, until
+#                          `hsk resume`. 0 never stops. Default when unset: 24
+#   max_dynamic_tasks      reserved: nothing acts on it yet. Default when unset: 5
+#   use_gh_events          reserved: nothing acts on it yet. Default when unset: false
+[run]
+stop_task_over_budget = false
+idle_hours = 24
+max_dynamic_tasks = 5
+use_gh_events = false

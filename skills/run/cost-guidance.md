@@ -58,10 +58,11 @@ model, Haiku 5.5 included. `tasks.py` (`PRICES`) prices transcripts with these f
   request instead of 41–55k.
 - **One wake per event.** Agents report by file (`hsk finish`, `hsk done`, `hsk submit`), and `hsk wait`
   loops over startup idle and early returns itself, so each report costs the coordinator one turn, not two
-  or three. The skills shrank with it: the run coordinator reads about 100 lines instead of 360.
+  or three.
 - **Budget check while it runs.** `tasks.py board` shows each task's cost against its budget (a note at 2x)
   and the run total; `hsk wait` wakes the coordinator once at 3x, 6x and so on, so it can tell the person.
-  Nothing is stopped automatically.
+  By default nothing is stopped: a budget is advice. With `[run] stop_task_over_budget = true`, the worker is
+  ended and its task blocked at 3x.
 - **Judge cost per completed task, not per request.** If low effort needs extra turns or retries to
   finish, it is not cheaper.
 - **Gains flatten out.** Coding and long-horizon agentic work respond to `high` or `xhigh`. Simple
@@ -97,7 +98,7 @@ Task effort is chosen per task by the planner, never by config. A task with no e
 | `opus` | Opus 5.5 | hard or high-stakes tasks only | `medium` |
 
 - `high`, `xhigh` and `max` only for tasks that earned them (hard debugging, multi-file refactors,
-  long agentic runs), each with a one-line reason in the brief.
+  long agentic runs). When that needs an `override:` line: `../plan/reference.md`, "Tier".
 - Role agents (planner, spec agent, reviewers) take a model and an effort, set in config
   (`[planner] effort`, `[spec] effort`; reviewers take the effort in their argv).
 - Failure ladder, at most 3 worker attempts: after the first failure, the same agent gets the debugging

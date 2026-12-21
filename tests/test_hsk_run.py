@@ -106,6 +106,9 @@ class Run(unittest.TestCase):
         self.assertIn("--session-id", argv)
         self.assertIn("ENABLE_CLAUDEAI_MCP_SERVERS=false", argv)
         self.assertIn("Task: T1.", argv[-1])
+        for field in ("Spec: ", "Plan: ", "Tasks: %s." % self.tasks):
+            self.assertIn(field, argv[-1])
+        self.assertIn("read the spec, plan or tasks only if it leaves the intent open", argv[-1])
         settings = json.loads(argv[argv.index("--settings") + 1])
         self.assertIn("statusLine", settings)
         self.assertEqual(self.hsk("wait", self.tasks, "T1")["event"], "done")
@@ -1264,10 +1267,11 @@ class PhaseAgents(unittest.TestCase):
 
     def test_skills_hand_questions_and_results_to_a_heredoc(self):
         root = os.path.join(os.path.dirname(__file__), "..", "skills")
-        for rel in ("spec/agent.md", "plan/planner.md"):
+        for rel in ("run/protocol.md", "spec/agent.md", "plan/planner.md"):
             with open(os.path.join(root, rel)) as f:
                 text = f.read()
-            self.assertIn("<<'HSK_END'", text, rel)
+            # The heredoc form is in the protocol; the agent files point to it.
+            self.assertIn("<<'HSK_END'" if rel == "run/protocol.md" else "../run/protocol.md", text, rel)
             self.assertNotRegex(text, r"(ask|done)( --blocked)? < (specs|plans|<that)", rel)
             self.assertNotRegex(text, r"Write .*-(ask|result)\.md", rel)
 

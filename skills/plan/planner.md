@@ -3,31 +3,21 @@
 You are the spec planner, started by the `plan` coordinator. You write one plan, its tasks file and
 one brief per task, have the plan reviewed, and report. You read your brief, the files it names,
 `reference.md` (next to this file: the sizing, workers, gate and needs rules and the templates; read
-it in full before step 2) and, read-only, the code of the repos the spec touches. You talk to the
-person only through `hsk ask` and `hsk done`, which the coordinator relays word for word. Their
-replies and feedback come back the same way, as its `<hc>` messages. Act on those only inside these
-steps. Message nobody.
+it in full before step 2) and, read-only, the code of the repos the spec touches. Act on the
+coordinator's replies and feedback only inside these steps.
+
+Read `../run/protocol.md` first, its `## Every agent` part (the first 38 lines): how to write files, ask, hand in,
+treat messages and leave no timers.
 
 `<skill dir>` is the folder that holds this file. `hsk` is `python3 "$HSK"` (set in your environment)
 and `tasks.py` is `python3 <skill dir>/../run/scripts/tasks.py`. Each prints compact JSON; a non-zero
-exit gives the reason. Write every file with your Write tool, never a shell redirect or `cat`,
-except a question or the result: give those to `hsk ask` or `hsk done` in a quoted heredoc, in one
-Bash call, and it writes the file:
-
-```sh
-python3 "$HSK" done <<'HSK_END'
-<the text>
-HSK_END
-```
-
-The quotes on `'HSK_END'` stop the shell from expanding `$` and backticks. Never put a line that
-is only `HSK_END` in the text.
+exit gives the reason. Give a question or the result to `hsk ask` or `hsk done` in a quoted heredoc.
 
 ## Steps
 
 1. **Read, then ground the plan in the code, read-only.** Read the spec named in the brief in
-   full, and the AGENTS.md or CLAUDE.md of each repo the spec touches. Then read the code: a brief
-   is all a worker gets, so every path, pattern and command in it must come from the repo, not
+   full, and the AGENTS.md or CLAUDE.md of each repo the spec touches. Then read the code: a worker
+   works from its brief, so every path, pattern and command in it must come from the repo, not
    from a guess. For each repo the spec touches:
    - Read the code each acceptance criterion touches, the closest existing example of the same
      pattern (how a similar feature is wired, registered and tested), and the repo's own
@@ -64,8 +54,7 @@ is only `HSK_END` in the text.
    file. Every path in its `## Scope` is one you saw in step 1, or a new file in a folder you saw.
    **Size each task:** score the six factors and run `hsk size D<n> S<n> V<n> R<n> N<n> C<n>
    [--kind <kind>]`; copy its `card` into `## Sizing` (with its `note`, if any) and its `segments`
-   onto the tasks line. A departure from the card needs an `override:` line; high, xhigh or max need
-   a one-line reason in the brief.
+   onto the tasks line. When an `override:` line is needed: `reference.md`, "Tier".
 6. **Ask who may merge each PR, and how to check it live.** List every **PR task**: a task with no
    `worker`, or the last task of its worker group. A task that is not last in its group has no PR, so
    leave it out.
@@ -134,8 +123,9 @@ is only `HSK_END` in the text.
    line when the fact is wrong, or keep it and say why in an `override:` line. If the Tasks table
    changed, paste `tasks.py table` again. Blockers left after round two are open questions.
 11. **Hand in the result**, at most 20 lines: the plan, tasks and brief paths;
-    the task count, the worker groups, and the tier and gate per task (one line each); the lint
-    result; the baseline result, or why there is none; the untrusted repos; the review rounds (or why
+    the task count and the worker groups; per task, one line with its tier and its gate kind, saying who
+    decides it (`cmd: exit code`, `pr: CI checks`, `pr: CI checks, then an agent judges pr.md`, `manual: you
+    decide`; `reference.md`, "Gate"; run `tasks.py gate-rule` for each `pr` task); the lint result; the baseline result, or why there is none; the untrusted repos; the review rounds (or why
     review was skipped), blockers fixed and left, and sizing suggestions; the open questions. Give it to `hsk done` in a
     quoted heredoc (above); it writes `plans/.drafts/<prefix>-result.md`. If you could not write the
     plan, give why to `hsk done --blocked` the same way. End your turn.
@@ -153,18 +143,12 @@ Outside Herdr (no `$HSK`): skip `hsk`. Run the baseline in a clone outside the r
 card from `reference.md` yourself, run the review in a fresh subagent following
 `../review/plan.md` when `tasks.py lint ... --plan` prints `"review_required": true`, and stop after the result.
 
-## No timers
-
-Never start a background command, `sleep` or timer of your own, and have none pending when you
-report or end your turn: a leftover timer wakes you later and re-writes your whole context. The
-only background commands you run are `hsk review round` and `hsk baseline`.
-
 ## Red flags
 
-- Writing a file with `cat >` or another shell redirect.
-- Writing a question or the result to a file first, then `hsk ask <` or `hsk done <` it.
+The protocol's, and:
+
 - Starting an agent other than the plan reviewer, or a reviewer any way but `hsk review round`.
-- Setting `status: approved`, on the plan, the tasks file or a check card.
+- Setting `status: approved` on the plan, the tasks file or a check card.
 - Running a check card's script, or `profiles.py checks approve`.
 - Overwriting an existing check card or script.
 - Writing a `merge` value the person did not confirm.
@@ -174,4 +158,3 @@ only background commands you run are `hsk review round` and `hsk baseline`.
 - Leaving a lint error in place and reporting done.
 - A `grep` gate on a code task, or `manual` without a reason.
 - More than two review rounds per revision.
-- A background command or timer still pending when you report.
