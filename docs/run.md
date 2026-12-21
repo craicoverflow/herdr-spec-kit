@@ -1,8 +1,43 @@
 # How run works
 
-The `run` coordinator only reads `event` fields and relays. The mechanics below live in
-`skills/run/scripts/hsk.py` (on `hcio.py` for `hc` and `herdr-app`, and `tasks.py` for the tasks
-file). This page is for people and for anyone changing the kit; no agent reads it at run time.
+The `run` coordinator starts `hsk drive`, relays what it reports and carries the person's answers back. `hsk
+tick` decides every step. The mechanics below live in `skills/run/scripts/hsk.py` (on `hcio.py` for `hc` and
+`herdr-app`, and `tasks.py` for the tasks file). This page is for people and for anyone changing the kit; no
+agent reads it at run time.
+
+## The loop: hsk tick and hsk drive
+
+`hsk tick <tasks>` is the only router. It looks at the run once, takes one deterministic step under
+`plans/.<prefix>.tick.lock`, records it in `events.jsonl` and exits. In order, it acts on a task past its
+budget, a worker that reported, exited or sits in a dialog, an event from the PR watcher, then the next
+ready task or a pending `verify`. The steps are the commands below (`dispatch`, `settle`, `triage`,
+`pr-rule`, `fix`, `merge`), called in code.
+
+`hsk drive <tasks> [--interval SECONDS]` (default 60) runs the same step in a loop, with no model in it. It
+blocks until there is something to tell the person, the run is finished or the run is paused. Then it prints
+one JSON line and exits 0: `event`, `task`, `kind` and `say`, or only `{"event":"finished"}` or
+`{"event":"paused"}`. It exits 1 when `hc` does not answer or the tasks file is not valid. It holds the tick
+lock while it runs, so `hsk tick` prints `busy` and a second `hsk drive` waits. A pause ends it within a few
+seconds.
+
+- **Questions and notices.** A stop that needs the person is also written to the run's inbox (`inbox` in
+  `tasks next`), so a restarted coordinator can still tell it. A line with `kind: "notice"` is only told, and
+  the coordinator starts `hsk drive` again at once: a bot's risk rating, a PR that waits for an approval, a
+  failed `on_ready` hook, a tier-up, and a PR that is ready for the person to merge (`merge never`).
+- **Once per occurrence.** Each question or notice returns once, however often the step meets it again. The
+  person's answer (the command that carries it), a new PR head or a new attempt makes the next one new. The
+  exception is a run that went `idle` after `[run] idle_hours`: drive says so each time until `hsk resume`.
+- **Workers that never report.** A worker whose turn ends with no report gets one nudge; a second silent end
+  goes to triage. So does one that runs past `agent_timeout_minutes`, counted from the attempt's start or the
+  last answer. In a fix round, either blocks the task instead.
+
+The coordinator starts `hsk drive` in the background, and its exit wakes the coordinator. The coordinator
+tells the person the `say` line word for word, runs the one command that carries their answer (`hsk answer`,
+`hsk fix --yes`, `hsk merge --yes`, `hsk resume` and so on) and starts `hsk drive` again. It does not poll or
+route, so routine steps (a pass, a retry, green checks, a fix round) cost no coordinator turn.
+
+`hsk tick` also runs without a coordinator session, from cron or a `systemd --user` timer.
+Below, "the coordinator" as the parent of an agent is the terminal that runs `hsk drive`.
 
 ## The coordinator session
 
@@ -16,7 +51,7 @@ for the default config). It uses `[coordinator] model` (unset: the haiku tier's 
 `[lean.coordinator]` changes it: for example `tools = ["Bash", "Read", "Write", "Edit", "AskUserQuestion", "ToolSearch"]` and
 `strict_mcp = false` keep your MCP servers. `--effort low` fits a coordinator that runs `hsk` and relays
 text, and it has worked well in use: it relays word for word and picks the right `hsk` command.
-`hsk coordinator --effort medium` is there if yours starts misrouting. It keeps slash commands, since you type the
+`hsk coordinator --effort medium` is there if yours picks the wrong command for an answer. It keeps slash commands, since you type the
 kit's skills there. Starting a Claude Code session installs or updates the control room where the Herdr app is
 (see [Control room](#control-room)). A default `claude --model haiku` session carries every tool, plugin and connector,
 about 41–55k tokens per request, against about 6k for this one, and runs at your saved effort for Haiku.
@@ -129,11 +164,13 @@ tasks paths, the coordinator and, if the repo has `ask` rules, "Avoid commands m
 
 ## hsk wait
 
+`hsk drive` looks at running workers itself; `hsk wait` is the same wait for one task, by hand.
+
 The worker reports by file: `hsk finish <tasks> T<n> --status done|blocked` writes the handoff (at
 most 15 lines, a Status line, a clean tree for `done`) and, only once every check passed, a report
 marker (`.T<n>.report`). `hsk submit` writes `.<file>.ok` next to its file the same way. `hsk wait`
 returns when the marker is newer than the attempt (or the last answer) and the agent's turn has
-ended, so a handoff that `finish` refused is never settled, and the coordinator wakes once per event
+ended, so a handoff that `finish` refused is never settled, and its caller wakes once per event
 (probe 3: `hc wait` returns at the turn end with the file written). Startup idle, `working` and early
 returns are looped over inside `hsk`, not in the coordinator's context.
 
@@ -163,15 +200,17 @@ returns are looped over inside `hsk`, not in the coordinator's context.
 
 ## hsk settle and the ladder
 
-`settle` records the PR URL from the handoff and runs the gate. A pass runs `tasks cost --result
-pass`, `status=done` (with the commit), ends the agent if the task is the last of its group, and
-removes the worktree (`tasks restore`) for non-PR groups. A `manual` gate: `waiting`.
+`settle` records the PR URL from the handoff and runs the gate. A pass runs `tasks cost --result pass`,
+`status=done` (with the commit), ends the agent if the task is the last of its group, and removes the worktree
+(`tasks restore`) for non-PR groups. A `manual` gate: `waiting`, with the event `manual`, which asks the
+person whether it passed; `hsk settle --gate-result pass|fail` carries the answer.
 
-A `pr` gate ends at the push. The worker pushes, opens the PR and reports; it never waits on CI.
-`settle` records `pr=`, ends the agent, keeps the Herdr worktree on disk (so `hsk pr-rule` and
-`hsk fix` reuse it until `merged` removes it automatically), sets `status=waiting` and writes the
-task's watch sidecar (`stage=checks`, `head_seen_at`). It writes no cost line: `hsk watch` does once
-the checks settle. A handoff that names no PR: `waiting` with the agent kept.
+A `pr` gate ends at the push. The worker pushes, opens the PR and reports; it never waits on CI. `settle`
+records `pr=`, ends the agent, keeps the Herdr worktree on disk (so `hsk pr-rule` and `hsk fix` reuse it until
+`merged` removes it automatically), sets `status=waiting` and writes the task's watch sidecar (`stage=checks`,
+`head_seen_at`). It writes no cost line: `hsk watch` does once the checks settle. A handoff that names no PR:
+`waiting` with the agent kept, and the event `no_pr`, which asks the person what the worker should do; `hsk
+answer` carries their words.
 
 A task gets at most 3 worker attempts. The ladder below applies only before the push. Once a task has
 a pushed PR, a failure goes to `hsk fix`, never to a retry, triage or `tasks reset`.
@@ -196,13 +235,12 @@ backup branch. If it refuses, the task blocks and the coordinator says what git 
 
 ## hsk watch
 
-One watcher runs per run: a second `hsk watch` (without `--once`) prints `already_watching` and exits. The
-coordinator therefore starts one at every stop, so no PR goes unwatched while a task is blocked or a
-question waits for the person.
+Each `hsk tick` polls the PRs once, as `hsk watch --once` does, so the coordinator never starts a watcher.
+Run by hand without `--once`, one watcher runs per run: a second prints `already_watching` and exits.
 
 `hsk watch <tasks>` polls the PR of every task with a `pr` whose status is `waiting`, or `done` without
 `merged`. It spends no tokens, starts no agent and never touches a checkout. It prints one line of
-JSON for the first event that needs the coordinator and exits. `--once` polls once and prints
+JSON for the first event to act on and exits. `--once` polls once and prints
 `pending` with each task's stage and summary when nothing happened. With nothing left to watch it
 prints `{"event":"none"}`.
 
@@ -216,7 +254,10 @@ incomplete list never passes, however long it stays so. After `pr.toml`'s `[timi
 
 **Outcomes**, checked first on every poll: a merge records `merged` and `merge_sha` (a `waiting` task
 becomes `done`), removes the group's Herdr worktree and stops watching; a closed PR blocks; a head commit the kit did not push blocks
-(`head_moved`); a merge conflict says `conflict` once per head.
+(`head_moved`); a PR that conflicts with its base branch, and is not in the merge queue, says
+`conflict` on every poll until a fix round starts ([hsk fix](#hsk-fix)). Its stage is `fix_needed`, and a `done`
+task goes back to `waiting`, so no `checks_passed` or `ready` comes while it lasts. If the conflict goes away
+first, the stage goes back to `checks`.
 
 **Bot reviews and feedback.** Once the counted checks pass on the head SHA:
 - For each login in `[approval] bots`, `hsk watch` waits at zero tokens (stage `bot_review`, backoff ceiling from `[timing] bot_review`, default `20m`) until that bot has a submitted review (`APPROVED`, `CHANGES_REQUESTED` or `COMMENTED`) whose commit SHA equals the current head. If `[timing] bot_review` expires first, the task blocks with `bot_timeout`: "no bot review yet" is never treated as clean. On a new head after a fix push, `[approval.rerequest."<bot>"] cmd` (if set; 60s limit, shell-quoted `{pr}`, `{head_sha}`, `{task}`, `{repo}`, `{tasks_file}`) runs once per head to trigger bots that do not run on push.
@@ -267,7 +308,7 @@ on the task's branch blocks: the kit never pushes to it.
 ## hsk fix
 
 `hsk fix <tasks> T<n> [--yes] [--note <text> | --request <text>]` starts one worker in the group's Herdr worktree for one fix round after `checks_failed`,
-`pr_rule_failed` or `feedback_found`, or for a change the person requested on an open PR (`--request`). On failed checks it writes the log to `T<n>-gate.log` and its tail to
+`pr_rule_failed`, `feedback_found` or a merge `conflict`, or for a change the person requested on an open PR (`--request`). On failed checks it writes the log to `T<n>-gate.log` and its tail to
 `T<n>-gate.tail.log`, and when a failing check's link host matches `[ci."<host>"]` in `pr.toml` it includes
 `hint` and the last 40 lines of `log` (plain shell command, 60s limit, no MCP calls) in the fix message.
 On `feedback_found` it includes each thread's author, path, line, URL and body (and any bot
@@ -282,7 +323,9 @@ when its author is in `[approval] bots` and only after pushing the fix; it never
 (addressed human threads do not re-trigger `feedback_found` on the new head unless new feedback arrives, and
 `ready` waits until the human resolves them). A finding in a review body has no thread, so the round
 answers it with a PR comment that links the review, even when it changes nothing.
-The coordinator waits on it and settles it like any worker. A round that pushed sets the task back to
+`hsk drive` waits on it and settles it like any worker. On a `conflict` the worker merges the
+base branch into the PR's branch; the run stops only if that round fails or the round cap is used up.
+A round that pushed sets the task back to
 `waiting` for the watcher. A round that pushed nothing, exited, went silent or timed out blocks the
 task: no retry, triage or escalation on a pushed branch. One exception: after `pr_rule_failed`, a round
 that pushed nothing may still have fixed the PR (a description edited with `gh pr edit` makes no commit), so
@@ -304,7 +347,7 @@ nothing has fixed nothing, and it blocks.
 - **Round cap.** `[checks] max_fix_rounds` rounds per task (default 2). At the cap the task blocks
   with `fix_round_cap`; `--yes` on the person's yes grants one more.
 - **Ask first.** With `[checks] on_fail = "ask"`, the watcher says `ask` (`kind: checks_failed`) instead
-  of `checks_failed`, and `hsk fix` refuses a failed-checks round without `--yes`.
+  of `checks_failed` (or `kind: conflict`), and `hsk fix` refuses the round without `--yes`.
 - **Approval guard.** On an approved PR whose branch rules clear approvals on a push, `hsk fix` refuses
   without `--yes`, and the watcher says `ask` instead of `checks_failed`. One `--yes` covers both the
   guard and the cap.
@@ -329,8 +372,8 @@ The approved task line is the merge authority: `merge never|ask|auto`, omitted m
 A `verify check:` task's card and trial can lower the value further ([Check cards](#check-cards)).
 
 `tasks next` lists PRs with a merge step still ahead in `merge_watch` (`why`: `merge`, `needs` for a
-`@merged` or `@verified` dependent, `after_merge`, `verify`, or `main_ci`) and returns `wait` while any remain, so the
-coordinator keeps `hsk watch` running.
+`@merged` or `@verified` dependent, `after_merge`, `verify`, or `main_ci`) and returns `wait` while any remain, so
+`hsk drive` keeps polling them.
 
 ## ready
 
@@ -346,7 +389,8 @@ and emits nothing for the old head. The next poll takes the new head as any othe
 `head_moved`), and the new head gets its own `on_ready` run once it is clean.
 When `[approval] require` is also met (`forge`: the forge says approved; `none`: no wait),
 it emits `{"event":"ready","task","pr","sha","effective_merge"}` once per head SHA. It fires
-for every policy, `never` included; the coordinator acts on `effective_merge` from the event. A new
+for every policy, `never` included; `hsk tick` acts on `effective_merge` from the event: it merges on
+`auto`, asks the person on `ask`, and only tells them on `never`. A new
 head after a fix push is a new `ready` once it is green and clean. When the PR is green and clean but
 `require = "forge"` is not met, it emits `awaiting_approval` once per head SHA, with `review_decision` and a
 `say` line naming the PR and what it waits for. `[timing] approval` only paces the polls while it waits;
@@ -416,7 +460,7 @@ same `[checks] require`:
 
 There is no event for the merge itself. Until `main_passed`, a `needs T<n>@merged` or `@verified` dependent waits;
 a `@verified` one then also waits for the predecessor's `verify` to pass.
-After a fix on `main`, `tasks set <file> T<n> status=done` puts the task back under the watcher.
+After a fix on `main`, `hsk resume <file> T<n>` puts the task back under the watcher.
 
 ## Gate-log tails
 

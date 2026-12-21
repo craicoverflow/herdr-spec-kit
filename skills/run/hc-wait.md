@@ -1,7 +1,6 @@
 # Waiting on another terminal
 
-`hsk` waits for the kit's own agents (workers, triage, reviewers, the spec agent and the planner). This
-page is for the waits it does not cover, such as a worker waiting on a sub-agent its brief asked for,
+`hsk` waits for the kit's own agents (in a run, `hsk drive` waits for workers, triage and PRs). This page is for the waits it does not cover, such as a worker waiting on a sub-agent its brief asked for,
 and for the permission-prompt rule the coordinator follows.
 
 1. After you start or message a terminal, start **one** background

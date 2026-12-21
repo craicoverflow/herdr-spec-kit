@@ -56,11 +56,11 @@ model, Haiku 5.5 included. `tasks.py` (`PRICES`) prices transcripts with these f
   coordinate `run` (it warns once if heavy, never stops); for the cheapest Claude coordinator, start a
   dedicated session with the line `hsk coordinator` prints: Haiku at low effort, five tools, about 6k tokens per
   request instead of 41–55k.
-- **One wake per event.** Agents report by file (`hsk finish`, `hsk done`, `hsk submit`), and `hsk wait`
-  loops over startup idle and early returns itself, so each report costs the coordinator one turn, not two
-  or three.
+- **A wake only when there is something to tell you.** Agents report by file (`hsk finish`, `hsk done`, `hsk submit`), and in a
+  run `hsk drive` takes the routine steps in code, so a pass, a retry or a fix round costs the coordinator no
+  turn.
 - **Budget check while it runs.** `tasks.py board` shows each task's cost against its budget (a note at 2x)
-  and the run total; `hsk wait` wakes the coordinator once at 3x, 6x and so on, so it can tell the person.
+  and the run total; `hsk drive` wakes the coordinator once at 3x, 6x and so on, so it can tell the person.
   By default nothing is stopped: a budget is advice. With `[run] stop_task_over_budget = true`, the worker is
   ended and its task blocked at 3x.
 - **Judge cost per completed task, not per request.** If low effort needs extra turns or retries to
