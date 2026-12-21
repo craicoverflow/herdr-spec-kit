@@ -87,8 +87,8 @@ Coordinators only coordinate, so Haiku is the lean target model for Claude coord
 agent and model you are currently running (Claude, Antigravity, Codex, etc.) can coordinate directly
 (it gives a one-line warning if heavy, and proceeds without stopping). `idea-refine` likewise runs
 directly in whatever agent and model you are using; relaying it through a separate `[idea]` sub-agent
-(`relay.md`) is opt-in when you explicitly ask for it. A live run with a Haiku coordinator has not
-been tested yet.
+(`relay.md`) is opt-in when you explicitly ask for it. A Haiku coordinator at low effort has driven one
+small live run from interview to acceptance (see [Status](#status)).
 
 Tiers are `haiku`, `sonnet`, `opus`. Each tier's model is set in your local config (use the
 `config` skill), as are the planner's and the spec agent's models and efforts (`[planner] effort`, default `high`;
@@ -215,11 +215,12 @@ Run live in [docs/e2e-review-report.md](docs/e2e-review-report.md) (2026-12-07, 
 no `herdr-app`): a 5.5 minute wait, the retry ladder (effort raise, triage, a tier-up with an advisor setting), the `pr`
 gate with a stub `gh`, a spec review with two `review.rounds`, and `verify`. Not tested live: a wait longer than the
 1 hour prompt cache, a natural `capability` triage and an advisor call, the `pr` gate against a real PR and CI (or
-a rule that runs for an hour), `/clear` recovery, a non-Claude reviewer, a coordinator on Haiku, the spec agent's
-interview relayed through `hsk ask`, and anything that needs `herdr-app` (the spec agent's `pane.split`
-reviewers and tabs). That live run predates the `hsk` commands: `hsk` is tested against a fake `hc` and
-`herdr-app` (`tests/fake_hc.py`), and its `hc` calls were checked against the real `hc` 0.1.18 with a shell
-child, but no live run has used it yet. Design notes:
+a rule that runs for an hour), `/clear` recovery, a non-Claude reviewer, and anything that needs `herdr-app` (the
+spec agent's `pane.split` reviewers and tabs). That live run predates the `hsk` commands. A second one (2026-12-09,
+version 0.17.0, a toy repo, `agent_tabs = false`) used them end to end: a Haiku coordinator at low effort relayed the
+spec agent's interview through `hsk ask` (3 questions), then the spec, the plan and 3 Haiku tasks with `cmd` gates.
+It is one small run of an older version. `hsk` is otherwise tested against a fake `hc` and `herdr-app`
+(`tests/fake_hc.py`). Design notes:
 [docs/ideas/herdr-task-runner.md](docs/ideas/herdr-task-runner.md).
 
 ## Config

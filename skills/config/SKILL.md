@@ -6,7 +6,9 @@ description: Shows or changes the machine-local herdr-spec-kit settings (tier, p
 # config
 
 Edits `~/.config/herdr-spec-kit/config.toml`. That file is machine-local: it is never committed, and it
-holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does not change any spec, plan or task.
+holds no secrets. The kit's scripts read it: `hsk` (`skills/run/scripts/hsk.py`) and `tasks.py`, each time they
+run, so a change applies to the next agent started. This skill reads and writes it. The other skills never open
+it. Changing it does not change any spec, plan or task.
 
 ## Keys
 
@@ -41,9 +43,10 @@ holds no secrets. The `run`, `plan` and `spec` skills read it. Changing it does 
 | `layout.agent_tabs` | Whether the spec agent and the planner get a tab in your space, with each reviewer a pane beside its agent (`true`). `false` starts them with no tab, so the spaces list stays clean; open them from the agents list. Either way the person talks only to the coordinator | `true` |
 | `agent_timeout_minutes` | How long one attempt may run before it fails (then triage); also the wait timeout | `60` |
 | `gates.pr.timeout_minutes` | How long the `run` skill waits for a `pr` gate rule to report | `120` |
-
-The skills never read this file: `hsk` (`skills/run/scripts/hsk.py`) and `tasks.py` read it each time they run, so
-a change applies to the next agent started.
+| `run.stop_task_over_budget` | At 3x its brief's budget, end the task's worker and block the task (`true`), or only tell the person (`false`) | `false` |
+| `run.idle_hours` | Hours a run may sit unchanged before `hsk tick` stops watching it, until `hsk resume`; `0` never stops | `24` |
+| `run.max_dynamic_tasks` | Reserved: nothing acts on it yet | `5` |
+| `run.use_gh_events` | Reserved: nothing acts on it yet | `false` |
 
 Role effort (`[coordinator] effort`, `[planner] effort`, `[spec] effort`, `[idea] effort`, `[triage] effort`) is in config. Worker effort is not: the `plan` skill
 sets it on each task. Always use the current model of each
@@ -97,6 +100,8 @@ you write the file.
      when you write the file.
    - `cache.<role>`: `5m` or `1h`, for one of the roles in the table above.
    - `ledger.billing`: one of `api`, `subscription`, `cursor`. To go back to the login's value, remove the key.
+   - `run.stop_task_over_budget`, `run.use_gh_events`: `true` or `false`. `run.idle_hours`: a number, `0` or
+     more. `run.max_dynamic_tasks`: a whole number, `0` or more.
    - `coordinator.effort`, `planner.effort`, `spec.effort` and `triage.effort`: one of `low`, `medium`, `high`, `xhigh`, `max`. Per-task effort is
      not config: refuse any other key ending in `effort` and say `plan` sets it on each task.
 3. Show the old and new value, write the file (step 6), and confirm.
@@ -176,7 +181,15 @@ agent_tabs = true
 
 [gates.pr]
 timeout_minutes = 120
+
+[run]
+stop_task_over_budget = false
+idle_hours = 24
+max_dynamic_tasks = 5
+use_gh_events = false
 ```
+
+Copy any other table the file has (`[kb]`, `[profiles]`) unchanged.
 
 Top-level keys such as `agent_timeout_minutes` must come before the first table. After a `[table]`
 header, a key belongs to that table, so writing it lower down would change its meaning.
@@ -187,7 +200,7 @@ rewritten each time, so keep any notes the person wants in the repo docs, not in
 ## Red flags
 
 - Writing the file with a shell redirect or `cat`.
-- Setting a key the `run` or `spec` skill does not read.
+- Setting a key that is not in the table above.
 - Setting an effort key other than `[planner] effort`, `[spec] effort` or `[triage] effort`.
 - Writing the file without the `[[review.rounds]]` or `[lean.<role>]` blocks it had.
 - Printing a value that looks like a token or key. None should be in this file. If one is there, say so and
