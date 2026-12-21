@@ -63,7 +63,7 @@ When the person gave an override, the brief's **last** line is `Overrides: <stri
 line.
 
 - The string is `key=value` pairs separated by spaces. `effort=<e>` sets the effort of the spec, planner and
-  idea agents. `<role>=<value>` sets one role: `spec`, `planner` or `idea`.
+  idea agents. `spec=<value>`, `planner=<value>` or `idea=<value>` sets one of them.
 - A value is an effort (`low`, `medium`, `high`, `xhigh`, `max`), a model, or `<model>:<effort>`. A per-role
   pair beats `effort=`.
 - Examples: `effort=low`; `planner=sonnet:low spec=low`; `effort=low spec=opus`.
