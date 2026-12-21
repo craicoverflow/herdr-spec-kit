@@ -209,7 +209,7 @@ coordinator. More in [docs/run.md](docs/run.md#control-room).
 ## Status
 
 `plan` and `build` are built around the tasks-file contract, which `skills/run/scripts/tasks.py`
-parses and writes (tests: `python3 -m unittest discover -s tests -v`). `run` is built on the
+parses and writes (tests: `make test`, or `make -j4 test` to run in parallel). `run` is built on the
 findings in [docs/spike-results.md](docs/spike-results.md). Agents are assumed to run in auto mode.
 Run live in [docs/e2e-review-report.md](docs/e2e-review-report.md) (2026-12-07, Haiku workers, a throwaway repo,
 no `herdr-app`): a 5.5 minute wait, the retry ladder (effort raise, triage, a tier-up with an advisor setting), the `pr`

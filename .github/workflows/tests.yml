@@ -22,7 +22,7 @@ jobs:
         run: |
           git config --global user.name ci
           git config --global user.email ci@example.invalid
-          python3 -m unittest discover -s tests -v
+          make -j4 -O test-python
   mod:
     name: Control room mod tests
     runs-on: ubuntu-latest
@@ -32,4 +32,4 @@ jobs:
       - uses: actions/setup-node@v4
         with: {node-version: '22'}
       - name: Run tests
-        run: node --test mods/herdr-spec-kit-control-room/test/*.test.js
+        run: make test-mod
