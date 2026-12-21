@@ -168,7 +168,7 @@ and exits non-zero with a one-line reason. `tasks.py` stays the only reader and 
 
 | Commands | Used by |
 |---|---|
-| `drive` | the `run` coordinator: repeat `tick` until the run needs you, is finished or is paused |
+| `drive` | the `run` coordinator: repeat `tick` until there is something to tell you, or the run is finished or paused |
 | `tick` | `drive`, or a timer: look at the run once and take one step |
 | `answer`, `fix`, `merge`, `resume`, `stop`, `escalate`, `pause` | the `run` coordinator, to carry out what you say |
 | `dispatch`, `wait`, `settle`, `triage`, `watch`, `pr-rule`, `end` | the steps `tick` takes: start a task (fresh or hand-over), run the gate and the failure ladder, follow a PR and run its `pr.md` rule. Also there to run by hand |
@@ -178,7 +178,8 @@ and exits non-zero with a one-line reason. `tasks.py` stays the only reader and 
 | `argv`, `cost`, `link` | building an agent's command, the cost ledger |
 | `coordinator` | you: the line that starts your lean `run` session |
 
-`hsk wait` and `hsk agent wait` loop over startup idle, `working` and early returns themselves and come back
+`hsk drive` tells you each thing once, nudges a worker that ends its turn with no report once, and sends a
+second silent end or a timeout to triage. `hsk wait` and `hsk agent wait` loop over startup idle, `working` and early returns themselves and come back
 only on a report, a dialog, an exit, a silent turn end after one nudge, a cap, or (for workers) a task at 3x
 its budget. How `run` uses them: [docs/run.md](docs/run.md).
 

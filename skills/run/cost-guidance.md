@@ -56,7 +56,7 @@ model, Haiku 5.5 included. `tasks.py` (`PRICES`) prices transcripts with these f
   coordinate `run` (it warns once if heavy, never stops); for the cheapest Claude coordinator, start a
   dedicated session with the line `hsk coordinator` prints: Haiku at low effort, five tools, about 6k tokens per
   request instead of 41–55k.
-- **A wake only when you are needed.** Agents report by file (`hsk finish`, `hsk done`, `hsk submit`), and in a
+- **A wake only when there is something to tell you.** Agents report by file (`hsk finish`, `hsk done`, `hsk submit`), and in a
   run `hsk drive` takes the routine steps in code, so a pass, a retry or a fix round costs the coordinator no
   turn.
 - **Budget check while it runs.** `tasks.py board` shows each task's cost against its budget (a note at 2x)

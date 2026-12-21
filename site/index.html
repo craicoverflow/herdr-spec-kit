@@ -2532,10 +2532,10 @@ footer {
       name: 'Serial Run',
       cmd: ':run · :build',
       title: 'Ephemeral sub-agents in isolated Herdr worktrees',
-      desc: 'The coordinator starts `hsk drive`, a loop with no model in it: each `hsk tick` takes one step, and the coordinator wakes only when you are needed. Before first dispatch, `tasks.py repos` checks Claude Code folder trust. Each task runs serially in `~/.herdr/worktrees/<repo>/<branch>` as an `hc run --parent --no-notify` child. Worker groups (`W1`) reuse the live agent while context stays under 55% (<65k tokens on Haiku), following `build`: thin slices, tests first, clean tree, ≤15-line handoff via `hsk finish`.',
+      desc: 'The coordinator starts `hsk drive`, a loop with no model in it: each `hsk tick` takes one step, and the coordinator wakes only when there is something to tell you, once for each thing. A worker that goes silent gets one nudge, then triage. Before first dispatch, `tasks.py repos` checks Claude Code folder trust. Each task runs serially in `~/.herdr/worktrees/<repo>/<branch>` as an `hc run --parent --no-notify` child. Worker groups (`W1`) reuse the live agent while context stays under 55% (<65k tokens on Haiku), following `build`: thin slices, tests first, clean tree, ≤15-line handoff via `hsk finish`.',
       facts: [['Worker cache', '5m TTL (1.25× write)'], ['Worker tools', '7 lean tools (~11k tok)'], ['Carry limit', '<55% ctx (<65k Haiku)']],
       ioHead: 'Worker report marker contract',
-      ioBody: `worker      ──▶ python3 "$HSK" finish plans/API-142-tasks.md T1 --status done < T1.md\nhsk finish  ──▶ checks clean git tree & ≤15 lines → writes .T1.report\nhsk drive   ──▶ settles it in code: runs the cmd gate, then the next step\ncoordinator ──▶ wakes only for you: relays the say line word for word`
+      ioBody: `worker      ──▶ python3 "$HSK" finish plans/API-142-tasks.md T1 --status done < T1.md\nhsk finish  ──▶ checks clean git tree & ≤15 lines → writes .T1.report\nhsk drive   ──▶ settles it in code: runs the cmd gate, then the next step\ncoordinator ──▶ wakes to tell you: relays the say line word for word`
     },
     {
       num: '05',
@@ -3299,7 +3299,7 @@ footer {
         '`hsk fix --request` starts a change round on an open PR with your words verbatim (recorded as a kit push without spending `max_fix_rounds`); `hsk fix --note` passes your words into a fix round unedited; `hsk answer` resumes a task’s saved session when no agent is live.',
         'A fix round after `pr_rule_failed` that pushed nothing hands the PR back to the rule for a re-check instead of blocking.',
         '`hsk tick` takes one deterministic step under `.tick.lock` and exits — runnable inside Herdr or headless from `cron` / `systemd --user`.',
-        '`hsk drive` loops the same step with no model in it and returns one JSON line when the person is needed, the run is finished or it is paused.'
+        '`hsk drive` loops the same step with no model in it and returns one JSON line when there is something to tell the person (once per occurrence), the run is finished or it is paused.'
       ],
       extra: 'Exposed via hsk.py: pr-rule · fix · merge · answer · pause · stop · escalate · resume · tick · drive',
       samples: [

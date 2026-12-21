@@ -42,18 +42,19 @@ is the only router: never work out the next step yourself.
 
 1. Start `hsk drive <file>` with your Bash tool's background option, then end your turn. Run one at a
    time. Never poll it, and never add `sleep`, a loop or a second wait.
-2. It exits when the person is needed, the run is finished or the run is paused, and that wakes you. It
-   prints one line of JSON: the `event`, and `say` when there is something to tell.
+2. It exits when there is something to tell the person, the run is finished or the run is paused, and that
+   wakes you. It prints one line of JSON: `event`, and with something to tell also `task`, `kind` and `say`.
 3. Tell the person its `say` line word for word (with no `say`, the event, the task and its `why`).
-4. If it needs an answer, end your turn and wait for it, then act on it (next section). If it only tells
-   them something, go to 1.
+4. `kind` is `notice`: nothing waits on the person, so go to 1 at once, in the same turn. Any other `say`
+   needs them: end your turn, and act on their answer when it comes (next section).
 
 `finished`: `hsk cost <prefix> --freeze --phase run --text` and show its output (`<prefix>` is the
 tasks file's name without `-tasks.md`). Then `tasks next <file>`: report tasks done, `attempts` per task
 and PR URLs. If `unaccepted` is not empty, ask whether the person accepts those tasks; on an explicit
 yes, `tasks set <file> T<n> status=accepted`. Stop.
 
-`paused`: say so, and start nothing until they ask to resume. `idle` with no task: the same.
+`paused`: say so, and start nothing until they ask to resume. `idle` with no `task`: the same, after its
+`say`; `hsk drive` only repeats it until `hsk resume <file>`.
 
 ## The person's answer
 
@@ -63,11 +64,17 @@ the person.
 
 | Their answer | Do |
 |---|---|
-| Words for a task's worker (`Answer for T<n>: <words>`) | pipe the words unedited to `hsk answer <file> T<n>` (with no live agent it resumes the saved session) |
+| Words for a task's worker (`Answer for T<n>: <words>`), also when its handoff names no PR | pipe the words unedited to `hsk answer <file> T<n>` (with no live agent it resumes the saved session) |
 | Yes to a fix round `hsk` asked about (`T<n>: send the findings back and fix them`) | `hsk fix <file> T<n> --yes`, with `--note "<their words>"` if they add guidance |
 | Yes to a merge | `hsk merge <file> T<n> --yes` |
 | A manual gate passed or failed | `hsk settle <file> T<n> --gate-result pass` (or `fail`) |
 | It is fixed, go on (a trusted folder, a failed verify or main CI, a stopped PR) | `hsk resume <file> T<n>`. Never set a task `pending` yourself |
+| Go on, with nothing to fix (a task over its budget) | nothing: start `hsk drive` |
+| The `on_ready` hook is fixed, run it again | `hsk on-ready <file> T<n>`, then tell them its `say` line |
+
+A PR that waits for an approval needs no command: the person approves it on the forge, and `hsk drive` sees
+it. If they want it changed instead, use `hsk fix --request` (below). An answer to a notice can come while
+`hsk drive` runs: run its command and leave the drive alone.
 
 ## Task sentences
 
@@ -99,13 +106,13 @@ yourself.
 - `auto`: `hsk drive` merges. You do nothing.
 - `ask`: `hsk drive` returns when the PR is ready. Ask whether to merge it. Only on their explicit yes,
   `hsk merge <file> T<n> --yes`.
-- `never`: the person merges it on the forge. `hsk drive` sees the merge.
+- `never`: `hsk drive` tells them once that the PR is ready. They merge it on the forge, and it sees the merge.
 
 When a check card or its trial lowered the merge, `say` gives the reason: pass it on. `hsk merge` checks
 everything again on the forge, then merges or joins the merge queue.
 
-A merge conflict starts a fix round by itself. You hear of it only if that round fails, or if `hsk` must ask
-first (`on_fail = "ask"`, or a push that clears an approval).
+A merge conflict starts a fix round by itself. You hear of it only if that round fails, the rounds are used
+up, or `hsk` must ask first (`on_fail = "ask"`, or a push that clears an approval).
 
 ## Dialogs
 
@@ -132,8 +139,10 @@ ends the run), freeze the cost as at `finished`.
 
 ## Context
 
-You cannot clear your own context. If the person clears or restarts you, start `hsk drive` again: it
-reads where the run is from the tasks file. Suggest a `/clear` only while you wait for the person.
+You cannot clear your own context. If the person clears or restarts you, run `tasks next <file>` first.
+If its `inbox` is set, tell them its `say` and wait for their answer: `hsk drive` tells each thing once,
+so it will not say that again. Otherwise start `hsk drive`; it reads where the run is from the tasks
+file. Suggest a `/clear` only while you wait for the person.
 
 ## Red flags
 
