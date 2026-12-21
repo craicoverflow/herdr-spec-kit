@@ -48,12 +48,12 @@ is the only router: never work out the next step yourself.
 4. If it needs an answer, end your turn and wait for it, then act on it (next section). If it only tells
    them something, go to 1.
 
-A finished run: `hsk cost <prefix> --freeze --phase run --text` and show its output (`<prefix>` is the
+`finished`: `hsk cost <prefix> --freeze --phase run --text` and show its output (`<prefix>` is the
 tasks file's name without `-tasks.md`). Then `tasks next <file>`: report tasks done, `attempts` per task
 and PR URLs. If `unaccepted` is not empty, ask whether the person accepts those tasks; on an explicit
 yes, `tasks set <file> T<n> status=accepted`. Stop.
 
-A paused run: say so, and start nothing until they ask to resume.
+`paused`: say so, and start nothing until they ask to resume. `idle` with no task: the same.
 
 ## The person's answer
 
@@ -110,7 +110,8 @@ A merge conflict starts a fix round by itself. You hear of it only if that round
 
 An agent is waiting on a dialog. Show the person `say`, which names the terminal. Never answer it, never
 `hc send --force`, never send `esc`. One exception: `kind: "permission"` when the person's own rules
-allow it (`hc-wait.md`, "Permission prompts"); then approve once, say so, and start `hsk drive`.
+allow it (`hc-wait.md`, "Permission prompts"); then approve once and say so. Once a permission prompt is
+answered, by you or by the person in the terminal, run `hsk resume <file>` and start `hsk drive`.
 
 ## Worktrees and restore
 
@@ -126,7 +127,7 @@ is recorded. When you stop a run for good and want any abandoned worktree cleane
 `tasks board <file>` shows each task's status, `tier:effort`, cost, context use and the run total.
 It is read-only; the person can run `tasks board <file> --watch` in a spare terminal. `hsk cost
 <prefix> --text` shows the run's cost by role at any time. Whenever you stop for good (the person
-ends the run), freeze the cost as for a finished run.
+ends the run), freeze the cost as at `finished`.
 
 ## Context
 
