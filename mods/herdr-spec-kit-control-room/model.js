@@ -402,7 +402,6 @@ const SAID = {
   reported: (e) => e.status && `reported ${e.status}`,
   gate: (e) => e.result && `gate ${e.result}`,
   escalated: (e) => e.from && `escalated ${e.from} → ${e.to} (${e.triage})`,
-  budget_blocked: (e) => ["budget blocked", e.blocked?.join(", ")].filter(Boolean).join(": "),
 };
 
 /** One line of events.jsonl as {time, task, text}. */
@@ -477,7 +476,7 @@ function described(item, report) {
   if (kind === "fix") return `${task} · the PR still fails its checks`;
   if (kind === "answer") return question ? `${task} asks: ${question}` : `${task} is blocked`;
   if (kind === "show") return `${task} waits at a permission dialog`;
-  return report.run.pause_why === "budget" ? "The budget cap paused the run" : "The run is paused";
+  return "The run is paused";
 }
 
 // One row per terminal Herdr calls blocked, unless the report already lists its task. Read from

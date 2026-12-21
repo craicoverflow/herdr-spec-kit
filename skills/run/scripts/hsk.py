@@ -760,9 +760,6 @@ def dispatch(path, tid, cfg, escalate=False, context=None):
     changes while carrying context), else a fresh agent. No /effort is ever sent: it saves the level as
     the person's default (V1, probe 1)."""
     cfg.carry_limits()
-    ev = driver.budget_gate(path, cfg)
-    if ev:
-        return dict(ev, task=tid)
     tf, t = load(path, tid)
     ledger.record_run(tf)
     log_dispatching(tf, t, escalate)
@@ -899,23 +896,9 @@ def budget_check(tf, t, cfg):
     return check
 
 
-# How often (seconds) a wait re-prices the run for its dollar cap: it reads every transcript of the run.
-CAP_EVERY = float(os.environ.get("HSK_CAP_EVERY") or 30)
-
-
-def wait_check(path, tf, t, cfg):
-    """hsk wait's check hook: the run's dollar cap (at most every CAP_EVERY seconds), then the task's own."""
-    task_check = budget_check(tf, t, cfg)
-    last = [0.0]
-
-    def check():
-        if time.time() - last[0] >= CAP_EVERY:
-            last[0] = time.time()
-            ev = driver.budget_gate(path, cfg)
-            if ev:
-                return dict(ev, task=t.id)
-        return task_check() if task_check else None
-    return check
+def wait_check(tf, t, cfg):
+    """hsk wait's check hook: the task's own over-budget check, when its brief has a budget."""
+    return budget_check(tf, t, cfg) or (lambda: None)
 
 
 def cmd_wait(a, cfg):
@@ -953,7 +936,7 @@ def cmd_wait(a, cfg):
             return {"event": "done"}
         nudge = ("No report received. Write your handoff and run python3 \"$HSK\" finish %s %s --status done|blocked "
                  "< <handoff file>, then end your turn." % (o["tasks"], t.id))
-    r = hcio.wait_report(term, deadline, w.get("turn", 0), report, nudge, wait_check(a.file, tf, t, cfg),
+    r = hcio.wait_report(term, deadline, w.get("turn", 0), report, nudge, wait_check(tf, t, cfg),
                          busy_key=o.get("session"))
     ev = r["event"]
     if ev in ("exited", "silent", "timeout"):
@@ -1056,9 +1039,6 @@ def fail_task(path, tid, cfg, result, gate=None):
 
 
 def triage(path, tid, cfg, result, gate=None):
-    ev = driver.budget_gate(path, cfg)
-    if ev:
-        return dict(ev, task=tid)
     tf, t = load(path, tid)
     o = tf.obj(t)
     tk = tokens(t)
@@ -1174,10 +1154,6 @@ def cmd_escalate(a, cfg):
         raise Fail("%s never started; retry it instead" % a.id)
     if tk[-1][0] == "opus":
         raise Fail("%s is already on opus, the top tier" % a.id)
-    ev = driver.budget_gate(a.file, cfg)
-    if ev:
-        out(dict(ev, task=a.id))
-        return 0
     term = t.get("term")
     # Before the agent ends, so that a wait on it sees it is no longer this task's.
     tset(a.file, a.id, status="blocked", term="", owner="", started="")
@@ -1308,7 +1284,7 @@ def cmd_stop(a, cfg):
 
 
 def cmd_resume(a, cfg):
-    out(driver.resume(a.file, a.id, cfg, a.add_budget))
+    out(driver.resume(a.file, a.id))
     return 0
 
 
@@ -2210,8 +2186,6 @@ def parser():
                                       "an open PR, pending only with no PR")
     s.add_argument("file")
     s.add_argument("id", nargs="?")
-    s.add_argument("--add-budget", type=float, metavar="DOLLARS",
-                   help="raise the run's dollar cap by this much (only on the person's explicit yes)")
     s.set_defaults(fn=cmd_resume)
     s = sub.add_parser("pr-rule", help="run the pr.md rule once in a fresh agent, on a PR whose checks are green")
     s.add_argument("file")

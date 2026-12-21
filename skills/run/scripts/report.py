@@ -41,10 +41,7 @@ def finished_at(tf, events):
     return changed_at(tf, events) if state == "complete" else None
 
 
-def pause_why(drive, paused):
-    # The key alone counts: a budget stop with nothing running records an empty list.
-    if "budget_blocked" in drive:
-        return "budget"
+def pause_why(paused):
     return "person" if paused else None
 
 
@@ -71,13 +68,10 @@ def run_state(tf, events):
 
 
 def run_info(tf, cfg, events):
-    import driver
-
     key = tf.prefix
     info = run_state(tf, events)
     # What this kit's coordinator can be asked to do, so an older control room or kit offers no dead button.
-    info.update(supports=["retry", "stop", "escalate", "diff"], pause_why=pause_why(ledger.read_drive(key), info["paused"]),
-                budget={"cap": driver.run_cap(key, cfg), "spent": driver.run_spend(tf, cfg)},
+    info.update(supports=["retry", "stop", "escalate", "diff"], pause_why=pause_why(info["paused"]),
                 cost=ledger.run_cost(key, cfg.billing())[0]["dollars"])
     return info
 
@@ -290,8 +284,8 @@ def needs_you(tf, events, sidecars):
         if t.get("status") == "blocked":
             question = last_handoff_line(tf, t) or event.get("why") or None
             out.append(item("answer", t.id, t.get("pr") or None, since, question))
-    if os.path.exists(driver.pause_path(tf)) or "budget_blocked" in ledger.read_drive(tf.prefix):
-        stops = [e.get("time") for e in events if e.get("event") in ("paused", "budget_cap", "budget_blocked")]
+    if os.path.exists(driver.pause_path(tf)):
+        stops = [e.get("time") for e in events if e.get("event") == "paused"]
         out.append(item("resume", None, None, (stops[-1] if stops else None) or file_time(tf)))
     return sorted(out, key=lambda x: x["since"])
 

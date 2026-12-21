@@ -3292,11 +3292,10 @@ footer {
     {
       file: 'driver.py',
       path: 'skills/run/scripts/driver.py',
-      title: 'Post-push actions, run dollar caps & stateless tick driver',
-      summary: 'Implements post-push PR transitions (`pr-rule`, `fix`, `merge`), run-level pause/stop/resume controls, `[run] max_run_dollars` budget gates, and single-step `hsk tick` execution.',
+      title: 'Post-push actions & stateless tick driver',
+      summary: 'Implements post-push PR transitions (`pr-rule`, `fix`, `merge`), run-level pause/stop/resume controls, and single-step `hsk tick` execution.',
       bullets: [
         '`hsk merge` re-verifies PR state, exact green head SHA (`--match-head-commit`), checks, and approvals right before merging or enqueuing — never `--admin`.',
-        '`budget_gate` pauses the run, ends live agents, and writes an inbox alert if run-phase spend hits `[run] max_run_dollars`.',
         '`hsk fix --request` starts a change round on an open PR with your words verbatim (recorded as a kit push without spending `max_fix_rounds`); `hsk fix --note` passes your words into a fix round unedited; `hsk answer` resumes a task’s saved session when no agent is live.',
         'A fix round after `pr_rule_failed` that pushed nothing hands the PR back to the rule for a re-check instead of blocking.',
         '`hsk tick` takes one deterministic step under `.tick.lock` and exits — runnable inside Herdr or headless from `cron` / `systemd --user`.'

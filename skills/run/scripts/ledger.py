@@ -57,7 +57,7 @@ def run_dir(key):
 
 
 def drive_path(key):
-    """runs/<key>/drive.json: last_change_ts, fingerprint, extra_budget_dollars, budget_blocked, idle."""
+    """runs/<key>/drive.json: last_change_ts, fingerprint, idle."""
     return os.path.join(run_dir(key), "drive.json")
 
 

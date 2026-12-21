@@ -126,9 +126,6 @@ def pr_rule_start(path, tid, cfg):
     """Start the pr.md agent: ("event", ev) when it does not run, else ("started", term, session, start_ts, res,
     info). The task is running with the agent's term; the sidecar holds stage pr_rule_running, the agent's term,
     the head SHA before the turn and the time the turn started."""
-    ev = budget_gate(path, cfg)
-    if ev:
-        return ("event", dict(ev, task=tid))
     tf, t = hsk.load(path, tid)
     key = hsk.run_key(tf)
     pr = t.get("pr")
@@ -473,9 +470,6 @@ def fix(path, tid, cfg, yes=False, note=None, request=None):
             raise hsk.Fail("--request cannot be empty")
         if note:
             raise hsk.Fail("give --request or --note, not both")
-    ev = budget_gate(path, cfg)
-    if ev:
-        return dict(ev, task=tid)
     tf, t = hsk.load(path, tid)
     key = hsk.run_key(tf)
     pr = t.get("pr")
@@ -908,76 +902,7 @@ def fix_failed(path, tid, reason, result):
             "restored": rr.get("restored")}
 
 
-# The run's dollar cap and idle clock ([run] in config.toml; runs/<key>/drive.json).
-
-# The run phase's agents: only their spend counts against [run] max_run_dollars. The spec, idea, planner,
-# spec and plan reviews and the coordinator's own session, before or during the run, never do.
-RUN_AGENT_ROLES = ("worker", "triage", "code-review", "worker-agent")
-
-
-def run_spend(tf, cfg):
-    """Dollars the run phase's agents have spent: their priced sessions, plus each running task's live
-    status-line cost beyond what its priced worker sessions hold."""
-    key = hsk.run_key(tf)
-    res, lines = ledger.run_cost(key, cfg.billing())
-    spent = sum(r["dollars"] for r in res["roles"]
-                if r.get("role") in RUN_AGENT_ROLES and isinstance(r.get("dollars"), (int, float)))
-    dollars, seen = tasks.ledger_dollars(tf)
-    for t in tf.tasks():
-        if t.get("status") != "running":
-            continue
-        live, _ = tasks.live_cost(tf, t, dollars, seen)
-        held = sum(ln["dollars"] for ln in lines if ln.get("role") == "worker" and ln.get("task") == t.id
-                   and isinstance(ln.get("dollars"), (int, float)))
-        if isinstance(live, (int, float)) and live > held:
-            spent += live - held
-    return round(spent, 4)
-
-
-def run_cap(key, cfg):
-    """The effective cap: [run] max_run_dollars plus drive.json's extra_budget_dollars; None when off."""
-    base = cfg.run("max_run_dollars")
-    if not base:
-        return None
-    extra = ledger.read_drive(key).get("extra_budget_dollars") or 0
-    return round(base + (extra if isinstance(extra, (int, float)) else 0), 4)
-
-
-def over_cap(path, cfg):
-    """(spent, cap) when the run phase's spend is at or above the effective cap, else None."""
-    tf = load_run(path)
-    cap = run_cap(hsk.run_key(tf), cfg)
-    if cap is None:
-        return None
-    spent = run_spend(tf, cfg)
-    return (spent, cap) if spent >= cap else None
-
-
-def budget_gate(path, cfg):
-    """Checked before every launch and during waits: on a breach of the run's dollar cap, stop the run (end its
-    agents, block the running tasks, restore their branches, pause), write the inbox and return the
-    budget_cap event; else None."""
-    hit = over_cap(path, cfg)
-    if not hit:
-        return None
-    spent, cap = hit
-    tf = load_run(path)
-    key = hsk.run_key(tf)
-    res = stop(path, by="budget_cap")
-    drive = ledger.read_drive(key)
-    blocked = list(drive.get("budget_blocked") or [])
-    blocked += [tid for tid in res["blocked"] if tid not in blocked]
-    ledger.write_drive(key, budget_blocked=blocked)
-    log(key, None, by="budget_cap", event="budget_blocked", blocked=blocked)
-    say = ("The run's agents have spent $%.2f of its $%.2f cap ([run] max_run_dollars): the run is paused. On "
-           "the person's yes, hsk resume %s --add-budget <dollars>." % (spent, cap, path))
-    log(key, None, by="budget_cap", event="budget_cap", spent=spent, cap=cap, blocked=res["blocked"])
-    inbox_write(key, "budget_cap", None, "budget_cap", say)
-    ev = {"event": "budget_cap", "spent": spent, "cap": cap, "say": say}
-    for k in ("ended", "blocked", "restored", "not_restored"):
-        if res.get(k):
-            ev[k] = res[k]
-    return ev
+# The run's per-task budget stop and idle clock ([run] in config.toml; runs/<key>/drive.json).
 
 
 def task_over_budget(path, tid, cfg, ev):
@@ -1038,7 +963,7 @@ def idle_for(d, cfg):
 
 # Stops that need the person: tick writes them to the run's inbox.
 PERSON_EVENTS = ("blocked", "dialog", "trust", "ask", "closed", "head_moved", "conflict", "main_failed", "no_checks",
-                 "bot_timeout", "dequeued", "pr_stopped", "budget_cap", "over_budget", "merge_refused", "error",
+                 "bot_timeout", "dequeued", "pr_stopped", "over_budget", "merge_refused", "error",
                  "idle")
 # Watcher events whose record is the whole step.
 RECORD_ONLY = ("main_passed", "merged", "checks_passed")
@@ -1077,9 +1002,6 @@ def tick(path, cfg):
         if os.path.exists(pause_path(tf)):
             return {"state": "paused"}
         tk = Tick(path, cfg)
-        ev = budget_gate(path, cfg)
-        if ev:
-            return tk.record("budget_cap", None, ev, None)
         d = track_change(tf)
         if d.get("idle"):
             return {"state": "idle", "stopped": True}
@@ -1403,50 +1325,21 @@ def stop_task(path, tid):
     return {"ok": True, "task": tid, "status": "blocked", "ended": [term] if term else []}
 
 
-def resume(path, tid=None, cfg=None, add_budget=None):
+def resume(path, tid=None):
     """Lift the pause, clear the inbox and restart the idle clock; with tid, unblock that task: done after
     the merge (post-merge checks run again), waiting on its PR's current head, or pending with no PR and no
-    live agent. A task with a pr or merge_sha never goes pending.
-
-    Refused while the run phase's spend is at or above its cap, unless add_budget (the person's yes) raises
-    drive.json's extra_budget_dollars past it or [run] max_run_dollars was raised. Then the tasks budget_cap
-    blocked are unblocked too."""
+    live agent. A task with a pr or merge_sha never goes pending."""
     tf = load_run(path)
     ledger.record_run(tf)
     key = hsk.run_key(tf)
-    if add_budget is not None and not add_budget > 0:
-        raise hsk.Fail("--add-budget must be more than 0 dollars")
-    unblock = []
-    if cfg is not None and cfg.run("max_run_dollars"):
-        spent = run_spend(tf, cfg)
-        extra = ledger.read_drive(key).get("extra_budget_dollars") or 0
-        extra += add_budget or 0
-        cap = cfg.run("max_run_dollars") + extra
-        if spent >= cap:
-            raise hsk.Fail("the run's agents have spent $%.2f, at or above its $%.2f cap: on the person's yes, "
-                           "hsk resume %s --add-budget <dollars>, or raise [run] max_run_dollars"
-                           % (spent, cap, path))
-        if add_budget:
-            ledger.write_drive(key, extra_budget_dollars=round(extra, 4))
-            log(key, None, by="resume", event="budget_added", dollars=add_budget, cap=round(cap, 4), spent=spent)
-        unblock = ledger.read_drive(key).get("budget_blocked") or []
-    elif add_budget:
-        raise hsk.Fail("[run] max_run_dollars is 0: there is no cap to add to")
     try:
         os.unlink(pause_path(tf))
     except OSError:
         pass
     inbox_clear(key)
-    ledger.write_drive(key, last_change_ts=time.time(), idle=None, budget_blocked=None)
+    ledger.write_drive(key, last_change_ts=time.time(), idle=None)
     log(key, tid, by="resume", event="resumed")
     res = {"ok": True, "paused": False}
-    done = []
-    for b in unblock:
-        if b != tid and tasks.TasksFile(path).task(b).get("status") == "blocked":
-            resume_task(path, b)
-            done.append(b)
-    if done:
-        res["unblocked"] = done
     if not tid:
         return res
     return dict(res, **resume_task(path, tid))
