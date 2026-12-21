@@ -5,7 +5,7 @@
 import { div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { exec, hc, run, notify, theme, openOverlay, closeOverlay } from "herdr";
-import { deliver, perform, readerModal } from "./model.js";
+import { deliver, perform, readerModal, UNFOLLOWED } from "./model.js";
 import { act } from "./kit.js";
 
 // An overlay does not say its terminal has the keyboard until asked, once the terminal is drawn.
@@ -56,7 +56,7 @@ function controls(view, title, task) {
   if (sent?.pending) return [...reads, note(t.dim, "working…")];
   if (sent?.at) {
     const at = new Date(sent.at).toTimeString().slice(0, 5);
-    return [...reads, note(t.dim, `done ${at}`)];
+    return [...reads, note(t.dim, `done ${at}${sent.unfollowed ? `: ${UNFOLLOWED}` : ""}`)];
   }
   return [
     ...reads,

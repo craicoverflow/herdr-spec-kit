@@ -26,7 +26,7 @@ import {
 import {
   MOD, graph, diff, matchRun, others, timeAgo, tabShown, hold, heldFlags, recount, costsAt, crossfade,
   FLAG_MS, needsRows, rowKey, pruneSent, sentence, deliver, perform, peekable, ticker, localReport, card,
-  isLive, shellModal, taskModal, taskContext, specDocs, readerModal,
+  isLive, shellModal, taskModal, taskContext, specDocs, readerModal, UNFOLLOWED,
 } from "./model.js";
 import { layout, BOX, CHIP, fit, zoomAt } from "./layout.js";
 import { edgePath, strokePoints, dashPhase, DASH, PILL } from "./edges.js";
@@ -671,7 +671,8 @@ export default class ControlRoom extends View {
     const { sent, key } = row;
     const open = this.open?.key === key && !row.disabled ? this.open : null;
     const note = sent?.pending ? (row.direct ? "working…" : "sending…")
-      : sent?.at ? `${row.direct ? "done" : "sent"} ${new Date(sent.at).toTimeString().slice(0, 5)}` : null;
+      : sent?.at ? `${row.direct ? "done" : "sent"} ${new Date(sent.at).toTimeString().slice(0, 5)}`
+        + (sent.unfollowed ? `: ${UNFOLLOWED}` : "") : null;
     const line = () => div().flex().items_center().gap(8).w_full();
     const cancel = () => this.button(`cancel-${key}`, "Cancel", false, null,
       (_e, cx) => { this.close(); cx.notify(); });
