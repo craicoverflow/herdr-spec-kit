@@ -79,6 +79,24 @@ class Actions(unittest.TestCase):
         self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
         self.assertIn("the person asked for it", argv[-1])
 
+    def test_a_command_outside_herdr_finds_hc_and_claude_by_the_coordinators_path(self):
+        """A timer or the Herdr app starts with a PATH that has neither."""
+        self.working()
+        before = self.e.env["PATH"]
+        env = os.path.join(self.e.state, "herdr-spec-kit", "runs", "p", "env.json")
+        with open(env) as f:
+            self.assertEqual(json.load(f)["PATH"], before)
+        bare = {"PATH": "/usr/bin:/bin", "HC_TERMINAL_ID": None, "CLAUDE_CODE_SESSION_ID": None}
+        code, out, err = self.e.hsk("escalate", self.tasks, "T1", env=bare)
+        self.assertEqual((code, out and out["event"]), (0, "escalated"), err)
+        argv = self.state()["terminals"][out["term"]]["argv"]
+        path = [a for a in argv if a.startswith("PATH=")][0]
+        self.assertTrue(path.startswith("PATH=/usr/bin:/bin:"))
+        self.assertIn(self.e.bin, path)
+        self.assertEqual(self.task(1)["owner"], "tick")
+        with open(env) as f:  # what runs outside Herdr never replaces it
+            self.assertEqual(json.load(f)["PATH"], before)
+
     def test_escalate_refuses_a_task_that_never_started_or_is_at_the_top(self):
         self.tasksfile([LINE.replace("status pending", "status blocked")])
         self.assertIn("never started", self.refused("escalate", self.tasks, "T1"))

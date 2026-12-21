@@ -67,4 +67,4 @@ Rules for briefs in config and platform repos.
 - **Always:** render and validate every overlay or values file you touch; put the rendered-diff summary in the handoff; follow the spec's promotion order.
 - **Ask first:** anything under prod paths; ApplicationSet templates or generators (they fan out); AppProjects, RBAC and CRDs; sync policy, sync waves, hooks and `ignoreDifferences`; deleting resources (prune).
 - **Never:** `kubectl apply/edit/delete` against a cluster; `argocd app sync`, `rollback` or `delete`; committing plaintext Secrets or decrypted SOPS files; turning off selfHeal or prune, or adding `ignoreDifferences`, to make a diff go away.
-- **Least privilege:** run workers without a writable kube context, for example with `KUBECONFIG` pointing at an empty file; give the post-merge check a read-only Argo CD account; if you use the Argo CD MCP server, set `MCP_READ_ONLY=true`; prefer the CLI anyway.
+- **Least privilege:** run workers without a writable kube context, for example with `KUBECONFIG` pointing at an empty file; give the `verify` a read-only Argo CD account; if you use the Argo CD MCP server, set `MCP_READ_ONLY=true`; prefer the CLI anyway.

@@ -10,7 +10,8 @@ only by scripts. <key> is the spec prefix, or the draft's short name before the 
                    a state-changing command (term: its Herdr terminal, when it has one);
                    {run, role: coordinator, session, until, close: true} ends it.
 
-runs/<key>/run.json names the run's tasks file, spec and repos (`record_run`).
+runs/<key>/run.json names the run's tasks file, spec and repos (`record_run`); env.json beside it holds the
+coordinator's PATH and folders, for commands that run outside Herdr (`restore_env`).
 
 Cost is computed from the Claude Code transcripts ($CLAUDE_CONFIG_DIR/projects/*/<session>.jsonl), never
 written by a model: each launched session with its /clear chain and subagents, each coordinator window
@@ -97,7 +98,8 @@ def read_run_meta(key):
 
 
 def record_run(tf):
-    """Write run.json when it is missing or differs. Runs no subprocess; a failed write is ignored."""
+    """Write run.json when it is missing or differs, and env.json. Runs no subprocess; a failed write is ignored."""
+    record_env(tf.prefix)
     try:
         repos = {tf.repo_abs(t.get("repo")) for t in tf.tasks()}
         meta = {"tasks_file": tf.path, "spec": tf.doc_path("specs", "-spec.md"),
@@ -111,6 +113,52 @@ def record_run(tf):
         os.replace(path + ".tmp", path)
     except OSError:
         pass
+
+
+# What a command outside Herdr (a timer, cron, the Herdr app) may lack, taken from the last one run inside it.
+RUN_ENV = ("PATH", "CLAUDE_CONFIG_DIR", "HSK_CONFIG", "XDG_CONFIG_HOME", "HSK_WORKTREES")
+
+
+def env_path(key):
+    """runs/<key>/env.json: RUN_ENV as the run's coordinator had it."""
+    return os.path.join(run_dir(key), "env.json")
+
+
+def record_env(key, env=None):
+    """Inside Herdr, keep RUN_ENV for later commands outside it. An agent's own hsk calls are skipped."""
+    env = os.environ if env is None else env
+    if not env.get("HC_TERMINAL_ID") or env.get("HSK_ROLE"):
+        return
+    kept = {k: env[k] for k in RUN_ENV if env.get(k)}
+    if tasks.read_json(env_path(key)) == kept:
+        return
+    try:
+        os.makedirs(run_dir(key), exist_ok=True)
+        tmp = "%s.%d.tmp" % (env_path(key), os.getpid())
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(kept, f)
+        os.replace(tmp, env_path(key))
+    except OSError:
+        pass
+
+
+def restore_env(key, env=None):
+    """Outside Herdr, take what is missing from env.json: unset variables, and PATH's folders after the ones
+    already there. systemd and cron start with a PATH that has neither hc nor claude. hc finds its server
+    without any HC_ variable (checked on 0.1.23)."""
+    env = os.environ if env is None else env
+    if env.get("HC_TERMINAL_ID"):
+        return
+    kept = tasks.read_json(env_path(key))
+    for k in RUN_ENV if isinstance(kept, dict) else ():
+        v = kept.get(k)
+        if not isinstance(v, str) or not v:
+            continue
+        if k == "PATH":
+            have = [p for p in (env.get("PATH") or "").split(os.pathsep) if p]
+            env["PATH"] = os.pathsep.join(have + [p for p in v.split(os.pathsep) if p and p not in have])
+        else:
+            env.setdefault(k, v)
 
 
 def append(key, record):

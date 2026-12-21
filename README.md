@@ -63,7 +63,7 @@ After you change the skills, reinstall the plugin or bump its version first.
 | Step | Skill | What it does |
 |---|---|---|
 | 1 | `spec` | The front door, for a vague ask too. Dispatches one spec agent (model and effort from `[spec]` in your config, default Opus at medium; [override it](#per-workflow-overrides) with `/herdr-spec-kit:spec effort=low`) that first asks how deep to interview you (`low`, `medium`, `high`, `xhigh` or `max`), interviews you at that depth, one question at a time or in rounds, then writes and reviews the spec (at most two rounds, optionally a different reviewer model each). An override given here is stored in the spec's frontmatter for `plan`. The coordinator relays its questions, your answers and its result word for word, and gets your approval. |
-| 2 | `plan` | Writes a thin plan (task index and spec coverage), the tasks file (repo, tier, gate, needs per task) and one stand-alone brief per task that carries the detail. Lints the tasks file with `tasks.py lint --plan`, has a fresh reviewer check the plan when `review_required` is `true` (skipping the cold reviewer on simple 1–2 task single-repo `D<=1, R<=1` lint-clean plans) and sets `status: approved` only on your explicit yes. Dispatches one planner agent in its own Herdr tab, which reads the code read-only (and, when gates need a build, records a test baseline built outside the repo), writes the files and starts the reviewer when needed; the coordinator relays the result and gets your approval. Before writing the tasks file, the planner asks you once who may merge each PR. Takes a [per-workflow override](#per-workflow-overrides), such as `/herdr-spec-kit:plan planner=sonnet:low`. Dispatches no task. |
+| 2 | `plan` | Writes a thin plan (task index and spec coverage), the tasks file (repo, tier, gate, needs per task) and one stand-alone brief per task that carries the detail. Lints the tasks file with `tasks.py lint --plan`, has a fresh reviewer check the plan when `review_required` is `true` (skipping the cold reviewer on simple 1–2 task single-repo `D<=1, R<=1` lint-clean plans) and sets `status: approved` only on your explicit yes. The result you approve ends with each task's effective merge policy and the projected spend. One yes can cover a small spec (one repo, at most three acceptance criteria) and its one-task plan. Dispatches one planner agent in its own Herdr tab, which reads the code read-only (and, when gates need a build, records a test baseline built outside the repo), writes the files and starts the reviewer when needed; the coordinator relays the result and gets your approval. Before writing the tasks file, the planner asks you once who may merge each PR. Takes a [per-workflow override](#per-workflow-overrides), such as `/herdr-spec-kit:plan planner=sonnet:low`. Dispatches no task. |
 | 3 | `run` | The coordinator. Runs each task as an ephemeral sub-agent of itself (recorded as the task's owner) and checks its gate. On a failed gate it resumes the same agent's session one effort level up (`claude --resume --effort`), then has a read-only triage agent classify the failure; only a `capability` failure moves up a tier (at most 3 worker attempts). Reads and writes the tasks file only through `skills/run/scripts/tasks.py`, and checks each repo is trusted by Claude Code before the first dispatch. |
 | 3 | `build` | What each worker follows: thin slices, tests first, handoff note. |
 | in 1, 2 | `review` | Not a step you run: the mode the spec agent and the planner use for a fresh-context review of the spec or the plan (round 1 of a plan also checks each task's tier is right sized), and a worker for a code review when its brief asks. Blockers and suggestions; never edits. |
@@ -129,9 +129,8 @@ The question uses `AskUserQuestion`, which the coordinator line now includes, so
 that is already open needs a restart with the new line (`hsk coordinator`) to get it. Until then it asks as a
 numbered list.
 
-Effort is how hard an agent thinks; depth is how far the interview goes. The spec agent's effort (`[spec] effort`)
-also sets the interview depth it recommends in its first question. You pick the depth there, and that does not
-change its effort.
+Effort always means how hard an agent thinks. How far the interview goes is its depth, the spec agent's first
+question: it recommends `[spec] depth` (else the effort you set for that agent), and you pick the level there.
 
 A second local file, `~/.config/herdr-spec-kit/gates/pr.toml`, is the PR policy the scripts read with no
 agent: which checks count, fix rounds, approval, how to merge, whether to wait for the merge commit's CI,
@@ -202,9 +201,9 @@ A near full-screen dialog in Herdr that shows one run live:
 
 It installs itself when a Claude Code session starts (`hsk mod install` does it by hand). Open it with
 `herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'`, a dialog over your work; a toast tells you
-when a run needs you. It only reads the run.
-Every action on a run is one sentence typed into the coordinator's terminal, so it needs a running
-coordinator. More in [docs/run.md](docs/run.md#control-room).
+when a run needs you. Retry, stop, escalate and resume run `hsk` directly, with no coordinator and no tokens.
+Merging, fixing and answering need judgment, so they are one sentence typed into the coordinator's
+terminal. More in [docs/run.md](docs/run.md#control-room).
 
 ## Status
 
@@ -229,6 +228,10 @@ Run the `config` skill, or copy `config.example.toml` to `~/.config/herdr-spec-k
 holds machine-specific settings: each tier's model (plus the planner's and the spec agent's models and efforts), the reviewer commands, and the timeouts.
 The `pr` gate rule is a separate local file, `~/.config/herdr-spec-kit/gates/pr.md`, described in
 [docs/extending-gates.md](docs/extending-gates.md). Never commit your copies.
+
+`cost = "lean" | "balanced" | "quality"` sets the model and effort of the spec, planner, idea and triage agents and
+the reviewer in one word; any key you set yourself beats it. The table is in
+[skills/config/SKILL.md](skills/config/SKILL.md#presets).
 
 The config skill can change one key directly: `/herdr-spec-kit:config timeout_minutes = 120` sets
 `gates.pr.timeout_minutes`, and `/herdr-spec-kit:config agent_timeout_minutes = 90` sets the attempt timeout.

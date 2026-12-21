@@ -1,6 +1,12 @@
 # Copy this file to ~/.config/herdr-spec-kit/config.toml, or run the config skill to write it.
 # Never commit your copy.
 
+# One word for what the kit's own agents cost: "lean", "balanced" or "quality". It sets the model and
+# effort of the planner, spec, idea and triage agents and the reviewer (the table is in
+# skills/config/SKILL.md). A key you set below beats it, so comment out the ones you want it to set.
+# Default when unset: "balanced"
+# cost = "balanced"
+
 # How long one task attempt may run before the run skill fails it and triages it.
 # Also the wait timeout: the run skill waits on an agent for the time left before this cap.
 # Default when unset: 60
@@ -96,7 +102,7 @@ triage = "5m"
 # billing = "subscription"
 
 [kb]
-## Check cards: after-merge checks with a script beside each (`profiles.py checks`). `dir` holds
+## Check cards: reusable `verify` commands with a script beside each (`profiles.py checks`). `dir` holds
 ## checks/<name>.md and history.jsonl. It sits outside the spec folder because a spec folder may be pushed.
 # dir = "~/.config/herdr-spec-kit/kb/"
 ## `deny` is a list of regexes. A card whose script has a line matching one cannot be approved.
@@ -158,13 +164,14 @@ effort = "medium"
 
 # Model and effort for the spec agent that the spec skill starts: it interviews you through the
 # coordinator, then drafts the spec. Passed as `--model` and `--effort`.
-# `effort` is how hard the agent thinks. It also sets the interview depth the agent recommends in its
-# first question. You pick the depth there, and that does not change the effort.
-# Default effort when unset: "medium"
+# `effort` sets the agent's thinking. `depth` is the interview depth it recommends in its first question
+# (low, medium, high, xhigh or max); you choose there. Without `depth`, `effort` sets both.
+# Defaults when unset: "medium"
 # A person can override these per workflow (`spec=<value>` or `effort=<e>`, syntax above [planner]).
 [spec]
 model = "opus"
 effort = "medium"
+# depth = "medium"
 
 # The command that starts the reviewer in Herdr. The review prompt is appended as the last
 # argument. The argv must start an interactive agent that can run shell commands, because the

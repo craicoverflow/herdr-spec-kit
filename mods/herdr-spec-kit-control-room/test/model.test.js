@@ -266,11 +266,11 @@ test("each task action is offered only where hsk would take it", () => {
   assert.deepEqual(kinds(TASK, { run: { ...REPORT.run, supports: undefined } }), []); // an older kit
 });
 
-test("an action's sentence, and which ask first", () => {
-  assert.deepEqual(taskActions(REPORT, TASK, LIVE).map((a) => [a.sentence, a.confirm]),
-    [["Stop T1.", true], ["Escalate T1.", true]]);
+test("which task actions ask first", () => {
+  assert.deepEqual(taskActions(REPORT, TASK, LIVE).map((a) => [a.kind, a.task, a.confirm]),
+    [["stop", "T1", true], ["escalate", "T1", true]]);
   const [retry] = taskActions(REPORT, { ...TASK, status: "blocked", term: null }, LIVE);
-  assert.deepEqual([retry.sentence, retry.confirm], ["Retry T1.", false]);
+  assert.deepEqual([retry.kind, retry.confirm], ["retry", false]);
 });
 
 test("a task's documents: what it has, the diff once it started, and the spec", () => {
@@ -280,7 +280,10 @@ test("a task's documents: what it has, the diff once it started, and the spec", 
   assert.deepEqual(taskDocs({ run: { spec: null } }, { id: "T1", attempts: [] }), []);
 });
 
-test("no coordinator listening leaves a task's actions with nowhere to go", () => {
+test("a task's actions need no coordinator, only the run's tasks file", () => {
   assert.equal(taskContext(REPORT, TASK, { terminals: LIVE }).coordinator, "t1");
   assert.equal(taskContext(REPORT, TASK, { terminals: [{ address: "t2" }] }).coordinator, null);
+  const alone = taskContext(REPORT, TASK, { terminals: [{ address: "t2" }] });
+  assert.equal(alone.tasksFile, "/w/plans/p-tasks.md");
+  assert.deepEqual(alone.actions.map((a) => a.kind), ["stop", "escalate"]);
 });

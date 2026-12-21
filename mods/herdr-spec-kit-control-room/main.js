@@ -1,6 +1,7 @@
 // The control room: one herdr-spec-kit run as a dependency graph, in a near full-screen dialog (or a
-// Herdr tab). It reads through `hsk runs` and `hsk report` on every connected machine, and never acts on the run itself: a needs-you button or a task
-// action only types one fixed sentence into the coordinator's terminal. A click on a task opens its agent's shell in a modal (else
+// Herdr tab). It reads through `hsk runs` and `hsk report` on every connected machine. Retry, Stop, Escalate and
+// Resume run `hsk` on the run's machine; Merge, Fix and Answer, which need judgment, type one fixed sentence into
+// the coordinator's terminal. A click on a task opens its agent's shell in a modal (else
 // what is known of the task), and the header opens the coordinator's, so the selected tab never
 // changes. `hsk mod install` links this folder into Herdr. Opening it also starts
 // the watcher (watcher.js), which toasts what needs you while it is closed.
@@ -24,12 +25,12 @@ import {
 } from "herdr";
 import {
   MOD, graph, diff, matchRun, others, timeAgo, tabShown, hold, heldFlags, recount, costsAt, crossfade,
-  FLAG_MS, needsRows, rowKey, pruneSent, sentence, deliver, peekable, ticker, localReport, card,
+  FLAG_MS, needsRows, rowKey, pruneSent, sentence, deliver, perform, peekable, ticker, localReport, card,
   isLive, shellModal, taskModal, taskContext, specDocs, readerModal,
 } from "./model.js";
 import { layout, BOX, CHIP, fit, zoomAt } from "./layout.js";
 import { edgePath, strokePoints, dashPhase, DASH, PILL } from "./edges.js";
-import { ask, listRuns } from "./kit.js";
+import { act, ask, listRuns } from "./kit.js";
 import { startWatcher, watch, GOTO } from "./watcher.js";
 import { shellBar, taskDetail, focusShell, openPr } from "./modal.js";
 import { openDoc, reader } from "./reader.js";
@@ -334,19 +335,34 @@ export default class ControlRoom extends View {
     cx.notify();
   }
 
-  // Types the row's sentence into the coordinator's terminal, if the row still allows it.
+  // Does what the row's button says, if the row still allows it: its hsk command, else its sentence typed
+  // into the coordinator's terminal.
   send(key, cx) {
-    const row = this.needs().rows.find((r) => r.key === key);
+    const { live, rows } = this.needs();
+    const row = rows.find((r) => r.key === key);
     if (!row || row.disabled) return;
+    const term = this.report.run.coordinator?.term;
+    const tell = live ? (text) => deliver(hc, term, text) : null;
+    if (row.direct) {
+      const { machine } = this;
+      const tasksFile = this.report.run.tasks_file;
+      this.close();
+      this.sent[key] = { pending: true };
+      cx.notify();
+      cx.spawn(async (cx) => {
+        this.sent[key] = await perform((args) => act(machine, args), row, { tasksFile, tell });
+        cx.notify();
+      });
+      return;
+    }
     const draft = this.open?.key === key ? this.open.input?.value() : undefined;
     const text = sentence(row, draft);
     if (text == null) return;
-    const { term } = this.report.run.coordinator;
     this.close();
     this.sent[key] = { pending: true };
     cx.notify();
     cx.spawn(async (cx) => {
-      const result = await deliver(hc, term, text);
+      const result = await tell(text);
       this.sent[key] = result.error ? { ...result, draft } : result;
       cx.notify();
     });
@@ -654,8 +670,8 @@ export default class ControlRoom extends View {
     const t = theme();
     const { sent, key } = row;
     const open = this.open?.key === key && !row.disabled ? this.open : null;
-    const note = sent?.pending ? "sending…"
-      : sent?.at ? `sent ${new Date(sent.at).toTimeString().slice(0, 5)}` : null;
+    const note = sent?.pending ? (row.direct ? "working…" : "sending…")
+      : sent?.at ? `${row.direct ? "done" : "sent"} ${new Date(sent.at).toTimeString().slice(0, 5)}` : null;
     const line = () => div().flex().items_center().gap(8).w_full();
     const cancel = () => this.button(`cancel-${key}`, "Cancel", false, null,
       (_e, cx) => { this.close(); cx.notify(); });
@@ -669,7 +685,7 @@ export default class ControlRoom extends View {
         .child(this.button(`need-${key}`, row.button, row.disabled, row.tooltip,
           (_e, cx) => this.press(row, cx))))
       .when(sent?.error, (el) => el.child(div().w_full().text_color(STATUS.red[0])
-        .child(`Not sent: ${sent.error}`)))
+        .child(`${row.direct ? "Failed" : "Not sent"}: ${sent.error}`)))
       .when(open && !open.input, (el) => el.child(line().justify_end()
         .child(div().text_color(t.muted).child(`Send "${sentence(row)}"?`))
         .child(cancel())

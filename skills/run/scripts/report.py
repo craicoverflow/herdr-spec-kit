@@ -70,7 +70,7 @@ def run_state(tf, events):
 def run_info(tf, cfg, events):
     key = tf.prefix
     info = run_state(tf, events)
-    # What this kit's coordinator can be asked to do, so an older control room or kit offers no dead button.
+    # What can be done to a task with this kit, so an older control room or kit offers no dead button.
     info.update(supports=["retry", "stop", "escalate", "diff"], pause_why=pause_why(info["paused"]),
                 cost=ledger.run_cost(key, cfg.billing())[0]["dollars"])
     return info

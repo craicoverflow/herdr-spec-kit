@@ -35,9 +35,9 @@ The depth sets how far the interview goes. (Effort is something else: how hard y
    GUESS: <depth>. Reply "yes" to accept it, or name a depth.
    ```
 
-3. Recommend the depth of the same name as the level on your prompt's `Launch effort:` line.
-4. With no such line (outside Herdr), recommend the request's override, else `[spec] effort` in
-   `~/.config/herdr-spec-kit/config.toml`, else `medium`.
+3. Recommend the depth on your prompt's `Interview depth:` line.
+4. With no such line (outside Herdr), recommend `[spec] depth` in `~/.config/herdr-spec-kit/config.toml`,
+   else `[spec] effort` there, else `medium`.
 5. "yes" takes the recommended depth.
 6. If a reply names no depth and is not a yes, ask again.
 7. The depth never changes your effort, which stays at its launch value: never ask for a restart to change it.
@@ -123,7 +123,7 @@ Find out what the person wants, not what they think they should want.
 5. **If the scope is open** (a problem but no chosen direction), read `../idea-refine/SKILL.md` and
    run its three phases, with its questions asked as above. Do not read its `examples.md`, run its script or save
    a one-pager. Bring its recommended direction and Not Doing list back here. Skip this for a scoped ask.
-6. **Ask about live proof.** Ask one question: "How will we know this worked live?" Add your
+6. **Ask how to verify it live.** Ask one question: "How will we know this worked live?" Add your
    `GUESS:` and why. Write the answer under `## Verifying it live` in the spec, or `n/a: <why>`.
    Match no check cards: the repos and paths are not settled yet.
 7. **Stop test** (medium). You are done asking when you can predict the person's answer to your
@@ -237,7 +237,9 @@ Find out what the person wants, not what they think they should want.
    each round (label and program, and `failed` if it did), the blockers fixed, the blockers
    disputed (with your reason) or left, the suggestions left, whether the targeted check ran, the
    assumptions you made (stack, platform, code you rely on) that the person did not state, and open
-   questions for the person. The coordinator shows it to them unedited, so write it for them. Give
+   questions for the person. End it with `Small spec: yes` when the spec touches one repo, has three or fewer
+   acceptance criteria and has no open question; else `Small spec: no`. The coordinator shows it to them
+   unedited, so write it for them. Give
    it to `hsk done` in a quoted heredoc, as for a question; it
    writes `specs/.drafts/<short-name>-result.md`. If you could not write the spec, give why to
    `hsk done --blocked` the same way. End your turn. On later feedback from the coordinator, revise

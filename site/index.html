@@ -1836,7 +1836,7 @@ footer {
     <span class="kicker teal">One Place To Talk</span>
     <h2 id="workflow-heading">You answer one coordinator.<br>Every phase runs in fresh context.</h2>
     <p class="section-lead">
-      Agents never message you directly and never answer questions on your behalf. Your coordinator relays questions and results word for word, sets <code>status: approved</code> only on your explicit yes, and tells you to <code>/clear</code> between phases.
+      Agents never message you directly and never answer questions on your behalf. Your coordinator relays questions and results word for word, sets <code>status: approved</code> only on your explicit yes (one yes can cover a small spec and its one-task plan), and tells you to <code>/clear</code> between phases.
     </p>
 
     <div class="stage-tabs" role="tablist" aria-label="Spec-kit lifecycle stages" id="stage-tablist"></div>
@@ -2112,8 +2112,8 @@ footer {
 
   <!-- MOD RECIPE -->
   <section class="wrap section-divider" id="mod" aria-labelledby="mod-heading">
-    <h2 id="mod-heading">Mod recipe: the control room.<br>See a run as a graph, act through the coordinator.</h2>
-    <p>The control room is a Herdr mod that draws one herdr-spec-kit run as a dependency graph in a dialog over your work. It only reads the run; every action is one sentence typed into the coordinator.</p>
+    <h2 id="mod-heading">Mod recipe: the control room.<br>See a run as a graph, and act on it.</h2>
+    <p>The control room is a Herdr mod that draws one herdr-spec-kit run as a dependency graph in a dialog over your work. Retry, stop, escalate and resume run <code>hsk</code> directly, with no coordinator and no tokens; merging, fixing and answering go to the coordinator as one sentence.</p>
     <ul>
       <li><strong>Shells:</strong> click a task with a live agent to open its terminal and type in it; a header button does the same for the coordinator.</li>
       <li><strong>Actions:</strong> Retry, Stop and Escalate a task (the last two ask first).</li>
@@ -2123,7 +2123,7 @@ footer {
     <ol>
       <li>Install the kit in your agent. In Claude Code, the <code>SessionStart</code> hook installs the mod where Herdr is and keeps it at the plugin's version; in other agents (Codex, Antigravity, Mistral Vibe, DeepSeek), run <code>python3 skills/run/scripts/hsk.py mod install</code> once by hand.</li>
       <li>Open it: <code>herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'</code>, or <strong>Control room</strong> in the command palette.</li>
-      <li>Needs a running coordinator for the buttons. Requires <code>herdr-app</code>, <code>hc</code> and Python 3.9+.</li>
+      <li>Merge, Fix and Answer need a running coordinator. Requires <code>herdr-app</code>, <code>hc</code> and Python 3.9+.</li>
     </ol>
     <p>Full recipe and developer notes: <a href="https://github.com/craicoverflow/herdr-spec-kit/blob/main/docs/mod-recipe.md">docs/mod-recipe.md</a>.</p>
   </section>
@@ -2501,7 +2501,7 @@ footer {
       name: 'Interview',
       cmd: ':spec',
       title: 'One question at a time, relayed verbatim',
-      desc: '`spec` is the front door: it hands your rough ask to one spec agent (default Opus at medium effort). Its first question is how deep to go: `low` to `max`, recommending the depth that matches its effort. `medium` is one question at a time; `high` and up ask in rounds against a ten-area checklist. Each question goes out via `hsk ask` in a quoted heredoc and the agent ends its turn. Your coordinator shows it word for word and forwards your exact reply via `hsk agent reply`.',
+      desc: '`spec` is the front door: it hands your rough ask to one spec agent (default Opus at medium effort). Its first question is how deep to go: `low` to `max`, recommending `[spec] depth`. `medium` is one question at a time; `high` and up ask in rounds against a ten-area checklist. Each question goes out via `hsk ask` in a quoted heredoc and the agent ends its turn. Your coordinator shows it word for word and forwards your exact reply via `hsk agent reply`.',
       facts: [['Default model', 'opus:medium'], ['Depth', 'low · medium · high · xhigh · max'], ['Channel', 'hsk ask / reply']],
       ioHead: 'Draft relay mechanics (.drafts/)',
       ioBody: `spec agent  ──▶ asks first: how deep? (low … max, depth recorded in the spec)\nspec agent  ──▶ hsk ask <<'HSK_END' (writes <key>-ask.md & ends turn)\ncoordinator ──▶ hsk agent wait (wakes once, relays verbatim to you)\nyou         ──▶ answer in your own coordinator session\ncoordinator ──▶ hsk agent reply --wait (sends your unedited words)`
@@ -2521,7 +2521,7 @@ footer {
       name: 'Plan & Lint',
       cmd: ':plan · tasks.py lint',
       title: 'Thin plan, tasks contract, and stand-alone briefs',
-      desc: 'A read-only planner in its own Herdr tab (default Sonnet at high, or `[planner] argv` such as `agy`) records a clean-clone baseline if gates need a build, scores `D S V R N C` with `hsk size`, asks you once who may merge each PR (showing matching check cards, or asking how to verify the task live and drafting one), writes `plans/<prefix>-tasks.md` and one stand-alone brief per task, and lints with `tasks.py lint --plan` (skipping cold review on simple 1–2 task single-repo D≤1, R≤1 lint-clean plans). `hsk approve plan --tasks` refuses while a named card is missing or unapproved.',
+      desc: 'A read-only planner in its own Herdr tab (default Sonnet at high, or `[planner] argv` such as `agy`) records a clean-clone baseline if gates need a build, scores `D S V R N C` with `hsk size`, asks you once who may merge each PR (showing matching check cards, or asking how to verify the task live and drafting one), writes `plans/<prefix>-tasks.md` and one stand-alone brief per task, and lints with `tasks.py lint --plan` (skipping cold review on simple 1–2 task single-repo D≤1, R≤1 lint-clean plans). The result ends with each task’s effective merge policy and the projected spend. `hsk approve plan --tasks` refuses while a named card is missing or unapproved.',
       facts: [['Default model', 'sonnet:high (1h cache)'], ['Sizing rubric', 'D S V R N C → tier:effort'], ['Approval', 'explicit yes required']],
       ioHead: 'Sample linted tasks-file line',
       ioBody: `- [ ] [[API-142-briefs/T2]] · T2 · needs T1 · worker W1 · repo ./api · tier sonnet · effort medium · advisor opus · gate pr · merge ask · verify cmd:./scripts/smoke.sh · status pending`
@@ -2582,12 +2582,12 @@ footer {
   /* ---------- Section 2: Skills Bento Grid ---------- */
   const SKILLS = [
     { name: 'spec', group: 'step1', step: 'Step 1', meta: 'opus:medium · 1h', desc: 'The front door, for a vague ask too. Dispatches one spec agent to interview you at the depth you pick, one question at a time or in rounds, write the spec (including how you will know it worked live), and run up to two review rounds. Approved only on your explicit yes.' },
-    { name: 'plan', group: 'step2', step: 'Step 2', meta: 'sonnet:high · 1h', desc: 'Writes a thin plan, linted tasks file, and one stand-alone brief per task (plus optional outside-repo test baseline). Asks who may merge each PR and proposes check cards for live verification. Dispatches no task.' },
+    { name: 'plan', group: 'step2', step: 'Step 2', meta: 'sonnet:high · 1h', desc: 'Writes a thin plan, linted tasks file, and one stand-alone brief per task (plus optional outside-repo test baseline). Asks who may merge each PR and proposes a check card to verify each one live. Dispatches no task.' },
     { name: 'run', group: 'step3', step: 'Step 3', meta: 'coordinator', desc: 'Runs in whichever agent and model you are using (warns once if heavy, never blocks). Dispatches each task serially as an ephemeral sub-agent, runs gates and the retry/triage ladder, watches PRs, merges, and verifies.' },
     { name: 'build', group: 'step3', step: 'Step 3', meta: 'worker contract', desc: 'What each task worker follows inside its worktree: thin slices, tests first, clean working tree, and a concise handoff note via hsk finish.' },
     { name: 'review', group: 'any', step: 'Used by spec & plan', meta: 'no edit tools · 5m', desc: 'Not a step you run: the mode the spec agent and the planner use for a fresh-context review of a spec or plan (round 1 of a plan also checks task tier sizing). Blockers and suggestions; never edits.' },
     { name: 'idea-refine', group: 'any', step: 'Any phase', meta: 'MIT · agent-skills', desc: 'Refines a vague idea through divergent and convergent thinking in whatever agent and model you are using (sub-agent relay is opt-in). Adapted from Addy Osmani’s agent-skills.' },
-    { name: 'config', group: 'any', step: 'Any phase', meta: 'config.toml', desc: 'Edits local ~/.config/herdr-spec-kit/config.toml: tier models, coordinator/planner/spec model and effort, reviewer argv, lean flags, check-card KB, and timeouts — guided or key = value.' }
+    { name: 'config', group: 'any', step: 'Any phase', meta: 'config.toml', desc: 'Edits local ~/.config/herdr-spec-kit/config.toml: one cost preset (lean, balanced, quality), tier models, coordinator/planner/spec model and effort, reviewer argv, lean flags, check-card KB, and timeouts — guided or key = value.' }
   ];
 
   const skillsGrid = $('#skills-grid');

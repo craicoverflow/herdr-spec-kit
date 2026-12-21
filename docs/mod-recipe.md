@@ -2,13 +2,13 @@
 
 The control room is a Herdr mod that draws one herdr-spec-kit run as a dependency graph in a dialog over
 your work.
-It never changes the run itself: you act through the coordinator, by its buttons or in its shell.
+You act on the run from it: with its buttons, or in the coordinator's or an agent's shell.
 
 ## What you need
 
 - Herdr with `herdr-app` and `hc` on your PATH.
 - `python3` 3.9 or newer.
-- A herdr-spec-kit run, with its coordinator running if you want the buttons to work.
+- A herdr-spec-kit run, with its coordinator running if you want Merge, Fix and Answer to work.
 
 ## Install
 
@@ -38,8 +38,8 @@ Open it once after installing: that also starts the watcher behind the toasts.
 ## What it shows
 
 - **Graph:** one box per task, with its status and dependencies.
-- **Needs you:** a task waiting on you gets a button. Pressing it types one fixed sentence into the
-  coordinator's terminal.
+- **Needs you:** a task waiting on you gets a button. Resume runs `hsk` itself; Merge, Fix and Answer type one
+  fixed sentence into the coordinator's terminal.
 - **Toasts:** when a run starts needing you while the control room is closed, a toast shows bottom
   right. Click it to open the control room on that run.
 - **Other machines:** runs on every machine Herdr is connected to, where the plugin is installed. A
@@ -48,7 +48,8 @@ Open it once after installing: that also starts the watcher behind the toasts.
 - **Shells:** click a task with a live agent to open that agent's terminal in a dialog, and type in it.
   **Coordinator shell** in the header does the same for the coordinator. Close with ✕; Esc goes to the
   terminal. The selected tab does not change.
-- **Actions:** `Retry`, `Stop` and `Escalate` in a task's dialog; the last two ask first.
+- **Actions:** `Retry`, `Stop` and `Escalate` in a task's dialog; the last two ask first. They run `hsk` on the run's
+  machine and need no coordinator.
 - **Reading:** a task's brief, handoff and diff, and the run's spec.
 - **Task details:** click a task with no live agent for its status, summary, last handoff line, attempts
   and PR.
@@ -60,9 +61,7 @@ The header switches to another live run. It follows the focused space's run unti
 
 ## Limits
 
-- It only reads the run: `hsk runs`, `hsk report`, and `hsk diff` and the run's files when you open them.
-- Each needs-you button and task action is one sentence typed into the coordinator. With no coordinator
-  running, those buttons do nothing.
+- Merge, Fix and Answer need judgment, so they go through the coordinator. With none running they are off.
 
 ## For developers
 

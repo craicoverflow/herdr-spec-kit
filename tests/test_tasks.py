@@ -1898,6 +1898,49 @@ class PlanReviewGate(unittest.TestCase):
         self.assertNotIn("review_required", run("lint", fx.path)[1])
 
 
+class Approval(unittest.TestCase):
+    CARD = "\n## Sizing\n\nD0 S0 V0 R0 N0 C0 → haiku:medium · advisor none%s\n"
+
+    def setUp(self):
+        self.state = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.state)
+        self.config = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.config)
+
+    def show(self, *tails, budgets=(), policy=None):
+        base = "repo . · tier haiku · effort medium · gate cmd:true · status pending"
+        fx = Fixture(self, "\n".join(line(n, base + tail) for n, tail in enumerate(tails, 1)))
+        for n, budget in enumerate(budgets, 1):
+            fx.write_brief(n, GOOD_BRIEF.format(n=n) + self.CARD % budget)
+        env = dict(os.environ, XDG_STATE_HOME=self.state, XDG_CONFIG_HOME=os.path.join(self.config, ".config"))
+        env.pop("HERDR_SPEC_KIT_GATE_DIR", None)
+        if policy:
+            d = os.path.join(self.config, ".config", "herdr-spec-kit", "gates")
+            os.makedirs(d)
+            with open(os.path.join(d, "pr.toml"), "w") as f:
+                f.write('[merge]\npolicy = "%s"\n' % policy)
+        p = subprocess.run([sys.executable, SCRIPT, "approval", fx.path], capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.splitlines()[1:]
+
+    def test_policy_and_spend_per_task(self):
+        out = self.show(" · worker W1", " · worker W1 · merge auto", " · merge ask", "",
+                        budgets=(" · budget $0.10", " · budget $0.25", "", " · budget $0.05"))
+        self.assertEqual(out, [
+            "- T1: no PR of its own (ships with T2) · $0.10 (budget)", "- T2: merge auto · $0.25 (budget)",
+            "- T3: merge ask · no budget", "- T4: merge never · $0.05 (budget)",
+            "Projected: $0.40 for 3 of 4 tasks, at list price, if each passes first time."])
+
+    def test_pr_toml_tightens_and_the_ledger_median_beats_the_budget(self):
+        os.makedirs(os.path.join(self.state, "herdr-spec-kit"))
+        with open(os.path.join(self.state, "herdr-spec-kit", "ledger.jsonl"), "w") as f:
+            for d in (0.1, 0.2, 0.3, 0.4, 0.5):
+                f.write(json.dumps({"tier": "haiku", "effort": "medium", "dollars": d}) + "\n")
+        out = self.show(" · merge auto", budgets=(" · budget $9",), policy="ask")
+        self.assertEqual(out, ["- T1: merge ask (the line says auto; tightened by pr.toml) · $0.30 (ledger median, n=5)",
+                               "Projected: $0.30, at list price, if each passes first time."])
+
+
 class Sizing(unittest.TestCase):
     def check(self, factors, tier, effort, advisor="none", override=None, budget="$0.02",
               line_tier=None, line_effort=None, line_advisor=None, card=True):
@@ -1915,6 +1958,13 @@ class Sizing(unittest.TestCase):
         fx.write_brief(1, text)
         code, out, _ = run("lint", fx.path)
         return code, out
+
+    def test_the_budget_is_optional_but_must_parse(self):
+        sys.path.insert(0, os.path.dirname(SCRIPT))
+        import tasks
+        self.assertIsNone(tasks.read_card("## Sizing\nD0 S0 V0 R0 N0 C0 → haiku:medium · advisor none\n")["budget"])
+        self.ok((0, 0, 0, 0, 0, 0), "haiku", "medium", budget="$0.02")
+        self.bad((0, 0, 0, 0, 0, 0), "haiku", "medium", budget="cheap")
 
     def ok(self, *a, **k):
         code, out = self.check(*a, **k)

@@ -18,6 +18,9 @@ import sys
 
 PLACEHOLDER = "{prompt}"
 DEFAULT_ARGV = ["claude", "--model", "sonnet", "--effort", "medium"]
+# The `cost` presets that change it (kitconfig.PRESETS holds every role's).
+COST_ARGV = {"lean": ["claude", "--model", "sonnet", "--effort", "low"],
+             "quality": ["claude", "--model", "opus", "--effort", "medium"]}
 DEFAULT_CONFIG = "~/.config/herdr-spec-kit/config.toml"
 TRIAGE_LINE = re.compile(r"^([BS])\d+ (accept|reject): \S")
 
@@ -50,7 +53,7 @@ def reviewers(config):
     review = config.get("review", {})
     if not isinstance(review, dict):
         raise ConfigError("review must be a table: [review]")
-    argv = review.get("argv", DEFAULT_ARGV)
+    argv = review.get("argv", COST_ARGV.get(str(config.get("cost")), DEFAULT_ARGV))
     check_argv(argv, "review.argv")
     # Plan and code reviews append the prompt to review.argv themselves, without this script.
     if any(PLACEHOLDER in a for a in argv):

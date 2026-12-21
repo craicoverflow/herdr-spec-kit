@@ -37,17 +37,20 @@ are using, with no override or model switch needed.
 3. **Write the brief** to `specs/.drafts/<short-name>-brief.md` with your Write tool:
    `Short name: <short-name>`; the person's request, unedited; the repos and files they named
    (absolute paths). Nothing of your own, except the `Overrides:` line when the person gave one.
-   The spec agent's launch effort is also the interview depth it recommends in its first question. The person
-   picks the depth there, and that does not change the agent's effort.
+   The spec agent's first question is the interview's depth. It recommends `[spec] depth`, else the effort set
+   for the agent. The person picks the depth there, and that does not change the agent's effort.
 4. **Start the spec agent** as the protocol says. Judge the size from the person's request. Then wait for its
    events: `ask` comes first, and `done` goes to step 6.
 5. **Sending the person's words**: as the protocol says, for every answer and every revision.
 6. **Show the result** (`text`), as the relay rules say, and add one line: approve the spec at its
-   path, or say what to change. To revise, send the person's words as in step 5. Keep the agent until
+   path, or say what to change. When the result ends with `Small spec: yes`, also offer: or plan it first and
+   approve the spec and the plan together. To revise, send the person's words as in step 5. Keep the agent until
    approval. If the person asks to stop, `hsk agent end <dispatch>`.
 7. **Approve.** On the person's explicit yes: `hsk approve spec <spec path> --dispatch <dispatch>`.
    It sets `status: approved` (the only edit to the spec), ends the agent, deletes its draft files
    and freezes the phase's cost.
+   When the person chose to approve it with its plan, add `--with-plan`: the same, but the spec stays `draft`
+   until that yes. `hsk` refuses a spec with more than three acceptance criteria: ask for its own approval.
 8. **Next step.** Tell the person: "Type `/clear`, then run `/herdr-spec-kit:plan`." The spec relay
    is dead weight in the next phase, and every file the next skill needs is on disk.
 

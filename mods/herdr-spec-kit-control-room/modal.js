@@ -5,7 +5,8 @@
 import { div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { exec, hc, run, notify, theme, openOverlay, closeOverlay } from "herdr";
-import { deliver, readerModal, NOT_RUNNING } from "./model.js";
+import { deliver, perform, readerModal } from "./model.js";
+import { act } from "./kit.js";
 
 // An overlay does not say its terminal has the keyboard until asked, once the terminal is drawn.
 export function focusShell({ term }, cx) {
@@ -23,18 +24,19 @@ export function button(id, label, tooltip, onClick, off = false) {
       .when(!off, (el) => el.cursor_pointer().on_click(onClick)));
 }
 
-// Types the action's sentence into the coordinator's terminal, once per modal.
-function send(view, action, coordinator, cx) {
+// Runs the action's hsk command on the run's machine, once per modal.
+function start(view, action, { machine, tasksFile, coordinator }, cx) {
   view.confirm = null;
   view.sent = { pending: true };
   cx.notify();
   cx.spawn(async (cx) => {
-    view.sent = await deliver(hc, coordinator, action.sentence);
+    view.sent = await perform((args) => act(machine, args), action,
+      { tasksFile, tell: coordinator && ((text) => deliver(hc, coordinator, text)) });
     cx.notify();
   });
 }
 
-// The buttons of a task: what to read, then what to tell the coordinator. An action that asks first
+// The buttons of a task: what to read, then what to do to it. An action that asks first
 // takes the row over until confirmed or cancelled.
 function controls(view, title, task) {
   if (!task) return [];
@@ -43,29 +45,28 @@ function controls(view, title, task) {
   const { confirm, sent } = view;
   if (confirm) {
     return [
-      note(t.muted, `Send "${confirm.sentence}" to the coordinator?`),
+      note(t.muted, `${confirm.label} ${confirm.task}?`),
       button("confirm", `Confirm ${confirm.label.toLowerCase()}`, null,
-        (_e, cx) => send(view, confirm, task.coordinator, cx)),
+        (_e, cx) => start(view, confirm, task, cx)),
       button("cancel", "Cancel", null, (_e, cx) => { view.confirm = null; cx.notify(); }),
     ];
   }
   const reads = task.docs.map((doc) => button(`read-${doc.kind}`, doc.label, null,
     () => openOverlay(readerModal(title, task.docs, doc, task.machine))));
-  if (sent?.pending) return [...reads, note(t.dim, "sending…")];
+  if (sent?.pending) return [...reads, note(t.dim, "working…")];
   if (sent?.at) {
     const at = new Date(sent.at).toTimeString().slice(0, 5);
-    return [...reads, note(t.dim, `sent to the coordinator ${at}`)];
+    return [...reads, note(t.dim, `done ${at}`)];
   }
-  const off = !task.coordinator;
   return [
     ...reads,
     ...task.actions.map((action) => button(`do-${action.kind}`, action.label,
-      off ? NOT_RUNNING : `Tell the coordinator "${action.sentence}"`, (_e, cx) => {
-        if (!action.confirm) return send(view, action, task.coordinator, cx);
+      `${action.label} ${action.task}`, (_e, cx) => {
+        if (!action.confirm) return start(view, action, task, cx);
         view.confirm = action;
         cx.notify();
-      }, off)),
-    ...(sent?.error ? [note(t.blocked, `Not sent: ${sent.error}`)] : []),
+      })),
+    ...(sent?.error ? [note(t.blocked, `Failed: ${sent.error}`)] : []),
   ];
 }
 

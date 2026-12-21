@@ -588,6 +588,18 @@ class Run(unittest.TestCase):
         self.hsk("wait", self.tasks, "T1")
         self.assertEqual(self.task(1)["status"], "blocked")
 
+    def test_a_brief_without_a_budget_raises_no_over_budget(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        path = os.path.join(self.plans, "p-briefs", "T1.md")
+        with open(path) as f:
+            text = f.read()
+        write(path, text.replace(" · budget $0.10", ""))
+        sys.path.insert(0, SCRIPTS)
+        import hsk
+        tf = hsk.tasks.TasksFile(self.tasks)
+        self.assertIsNone(hsk.budget_check(tf, tf.by_id["T1"], None))
+        self.assertEqual(hsk.tasks.lint_result(tf)["errors"], [])
+
     def test_wait_raises_over_budget_once(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
         self.rules([{"on": "run", "name": "^t1-", "status": "working", "turn_add": 1}])
@@ -963,12 +975,14 @@ class AgentOverrides(unittest.TestCase):
     def flag(self, argv, name):
         return argv[argv.index(name) + 1]
 
-    def test_spec_prompt_names_the_launch_effort(self):
+    def test_spec_prompt_names_the_interview_depth(self):
         config = '[layout]\nagent_tabs = false\n[spec]\neffort = "high"\n'
         cases = [("medium", None, "", ()),
                  ("high", config, "", ()),
                  ("low", config, "Overrides: effort=low\n", ()),
-                 ("max", config, "Overrides: effort=low\n", ("--effort", "max"))]
+                 ("max", config, "Overrides: effort=low\n", ("--effort", "max")),
+                 ("low", config + 'depth = "low"\n', "", ("--effort", "max")),
+                 ("medium", 'cost = "quality"\n[layout]\nagent_tabs = false\n', "", ())]
         for level, conf, text, flags in cases:
             with self.subTest(level=level):
                 self.setUp()
@@ -977,10 +991,10 @@ class AgentOverrides(unittest.TestCase):
                     self.e.config(conf)
                 self.hsk("agent", "start", "--role", "spec", "--run", "o", "--brief", brief, *flags)
                 argv = self.state()["terminals"]["f1"]["argv"]
-                self.assertTrue(argv[-1].endswith("Launch effort: %s." % level), argv[-1])
+                self.assertTrue(argv[-1].endswith("Interview depth: %s." % level), argv[-1])
         self.setUp()
         _, argv = self.start("planner", "Overrides: effort=low\n")
-        self.assertNotIn("Launch effort", argv[-1])
+        self.assertNotIn("Interview depth", argv[-1])
 
     def test_spec_effort_from_the_brief(self):
         out, argv = self.start("spec", "Short name: o\nOverrides: effort=low\n")
@@ -1189,6 +1203,7 @@ class PhaseAgents(unittest.TestCase):
     rules = Run.rules
     state = Run.state
     hsk = Run.hsk
+    tasksfile = Run.tasksfile
 
     def drafts(self, *p):
         return os.path.join(self.spec_dir, "specs", ".drafts", *p)
@@ -1210,7 +1225,7 @@ class PhaseAgents(unittest.TestCase):
         term = self.state()["terminals"]["f1"]
         self.assertIn("CLAUDE_CODE_PROMPT_CACHE_TTL=1h", term["argv"])
         self.assertIn("HSK_DRAFTS=" + self.drafts(), term["argv"])
-        self.assertTrue(term["argv"][-1].endswith("Coordinator: t0. Launch effort: medium."))
+        self.assertTrue(term["argv"][-1].endswith("Coordinator: t0. Interview depth: medium."))
         dispatch = out["dispatch"]
         out = self.hsk("agent", "wait", dispatch)
         self.assertEqual((out["event"], out["text"]), ("ask", "Q: who is it for?\nGUESS: you"))
@@ -1250,6 +1265,49 @@ class PhaseAgents(unittest.TestCase):
         with open(self.drafts("home-event.json")) as f:
             self.assertEqual(json.load(f)["event"], "blocked")
         self.assertEqual(self.e.hsk("ask", stdin="")[0], 1)
+
+    def test_the_planners_result_ends_with_merge_policy_and_spend(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending · merge auto"])
+        env = {"HSK_ROLE": "planner", "HSK_RUN": "p", "HSK_DRAFTS": os.path.join(self.plans, ".drafts")}
+        out = self.hsk("done", stdin="The plan.\n", env=env)
+        with open(out["path"]) as f:
+            text = f.read()
+        self.assertTrue(text.startswith("The plan.\n\nMerge policy and projected spend:\n- T1: merge auto · $0.10 (budget)\n"), text)
+        out = self.hsk("done", "--blocked", stdin="no\n", env=env)
+        with open(out["path"]) as f:
+            self.assertEqual(f.read(), "no\n")
+
+    def small(self, criteria=2, tasks=1):
+        spec = os.path.join(self.spec_dir, "specs", "p-spec.md")
+        write(spec, "---\nstatus: draft\n---\n# Spec\n\n## Acceptance criteria\n\n" + "- [ ] x\n" * criteria
+              + "\n## Boundaries\n- [ ] not one\n")
+        plan = os.path.join(self.plans, "p-plan.md")
+        write(plan, "---\nstatus: draft\n---\n# Plan\n")
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending · merge ask"] * tasks)
+        return spec, plan
+
+    def status_of(self, path):
+        with open(path) as f:
+            return [ln for ln in f if ln.startswith("status:")][0].split()[1]
+
+    def test_one_yes_covers_a_small_spec_and_its_plan(self):
+        spec, plan = self.small()
+        out = self.hsk("approve", "spec", spec, "--with-plan")
+        self.assertEqual((out["approved"], self.status_of(spec)), ([], "draft"))
+        out = self.hsk("approve", "plan", plan, "--tasks", "--with-spec")
+        self.assertEqual(out["approved"], [spec, plan, self.tasks])
+        self.assertEqual((self.status_of(spec), self.status_of(plan)), ("approved", "approved"))
+
+    def test_a_bigger_spec_needs_its_own_yes(self):
+        spec, _ = self.small(criteria=4)
+        code, _, err = self.e.hsk("approve", "spec", spec, "--with-plan")
+        self.assertEqual(code, 1)
+        self.assertIn("4 acceptance criteria", err)
+        spec, plan = self.small(tasks=2)
+        code, _, err = self.e.hsk("approve", "plan", plan, "--tasks", "--with-spec")
+        self.assertEqual(code, 1)
+        self.assertIn("2 tasks", err)
+        self.assertEqual((self.status_of(spec), self.status_of(plan)), ("draft", "draft"))
 
     def test_ask_and_done_from_a_quoted_heredoc(self):
         # The skills tell agents to run: python3 "$HSK" ask <<'HSK_END' ... HSK_END, in one Bash call.
