@@ -127,9 +127,11 @@ class Argv(unittest.TestCase):
         _, r, err = self.e.hsk("argv", "--role", "worker", "--run", "x", "--model", "haiku", "--effort", "low",
                                "--prompt", "p", "--settings", '{"advisorModel":"opus"}')
         self.assertNotIn("--disable-slash-commands", r["argv"])
+        hsk_py = os.path.join(os.path.realpath(SCRIPTS), "hsk.py")
         self.assertEqual(json.loads(r["argv"][r["argv"].index("--settings") + 1]),
                          {"disableClaudeAiConnectors": True, "advisorModel": "opus",
-                          "permissions": {"deny": ["Bash(gh pr merge *)"]}})
+                          "permissions": {"deny": ["Bash(gh pr merge *)", 'Bash(python3 "$HSK" merge *)',
+                                                   "Bash(python3 $HSK merge *)", "Bash(python3 %s merge *)" % hsk_py]}})
 
     def test_lean_settings_from_config_per_role(self):
         self.e.config('[lean]\nskill_budget = 0\nexclude_dynamic = false\n\n[lean.planner]\nconnectors = true\n'
@@ -352,7 +354,11 @@ class ToolsAndCache(unittest.TestCase):
                          'python3 "$HSK" merge *', "python3 $HSK merge *",
                          "python3 %s merge *" % os.path.join(os.path.realpath(SCRIPTS), "hsk.py")):
                 self.assertIn("Bash(%s)" % rule, deny, role)
-        self.assertEqual(self.deny(self.argv("worker")), ["Bash(gh pr merge *)"])
+        worker = self.deny(self.argv("worker"))
+        for rule in ("gh pr merge *", 'python3 "$HSK" merge *', "python3 $HSK merge *",
+                     "python3 %s merge *" % os.path.join(os.path.realpath(SCRIPTS), "hsk.py")):
+            self.assertIn("Bash(%s)" % rule, worker, "worker")
+        self.assertNotIn("Bash(git push *)", worker)  # a worker pushes its own task branch
         for role in ("spec", "idea", "planner"):
             self.assertEqual(self.deny(self.argv(role)), [], role)
 

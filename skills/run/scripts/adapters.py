@@ -58,10 +58,10 @@ ROLE_TOOLS = {
 # whose heredoc mentions a merge.
 HSK_PY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hsk.py")
 GH_MERGE = "Bash(gh pr merge *)"
-READ_DENY = ("Bash(git push *)", "Bash(git -C * push)", "Bash(git -C * push *)", GH_MERGE) + tuple(
-    "Bash(python3 %s merge *)" % x for x in ('"$HSK"', "$HSK", HSK_PY))
+HSK_MERGE = tuple("Bash(python3 %s merge *)" % x for x in ('"$HSK"', "$HSK", HSK_PY))
+READ_DENY = ("Bash(git push *)", "Bash(git -C * push)", "Bash(git -C * push *)", GH_MERGE) + HSK_MERGE
 ROLE_DENY = {
-    "worker": (GH_MERGE,),
+    "worker": (GH_MERGE,) + HSK_MERGE,
     "spec-review": READ_DENY, "plan-review": READ_DENY, "code-review": READ_DENY, "triage": READ_DENY,
 }
 
