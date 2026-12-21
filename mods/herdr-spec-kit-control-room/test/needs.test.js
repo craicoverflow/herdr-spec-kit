@@ -184,7 +184,8 @@ test("perform runs the command, then tells a listening coordinator to go on", as
     { result: { at: 5 }, calls: [["resume", FILE, "T3"]], told: [GO_ON] });
   assert.deepEqual((await doing("escalate", { event: "escalated" })).told, [GO_ON]);
   assert.deepEqual((await doing("stop", { ok: true })).told, []); // nothing follows a stop
-  assert.deepEqual((await doing("resume", { ok: true }, { tell: null })).result, { at: 5 });
+  assert.deepEqual((await doing("resume", { ok: true }, { tell: null })).result, { at: 5, unfollowed: true });
+  assert.deepEqual((await doing("stop", { ok: true }, { tell: null })).result, { at: 5 });
 });
 
 test("perform says why it failed: a refusal, no kit, an agent that did not start", async () => {

@@ -6,14 +6,16 @@ Run from the repo root: python3 -m unittest tests.test_driver -v
 
 import json
 import os
+import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import fake_gh  # noqa: E402
-from test_hsk import entry, write  # noqa: E402
+from test_hsk import HSK, entry, write  # noqa: E402
 from test_watch import FAIL_URL, SHA, URL, WatchCase, check_card, read_lines, waiting  # noqa: E402
 
 NEW_SHA = "b" * 40
@@ -1475,6 +1477,539 @@ class Tick(TickCase):
         self.assertEqual(self.task(1).get("status"), "blocked")
         with open(self.inbox) as f:
             self.assertEqual(json.load(f)["event"], "bot_timeout")
+
+
+PENDING = "repo . · tier haiku · effort low · gate cmd:true · status pending"
+
+
+class DriveCase(TickCase):
+    """Runs hsk drive in a subprocess."""
+
+    def start(self, *extra, env=None, **popen):
+        """hsk drive as the coordinator's background command runs: no terminal, no stdin, its own session."""
+        e = {k: v for k, v in dict(self.e.env, **(env or {})).items() if v is not None}
+        p = subprocess.Popen([sys.executable, HSK, "drive", self.tasks] + list(extra or ("--interval", "0.05")),
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             env=e, start_new_session=True, **popen)
+        self.addCleanup(self.reap, p)
+        return p
+
+    def reap(self, p):
+        if p.poll() is None:
+            p.kill()
+        p.communicate()
+
+    def finish(self, p):
+        out, err = p.communicate(timeout=60)
+        self.assertEqual(p.returncode, 0, err)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 1, out)
+        return json.loads(lines[0])
+
+    def drive(self, *extra, **kw):
+        return self.finish(self.start(*extra, **kw))
+
+    def until(self, what):
+        end = time.monotonic() + 30
+        while not what():
+            self.assertLess(time.monotonic(), end, "timed out")
+            time.sleep(0.02)
+
+
+class Drive(DriveCase):
+    """hsk drive: the tick step in a loop, until the person is needed, the run is finished or paused."""
+
+    def reports(self, n, status):
+        """A fake hc rule: task n's worker takes its brief and reports `status`."""
+        return {"on": "run", "match": r"Task: T%d\." % n, "status": "working", "then": [
+            {"delay": 0.2, "status": "done", "turn_add": 1, "write": [
+                [os.path.join(self.handoffs, "T%d.md" % n), "# T%d handoff\n**Status:** %s\n" % (n, status)],
+                [os.path.join(self.handoffs, ".T%d.report" % n), {"status": status}]]}]}
+
+    def test_a_run_goes_from_pending_to_finished(self):
+        self.tasksfile([PENDING, "needs T1 · " + PENDING])
+        self.hc(rules=[self.reports(1, "done"), self.reports(2, "done")])
+        self.assertEqual(self.drive(), {"event": "finished"})
+        self.assertEqual([self.task(n).get("status") for n in (1, 2)], ["done", "done"])
+        self.assertFalse(os.path.exists(self.inbox))
+        self.assertEqual([e["step"] for e in self.events() if e.get("by") == "tick"],
+                         ["dispatch", "settle", "dispatch", "settle"])
+
+    def test_a_blocked_worker_ends_it_with_the_inbox_words(self):
+        self.tasksfile([PENDING])
+        self.hc(rules=[self.reports(1, "blocked")])
+        out = self.drive()
+        with open(self.inbox) as f:
+            inbox = json.load(f)
+        self.assertEqual(out, {k: inbox[k] for k in ("event", "task", "kind", "say")})
+        self.assertEqual((out["event"], out["task"]), ("blocked", "T1"))
+        self.assertTrue(out["say"].startswith("T1 is blocked: # T1 handoff"), out["say"])
+
+    def test_a_merge_that_needs_a_yes_ends_it(self):
+        self.tasksfile([waiting(1, "done") + " · merge ask"])
+        self.pr_records({1: dict(contexts=self.green(), reviewDecision="APPROVED")})
+        out = self.drive()
+        self.assertEqual((out["event"], out["task"], out["kind"]), ("ready", "T1", "merge"))
+        self.assertIn("hsk merge %s T1 --yes" % self.tasks, out["say"])
+
+    def test_a_notice_ends_it_once(self):
+        self.tasksfile([waiting(1, "done")])
+        self.pr_records({1: dict(contexts=self.green(), reviewDecision="REVIEW_REQUIRED", headRefName="p/T1")})
+        out = self.drive()
+        self.assertEqual((out["event"], out["task"], out["kind"]), ("awaiting_approval", "T1", "notice"))
+        self.assertIn("waits for approval", out["say"])
+        self.assertFalse(os.path.exists(self.inbox))  # nothing to answer
+        # Started again it goes on: the merge finishes the run.
+        self.pr_records({1: dict(state="MERGED", mergedAt="2026-12-11T10:00:00Z", mergeCommit={"oid": NEW_SHA})})
+        self.assertEqual(self.drive(), {"event": "finished"})
+
+    def test_a_pr_the_person_merges_ends_it_when_ready(self):
+        self.tasksfile([waiting(1, "done") + " · merge never"])
+        self.pr_records({1: dict(contexts=self.green(), reviewDecision="APPROVED")})
+        self.assertEqual(self.drive(), {"event": "ready", "task": "T1", "kind": "notice",
+                                        "say": "%s is ready for the person to merge" % (URL % 1)})
+
+    def test_a_manual_gate_ends_it_and_the_result_goes_on(self):
+        self.tasksfile([PENDING.replace("cmd:true", "manual")])
+        self.hc(rules=[self.reports(1, "done")])
+        out = self.drive()
+        self.assertEqual((out["event"], out["task"], out["kind"]), ("manual", "T1", "manual"))
+        self.assertIn("did it pass?", out["say"])
+        code, _, err = self.e.hsk("settle", self.tasks, "T1", "--gate-result", "pass")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(os.path.exists(self.inbox))
+        self.assertEqual(self.drive(), {"event": "finished"})
+
+    def test_a_handoff_with_no_pr_ends_it(self):
+        self.tasksfile([PENDING.replace("cmd:true", "pr")])
+        self.hc(rules=[self.reports(1, "done")])
+        out = self.drive()
+        self.assertEqual((out["event"], out["task"]), ("no_pr", "T1"))
+        self.assertIn("names no PR", out["say"])
+
+    def test_an_escalation_is_told(self):
+        import driver
+        import hsk
+        self.tasksfile([RUNNING])
+        self.hc(rules=[{"on": "run", "status": "working"}])
+        env = {k: v for k, v in self.e.env.items() if v is not None}
+        with mock.patch.dict(os.environ, env, clear=True):
+            ev = hsk.escalate(self.tasks, "T1", hsk.kitconfig.Config(), "capability", None)
+            line = driver.Tick(self.tasks, None).record("settle", "T1", ev, None)
+        self.assertEqual((line["event"], line["notice"]), ("escalated", "escalated"), ev)
+        self.assertIn("T1 moved up from haiku to sonnet", line["say"])
+
+    def test_a_run_that_stopped_being_watched_says_so(self):
+        self.tasksfile([RUNNING])
+        self.live_worker("done")
+        self.assertEqual(self.tick()["step"], "settle")
+        self.tasksfile([PENDING])
+        path = os.path.join(self.e.state, "herdr-spec-kit", "runs", "p", "drive.json")
+        import driver
+        import tasks
+        env = {k: v for k, v in self.e.env.items() if v is not None}
+        with mock.patch.dict(os.environ, env, clear=True):
+            fp = driver.fingerprint(tasks.TasksFile(self.tasks))
+        write(path, json.dumps({"fingerprint": fp, "last_change_ts": 1, "idle": True}))
+        out = self.drive()
+        self.assertEqual((out["event"], out["kind"]), ("idle", "idle"))
+        self.assertIn("hsk resume", out["say"])
+        self.assertEqual(self.hc_runs(), [])
+
+    def test_a_paused_run_returns_at_once(self):
+        self.tasksfile([PENDING])
+        write(os.path.join(self.plans, ".p.pause"), "")
+        self.assertEqual(self.drive("--interval", "600"), {"event": "paused"})
+        self.assertEqual(self.hc_runs(), [])
+
+    def test_a_pause_ends_a_long_sleep(self):
+        self.tasksfile([PENDING])
+        self.hc(rules=[{"on": "run", "status": "working"}])
+        p = self.start("--interval", "600")
+        self.until(lambda: self.task(1).get("status") == "running")
+        self.assertEqual(self.e.hsk("pause", self.tasks)[0], 0)
+        self.assertEqual(self.finish(p), {"event": "paused"})
+
+    def test_it_holds_the_tick_lock_and_waits_for_it(self):
+        import fcntl
+        self.tasksfile([PENDING])
+        self.hc(rules=[{"on": "run", "status": "working"}])
+        with open(os.path.join(self.plans, ".p.tick.lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            p = self.start()
+            time.sleep(0.6)
+            self.assertIsNone(p.poll())
+            self.assertEqual(self.hc_runs(), [])
+        self.until(lambda: self.task(1).get("status") == "running")
+        self.assertEqual(self.tick(), {"state": "busy"})
+        self.assertEqual(self.e.hsk("pause", self.tasks)[0], 0)
+        self.assertEqual(self.finish(p), {"event": "paused"})
+        self.assertEqual(self.tick(), {"state": "paused"})
+
+    def test_a_pause_ends_the_wait_for_the_lock(self):
+        import fcntl
+        self.tasksfile([PENDING])
+        with open(os.path.join(self.plans, ".p.tick.lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            write(os.path.join(self.plans, ".p.pause"), "")
+            self.assertEqual(self.drive("--interval", "600"), {"event": "paused"})
+
+    def test_the_interval_must_be_positive(self):
+        self.tasksfile([PENDING])
+        code, _, err = self.e.hsk("drive", self.tasks, "--interval", "0")
+        self.assertEqual(code, 1)
+        self.assertIn("--interval", err)
+
+    # The environment of a background process.
+
+    def test_a_background_command_of_the_coordinator_starts_its_children(self):
+        self.tasksfile([PENDING])
+        self.hc(rules=[self.reports(1, "blocked")])
+        self.drive(env={"HC_TERMINAL_ID": "t0"})
+        argv = self.hc_runs()[0]["argv"]
+        self.assertEqual(argv[argv.index("--parent") + 1], "t0")
+
+    def bare_env(self):
+        """What a systemd timer gives: no HC_ variable, no hc or claude on PATH, no config folders. python3 is
+        for the fake hc's own first line."""
+        bare = os.path.join(self.e.root, "bare")
+        os.makedirs(bare)
+        os.symlink(sys.executable, os.path.join(bare, "python3"))
+        return {"PATH": bare + ":/usr/bin:/bin", "HC_TERMINAL_ID": None, "CLAUDE_CONFIG_DIR": None,
+                "HSK_CONFIG": None, "XDG_CONFIG_HOME": None, "HSK_WORKTREES": None}
+
+    def test_a_process_outside_herdr_takes_the_coordinators_environment(self):
+        self.tasksfile([PENDING])
+        write(os.path.join(self.plans, ".p.pause"), "")
+        # Any drive or tick inside Herdr records it (runs/p/env.json), a paused one too.
+        self.assertEqual(self.drive(env={"HC_TERMINAL_ID": "t0"}), {"event": "paused"})
+        os.unlink(os.path.join(self.plans, ".p.pause"))
+        self.hc(rules=[self.reports(1, "blocked")])
+        self.assertEqual(self.drive(env=self.bare_env())["event"], "blocked")
+        # Its workers get the PATH and the Claude folder too.
+        argv = self.hc_runs()[0]["argv"]
+        self.assertIn("--no-parent", argv)
+        self.assertIn("CLAUDE_CONFIG_DIR=" + self.e.claude, argv)
+        self.assertIn(self.e.bin, next(a for a in argv if a.startswith("PATH=")).partition("=")[2].split(":"))
+
+    def test_without_the_state_folder_it_fails_before_any_step(self):
+        # env.json lives under XDG_STATE_HOME, so a timer must set that itself when the person does.
+        self.tasksfile([PENDING])
+        write(os.path.join(self.plans, ".p.pause"), "")
+        self.drive(env={"HC_TERMINAL_ID": "t0"})
+        os.unlink(os.path.join(self.plans, ".p.pause"))
+        code, out, err = self.e.hsk("drive", self.tasks, env=dict(self.bare_env(), XDG_STATE_HOME=None))
+        self.assertEqual((code, out), (1, None))
+        self.assertIn("hc is not on PATH", err)
+        self.assertEqual(self.task(1).get("status"), "pending")
+
+    def test_an_hc_that_does_not_answer_fails_before_any_step(self):
+        self.tasksfile([RUNNING])
+        hc = os.path.join(self.e.bin, "hc")
+        os.unlink(hc)
+        write(hc, "#!/bin/sh\necho 'no server' >&2\nexit 1\n", 0o755)
+        code, out, err = self.e.hsk("drive", self.tasks)
+        self.assertEqual((code, out), (1, None))
+        self.assertIn("no server", err)
+        # The running worker is not taken for one that exited.
+        self.assertEqual(self.task(1).get("status"), "running")
+        self.assertEqual(self.events(), [])
+
+
+class Once(TickCase):
+    """Each occurrence of an event is told once; an answer or a change makes the next one new."""
+
+    def dialog(self, **term):
+        self.hc(terminals={"f1": dict({"name": "t1-t1", "argv": [], "cwd": None, "parent": None, "notify": False,
+                                       "state": "live", "status": "blocked", "kind": "permission", "msg": "Run ls?",
+                                       "turn": 0}, **term)})
+
+    def test_a_dialog_is_told_once_until_it_is_answered(self):
+        self.tasksfile([RUNNING])
+        self.dialog()
+        out = self.tick()
+        self.assertEqual((out["event"], out["inbox"]), ("dialog", "permission"))
+        self.assertIn("Run ls?", out["say"])
+        self.assertEqual(self.tick(), {"state": "idle"})
+        # Another task's question in the one inbox slot does not bring it back.
+        write(self.inbox, json.dumps({"event": "ready", "task": "T2", "kind": "merge", "say": "x", "time": "x"}))
+        self.assertEqual(self.tick(), {"state": "idle"})
+        self.assertEqual(self.e.hsk("resume", self.tasks)[0], 0)
+        self.assertEqual(self.tick()["event"], "dialog")
+
+    def test_the_same_dialog_later_is_a_new_one(self):
+        self.tasksfile([RUNNING])
+        self.dialog()
+        self.assertEqual(self.tick()["event"], "dialog")
+        self.dialog(status="working")
+        self.assertEqual(self.tick(), {"state": "idle"})
+        self.assertFalse(os.path.exists(self.inbox))
+        self.dialog()
+        self.assertEqual(self.tick()["inbox"], "permission")
+
+    def test_an_error_that_stays_is_told_once(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        os.unlink(os.path.join(self.e.bin, "hc"))
+        write(os.path.join(self.e.bin, "hc"), "#!/bin/sh\necho no >&2\nexit 1\n", 0o755)
+        out = self.tick()
+        self.assertEqual((out["event"], out["inbox"]), ("error", "error"))
+        logged = len(self.events())
+        out = self.tick()
+        self.assertEqual((out["event"], out["repeated"]), ("error", True))
+        self.assertNotIn("inbox", out)
+        self.assertEqual([e.get("step") for e in self.events()[logged:] if e.get("step")], [])
+
+    def test_a_new_head_asks_to_merge_again(self):
+        self.tasksfile([waiting(1, "done") + " · merge ask"])
+        self.pr_records({1: dict(contexts=self.green(), reviewDecision="APPROVED")})
+        self.assertEqual(self.tick()["inbox"], "merge")
+        self.set_sidecar(1, expect_new_head=True)
+        self.pr_records({1: dict(contexts=self.green(), reviewDecision="APPROVED", headRefOid=NEW_SHA)})
+        self.assertEqual(self.tick()["inbox"], "merge")
+
+
+class NoReport(TickCase):
+    """A worker that never reports is nudged once and then goes down the ladder, as under hsk wait."""
+
+    def worker(self, ago=5, turn=1, line=RUNNING, **sidecar):
+        self.tasksfile([line])
+        self.live_worker("done")
+        os.unlink(os.path.join(self.handoffs, ".T1.report"))
+        write(os.path.join(self.handoffs, ".T1.wait.json"),
+              json.dumps({"kind": "report", "turn": 0, "since_ts": time.time() - ago}))
+        self.turn(turn)
+
+    def turn(self, n, status="done"):
+        with open(self.hc_state) as f:
+            s = json.load(f)
+        s["terminals"]["f1"].update(turn=n, status=status)
+        write(self.hc_state, json.dumps(s))
+
+    def sent(self):
+        with open(self.hc_state) as f:
+            return [r["argv"] for r in json.load(f).get("log", []) if r["argv"][:1] == ["send"]]
+
+    def triaged(self):
+        """The class the ladder's triage gives: brief blocks the task."""
+        self.hc(rules=[{"on": "run", "name": "triage", "status": "done", "turn_add": 1, "write": [
+            [os.path.join(self.handoffs, "T1-triage.md"), "class: brief\nthe brief is wrong\n"],
+            [os.path.join(self.handoffs, ".T1-triage.md.ok"), {}]]}])
+
+    def test_a_silent_worker_is_nudged_once_then_triaged(self):
+        self.worker()
+        self.triaged()
+        self.assertEqual(self.tick(), {"state": "idle"})
+        self.assertEqual(len(self.sent()), 1)
+        self.assertIn("No report received", self.sent()[0][-1])
+        self.assertEqual(self.tick(), {"state": "idle"})  # the nudge's own turn has not ended
+        self.turn(2)
+        out = self.tick()
+        self.assertEqual((out["step"], out["event"]), ("triage", "blocked"), out)
+        self.assertIn("the brief is wrong", out["say"])
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_a_worker_past_its_time_is_triaged(self):
+        self.worker(ago=61 * 60, turn=0)
+        self.triaged()
+        self.turn(0, "working")
+        self.assertEqual(self.tick()["step"], "triage")
+        self.assertEqual([l["result"] for l in self.ledger() if l.get("role") == "worker"], ["timeout"])
+
+    def test_a_silent_fix_round_blocks_without_triage(self):
+        self.worker(line=RUNNING.replace("cmd:true", "pr") + " · pr " + URL % 1)
+        self.set_sidecar(1, stage="fixing", fix_rounds=1)
+        self.tick()
+        self.turn(2)
+        out = self.tick()
+        self.assertEqual((out["step"], out["event"]), ("fix_failed", "blocked"))
+        self.assertIn("ended (silent)", out["say"])
+        self.assertEqual(self.hc_runs(), [])
+
+
+class EventNames(unittest.TestCase):
+    """Every event name the scripts can produce is classified in driver.py, or listed here as one that no tick
+    step returns. A new name fails this test until someone decides who hears of it."""
+
+    ROUTED = {"checks_failed", "feedback_found", "pr_rule_ready"}  # hsk watch's, acted on by on_pr_event
+    NOT_FROM_A_STEP = {
+        "gate_pass", "gate_fail", "exited", "silent", "timeout",  # hcio.wait_report's, read by its callers
+        "triage", "failed", "stale", "dry_run", "dispatching", "review", "skipped",  # other commands and records
+        "person_request",  # a stage_event
+        "none", "pending", "already_watching", "on_ready",  # hsk watch and hsk on-ready by hand
+        "paused", "finished",  # drive's own
+    }
+    RECORDERS = ("log", "log_event", "log_task", "log_attempt", "save_wait")
+
+    def names(self):
+        """Constants given as an `event` in a dict display, a keyword or an item assignment, outside calls
+        that only write events.jsonl."""
+        import ast
+        found = {}
+
+        def constants(node):
+            if isinstance(node, ast.IfExp):
+                return constants(node.body) + constants(node.orelse)
+            return [node.value] if isinstance(node, ast.Constant) and isinstance(node.value, str) else []
+
+        def visit(node, where):
+            if isinstance(node, ast.Call):
+                f = node.func
+                if (f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)) in self.RECORDERS:
+                    return
+                for k in node.keywords:
+                    if k.arg in ("event", "event_"):
+                        found.update((n, where) for n in constants(k.value))
+            elif isinstance(node, ast.Dict):
+                for k, v in zip(node.keys, node.values):
+                    if isinstance(k, ast.Constant) and k.value == "event":
+                        found.update((n, where) for n in constants(v))
+            elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Subscript):
+                k = node.targets[0].slice
+                k = getattr(k, "value", k)  # Python 3.8's Index, or the constant's own value
+                if k == "event" or getattr(k, "value", None) == "event":
+                    found.update((n, where) for n in constants(node.value))
+            elif isinstance(node, ast.FunctionDef) and node.name == "for_person":
+                return
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "for_person":
+                found.update((n, where) for n in constants(node.args[2]))
+            for child in ast.iter_child_nodes(node):
+                visit(child, where)
+        for name in ("driver", "hsk", "watch", "hcio"):
+            with open(os.path.join(os.path.dirname(HSK), name + ".py"), encoding="utf-8") as f:
+                visit(ast.parse(f.read()), name)
+        return found
+
+    def test_every_event_name_is_classified_once(self):
+        import driver
+        groups = [driver.PERSON_EVENTS, driver.NOTICES, driver.RECORD_ONLY, tuple(self.NOT_FROM_A_STEP),
+                  tuple(self.ROUTED)]
+        flat = [n for g in groups for n in g]
+        self.assertEqual(sorted(flat), sorted(set(flat)), "a name is in two groups")
+        found = self.names()
+        self.assertEqual({n: w for n, w in found.items() if n not in flat}, {}, "unclassified event names")
+        self.assertEqual([n for n in flat if n not in found], [], "names nothing produces")
+        for n in ("manual", "no_pr", "escalated", "awaiting_approval"):
+            self.assertIn(n, found)
+
+    def test_a_name_no_one_classified_reaches_the_person(self):
+        case = TickCase("setUp")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.tasksfile([RUNNING])
+        import driver
+        with mock.patch.dict(os.environ, {k: v for k, v in case.e.env.items() if v is not None}, clear=True):
+            line = driver.Tick(case.tasks, None).record("new", "T1", {"event": "brand_new"}, None)
+        self.assertEqual(line["inbox"], "brand_new")
+
+
+class Conflict(DriveCase):
+    """A PR that conflicts with its base branch gets a fix round; only a failed round stops the run."""
+
+    def record(self, **over):
+        return fake_gh.pr(URL % 1, **dict(dict(contexts=self.green(), headRefName="p/T1", headRefOid=SHA,
+                                               mergeStateStatus="DIRTY"), **over))
+
+    def conflicted(self, line=None, **over):
+        self.tasksfile([line or waiting(1)])
+        write(self.gh_state, json.dumps({"prs": {URL % 1: self.record(**over)}}))
+
+    def fixer(self, push=True, exits=False, **after):
+        """The fix round's worker: it pushes a resolved head and reports done, reports with no push, or exits."""
+        writes = [[os.path.join(self.handoffs, "T1.md"), "# T1 handoff\n**Status:** done\n"],
+                  [os.path.join(self.handoffs, ".T1.report"), {"status": "done"}]]
+        if push:
+            rec = self.record(**dict(dict(headRefOid=NEW_SHA, mergeStateStatus="CLEAN",
+                                          reviewDecision="APPROVED"), **after))
+            writes.insert(0, [self.gh_state, json.dumps({"prs": {URL % 1: rec}})])
+        then = {"delay": 0.2, "state": "finished"} if exits else {"delay": 0.2, "status": "done", "turn_add": 1,
+                                                                  "write": writes}
+        self.hc(rules=[{"on": "run", "match": "Fix round", "status": "working", "then": [then]}])
+
+    def toml(self, text):
+        write(os.path.join(self.xdg, "herdr-spec-kit", "gates", "pr.toml"), text)
+
+    def steps(self):
+        return [(e["step"], e.get("event")) for e in self.events() if e.get("by") == "tick"]
+
+    def test_a_resolved_conflict_does_not_stop_the_run(self):
+        self.conflicted(waiting(1) + " · merge ask")
+        self.fixer()
+        out = self.drive()
+        # The next thing the person hears of is the merge.
+        self.assertEqual((out["event"], out["kind"]), ("ready", "merge"), out)
+        self.assertEqual(self.steps(), [("fix", "started"), ("settle", "waiting"),
+                                        ("checks_passed", "checks_passed"), ("ask", "ready")])
+        msg = self.hc_runs()[0]["argv"][-1]
+        for words in ("Fix round 1 of 2", "it conflicts with its base branch main", "merge origin/main into p/T1",
+                      "never a rebase", "Run the project's checks", "push to p/T1 only", "never force-push"):
+            self.assertIn(words, msg)
+        with open(os.path.join(self.handoffs, "T1-gate.tail.log")) as f:
+            self.assertIn("conflicts with main", f.read())
+        self.assertEqual((self.sidecar(1)["fix_rounds"], self.sidecar(1)["head_sha"]), (1, NEW_SHA))
+
+    def test_a_conflict_after_the_task_was_done_is_fixed_too(self):
+        self.conflicted(waiting(1, "done") + " · attempts haiku:low")
+        self.fixer()
+        self.assertEqual(self.tick()["step"], "fix")
+        self.assertEqual(self.task(1).get("attempts"), "haiku:low>haiku:low")
+        # The attempt that made the PR did not fail.
+        self.assertEqual([l["result"] for l in self.ledger() if l.get("role") == "worker"], ["pass"])
+
+    def test_a_round_that_pushed_nothing_stops_the_run(self):
+        self.conflicted()
+        self.fixer(push=False)
+        out = self.drive()
+        self.assertEqual((out["event"], out["task"]), ("blocked", "T1"))
+        self.assertIn("pushed nothing", out["say"])
+        self.assertEqual(self.task(1).get("status"), "blocked")
+
+    def test_a_worker_that_exits_stops_the_run(self):
+        self.conflicted()
+        self.fixer(exits=True)
+        out = self.drive()
+        self.assertEqual((out["event"], out["task"]), ("blocked", "T1"))
+        self.assertIn("fix round 1", out["say"])
+
+    def test_a_conflict_that_outlasts_the_round_cap_stops_the_run(self):
+        self.conflicted()
+        self.set_sidecar(1, stage="checks", head_sha=SHA, fix_rounds=1)
+        self.fixer(mergeStateStatus="DIRTY")
+        out = self.drive()
+        self.assertEqual((out["event"], out["task"]), ("blocked", "T1"))
+        self.assertIn("used its 2 fix rounds", out["say"])
+        self.assertEqual(len(self.hc_runs()), 1)
+
+    def test_on_fail_ask_asks_first(self):
+        self.toml('[checks]\non_fail = "ask"\n')
+        self.conflicted()
+        out = self.drive()
+        self.assertEqual((out["event"], out["kind"]), ("ask", "conflict"))
+        self.assertIn("hsk fix T1 --yes", out["say"])
+        self.assertEqual(self.tick(), {"state": "idle"})  # asked once
+        self.fixer()
+        code, out, err = self.e.hsk("fix", self.tasks, "T1", "--yes")
+        self.assertEqual((code, out["event"]), (0, "started"), err)
+
+    def test_an_approval_a_push_would_clear_asks_first(self):
+        self.toml("[approval]\ncleared_by_push = true\n")
+        self.conflicted(reviewDecision="APPROVED")
+        out = self.drive()
+        self.assertEqual((out["event"], out["kind"]), ("ask", "push_clears_approval"))
+        self.assertIn("conflicts with main", out["say"])
+        self.assertEqual(self.hc_runs(), [])
+
+    def test_a_merge_refused_over_a_conflict_becomes_a_fix_round(self):
+        import driver
+        self.conflicted(waiting(1, "done") + " · merge auto", merge_error="Pull Request is not mergeable")
+        self.set_sidecar(1, stage="done", head_sha=SHA, ready_notified_sha=SHA)
+        env = {k: v for k, v in self.e.env.items() if v is not None}
+        with mock.patch.dict(os.environ, env, clear=True):
+            step, ev = driver.Tick(self.tasks, None).on_pr_event(
+                {"event": "ready", "task": "T1", "pr": URL % 1, "sha": SHA, "effective_merge": "auto"})
+            self.assertEqual((step, ev["event"]), ("merge", "conflict"), ev)
+            self.assertNotIn("conflict", driver.PERSON_EVENTS)
+        self.fixer()
+        self.assertEqual(self.tick()["step"], "fix")
 
 
 class PauseStopResume(TickCase):

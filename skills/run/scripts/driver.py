@@ -2,8 +2,8 @@
 event. Standard library only. hsk.py exposes each one as a subcommand.
 
     pr_rule   run the optional pr.md rule once, on a PR whose checks are already green
-    fix       one worker pushes fix commits to the same PR after its checks (or pr.md turn) failed,
-              within a round cap, and never on an approved PR a push would clear without --yes
+    fix       one worker pushes fix commits to the same PR after its checks (or pr.md turn) failed or
+              it conflicted with its base branch, within a round cap, and never on an approved PR a push would clear without --yes
     merge     the only way the kit merges: refuses `never` and `ask` without --yes, re-checks the PR on the
               forge (open, head = the watched green SHA, [checks], [approval], [merge] when), then enqueues
               on a merge-queue branch or runs gh pr merge --<method> --match-head-commit <sha>
@@ -13,6 +13,8 @@ event. Standard library only. hsk.py exposes each one as a subcommand.
               merge, waiting on an open PR, pending only with no PR at all
     tick      look at the run once (live workers, open PRs), take one deterministic step, record it and exit;
               inside Herdr or outside it (cron, a systemd --user timer), so no coordinator session has to stay up
+    drive     the tick step in a loop, holding the tick lock for its whole life; returns on an event for the
+              person (once per occurrence), a finished run or a pause
 
 The helpers (launch, restore, task-line writes) live in hsk.py; hsk.py registers itself as the module
 `hsk` before it imports this one, so both share one copy.
@@ -20,6 +22,7 @@ The helpers (launch, restore, task-line writes) live in hsk.py; hsk.py registers
 
 import contextlib
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -579,6 +582,17 @@ def fix(path, tid, cfg, yes=False, note=None, request=None):
             rules = ("Address the review feedback, then commit and push to %s only, the PR's own branch. You may "
                      "reply to a review thread. Never resolve a human's thread (do not resolve any thread on this "
                      "round).%s Never review or merge the PR, and never force-push." % (branch, body))
+    elif event.get("event") == "conflict":
+        base = event.get("base") or snap.get("base_ref") or "the PR's base branch"
+        if attempt_count(t) > 0 and w.get("cost_recorded_attempt") != attempt_count(t):
+            write_cost(path, tid, w, "pass")  # another merge caused it, not this attempt
+        hsk.write_text(tail, "Merge conflict: %s at %s conflicts with %s.\n" % (pr, sha, base))
+        what = "it conflicts with its base branch %s" % base
+        rules = ("Resolve the conflict: git fetch origin, then merge origin/%s into %s (a merge commit, never a "
+                 "rebase). Keep what both sides meant; do not drop either side's change to make the conflict go "
+                 "away. Run the project's checks on the result and fix what the merge broke, then commit and push "
+                 "to %s only, the PR's own branch. If the two sides cannot both hold, report blocked and say why. "
+                 "Never comment on, review or merge the PR, and never force-push." % (base, branch, branch))
     elif event.get("event") == "pr_rule_failed":
         what = "its pr.md rule failed (%s)" % event.get("why")
     else:
@@ -927,7 +941,6 @@ def task_over_budget(path, tid, cfg, ev):
 def fingerprint(tf):
     """What idle counts as a change: each task's segments, a live worker's turn, the watcher's PR snapshot and
     merge-commit rollup keys."""
-    import hashlib
     parts = []
     for t in tf.tasks():
         w = watch.read_sidecar(tf, t)
@@ -961,14 +974,16 @@ def idle_for(d, cfg):
 
 # hsk tick.
 
-# Stops that need the person: tick writes them to the run's inbox.
-PERSON_EVENTS = ("blocked", "dialog", "trust", "ask", "closed", "head_moved", "conflict", "main_failed", "no_checks",
-                 "bot_timeout", "dequeued", "pr_stopped", "over_budget", "merge_refused", "error",
-                 "idle")
-# Watcher events whose record is the whole step.
-RECORD_ONLY = ("main_passed", "merged", "checks_passed")
-# Watcher events the coordinator tells the person (their `say` line) without stopping the run.
-NOTICES = ("bot_assessed", "awaiting_approval", "on_ready_failed")
+# Every event a tick step can return is in exactly one of these (tests/test_driver.py, EventNames).
+# Stops that need the person: tick writes them to the run's inbox. So does an event in none of the three.
+PERSON_EVENTS = ("blocked", "dialog", "trust", "ask", "closed", "head_moved", "main_failed", "no_checks",
+                 "bot_timeout", "dequeued", "over_budget", "merge_refused", "error", "idle", "manual", "no_pr")
+# Told to the person (their `say` line), with nothing to answer. `ready` is one under the merge policy `never`;
+# under `ask` it is a question (step `ask`).
+NOTICES = ("bot_assessed", "awaiting_approval", "on_ready_failed", "escalated", "ready")
+# Progress: recorded in events.jsonl, and drive goes on.
+RECORD_ONLY = ("main_passed", "merged", "checks_passed", "started", "retry", "pass", "waiting", "done", "verified",
+               "repo_busy", "fix_pushed", "pr_rule_failed", "conflict", "enqueued", "merge_requested")
 
 
 def inbox_write(key, event, tid, kind, say):
@@ -977,8 +992,36 @@ def inbox_write(key, event, tid, kind, say):
     return entry
 
 
+def occurrence(tf, tid, event, kind, say):
+    """What makes an event the same one as before: its words, and the PR head and attempts of its task."""
+    t = tf.by_id.get(tid)
+    state = [watch.read_sidecar(tf, t).get("head_sha"), t.get("attempts")] if t else None
+    return hashlib.sha1(json.dumps([event, kind, say, state]).encode()).hexdigest()[:16]
+
+
+def told(key, tid):
+    """The occurrences task tid's person was already told of (drive.json)."""
+    return (ledger.read_drive(key).get("told") or {}).get(tid or "") or []
+
+
+def tell(key, tid, occ):
+    d = ledger.read_drive(key).get("told") or {}
+    ledger.write_drive(key, told=dict(d, **{tid or "": (d.get(tid or "") or []) + [occ]}))
+
+
+def untell(key, tid):
+    d = ledger.read_drive(key).get("told") or {}
+    if (tid or "") in d:
+        ledger.write_drive(key, told={k: v for k, v in d.items() if k != (tid or "")} or None)
+
+
 def inbox_clear(key, tid=None):
-    """Remove the inbox entry (only task tid's, when given): the person answered it."""
+    """The person answered: remove the inbox entry, and tell them again of what comes back (only task tid's,
+    when given)."""
+    if tid is None:
+        ledger.write_drive(key, told=None)
+    else:
+        untell(key, tid)
     path = tasks.inbox_path(key)
     d = tasks.read_json(path)
     if d is not None and (tid is None or d.get("task") == tid):
@@ -994,26 +1037,100 @@ def tick(path, cfg):
     if tf.errors:
         raise hsk.Fail("%s has grammar errors; run tasks.py lint" % path)
     ledger.record_run(tf)
+    with tick_lock(tf) as held:
+        return locked_step(path, tf, cfg) if held else {"state": "busy"}
+
+
+@contextlib.contextmanager
+def tick_lock(tf):
+    """Hold plans/.<prefix>.tick.lock; yields False when another tick or drive has it."""
     with open(os.path.join(tf.dir, ".%s.tick.lock" % tf.prefix), "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = True
         except OSError:
-            return {"state": "busy"}
+            held = False
+        yield held
+
+
+def locked_step(path, tf, cfg):
+    """The step tick and drive share; the caller holds the tick lock."""
+    if os.path.exists(pause_path(tf)):
+        return {"state": "paused"}
+    tk = Tick(path, cfg)
+    d = track_change(tf)
+    if d.get("idle"):
+        return {"state": "idle", "stopped": True}
+    gone = idle_for(d, cfg)
+    if gone is not None:
+        ledger.write_drive(tk.key, idle=True)
+        say = ("Nothing in the run has changed for %.0f hours ([run] idle_hours): tick stopped watching it. "
+               "hsk resume %s starts it again." % (gone / 3600, path))
+        return tk.record("idle", None, {"event": "idle", "say": say}, None)
+    line = tk.step()
+    track_change(load_run(path))
+    return line
+
+
+# hsk drive.
+
+DRIVE_INTERVAL = 60.0
+
+
+def drive(path, cfg, interval=DRIVE_INTERVAL):
+    """Repeat the tick step every `interval` seconds until there is something to tell the person, the run is
+    finished or it is paused. Returns the one line to print. Holds the tick lock throughout, so a tick meanwhile says busy; when
+    another tick or drive has the lock, waits for it."""
+    if not interval > 0:
+        raise hsk.Fail("--interval must be more than 0 seconds")
+    while True:
+        tf = load_run(path)
+        with tick_lock(tf) as held:
+            while held:
+                # Without this, an hc that cannot answer reads as "every worker exited" (hcio.state).
+                hsk.hcio.hc("ls", "--json", timeout=30)
+                tf = load_run(path)
+                ledger.record_run(tf)
+                ev = drive_exit(path, tf, locked_step(path, tf, cfg))
+                if ev:
+                    return ev
+                drive_sleep(tf, interval)
         if os.path.exists(pause_path(tf)):
-            return {"state": "paused"}
-        tk = Tick(path, cfg)
-        d = track_change(tf)
-        if d.get("idle"):
-            return {"state": "idle", "stopped": True}
-        gone = idle_for(d, cfg)
-        if gone is not None:
-            ledger.write_drive(tk.key, idle=True)
-            say = ("Nothing in the run has changed for %.0f hours ([run] idle_hours): tick stopped watching it. "
-                   "hsk resume %s starts it again." % (gone / 3600, path))
-            return tk.record("idle", None, {"event": "idle", "say": say}, None)
-        line = tk.step()
-        track_change(load_run(path))
-        return line
+            return {"event": "paused"}
+        drive_sleep(tf, interval)
+
+
+def drive_exit(path, tf, line):
+    """The line drive ends with after this step, or None to go on."""
+    if line["state"] == "paused":
+        return {"event": "paused"}
+    if line["state"] == "complete":
+        return {"event": "finished"}
+    if line.get("stopped"):
+        return {"event": "idle", "task": None, "kind": "idle",
+                "say": "The run stopped being watched after [run] idle_hours without a change. hsk resume %s starts "
+                       "it again." % path}
+    if line.get("inbox"):
+        entry = tasks.read_inbox(tf) or {}
+        return {"event": line["event"], "task": line["task"], "kind": line["inbox"],
+                "say": entry.get("say") or line.get("say") or line["event"]}
+    if line.get("notice"):
+        return {"event": line["event"], "task": line["task"], "kind": "notice", "say": line.get("say") or line["event"]}
+    return None
+
+
+def drive_sleep(tf, seconds):
+    """Sleep `seconds`, or less when the run is paused meanwhile."""
+    end = time.monotonic() + seconds
+    while not os.path.exists(pause_path(tf)):
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(left, max(hsk.hcio.poll(), 0.01)))
+
+
+def dialog_say(tid, term, kind, msg):
+    return "%s's agent %s sits in a %s dialog: %s" % (tid, term, kind or "?", msg or "")
 
 
 class Tick:
@@ -1025,7 +1142,7 @@ class Tick:
     # Looking.
 
     def worker_seen(self, t):
-        """What a running task's agent shows on one look: ("done"|"blocked"|"exited", None), ("dialog", (kind,
+        """What a running task's agent shows on one look: ("done"|"blocked"|"exited"|"silent"|"timeout", None), ("dialog", (kind,
         msg)), ("pr_rule", got) for a finished pr.md turn, or None while it works."""
         tf = self.tf
         if pr_rule_running(tf, t):
@@ -1040,14 +1157,36 @@ class Tick:
         m = hsk.marker_since(hsk.report_marker(tf, t), since)
         if m:
             return ("blocked" if m.get("status") == "blocked" else "done", None)
-        live, s, kind, msg, _ = hsk.hcio.state(term)
+        live, s, kind, msg, turn = hsk.hcio.state(term)
         if not live:
             return ("exited", None)
         if s == "blocked":
-            inbox = tasks.read_inbox(tf) or {}
-            if (inbox.get("event"), inbox.get("task")) == ("dialog", t.id):
-                return None  # already in the inbox
-            return ("dialog", (kind, msg))
+            occ = occurrence(tf, t.id, "dialog", kind, dialog_say(t.id, term, kind, msg))
+            return None if occ in told(self.key, t.id) else ("dialog", (kind, msg))
+        inbox = tasks.read_inbox(tf) or {}
+        if (inbox.get("event"), inbox.get("task")) == ("dialog", t.id):
+            inbox_clear(self.key, t.id)  # someone answered it: the next one is new
+        if since and time.time() >= since + 60 * self.cfg.timeout_minutes():
+            return ("timeout", None)
+        return self.turn_ended(t, term, s, turn, w, since)
+
+    def turn_ended(self, t, term, s, turn, w, since):
+        """A worker whose turn ended with no report, as hsk wait treats one: one nudge, then ("silent", None)."""
+        tf = self.tf
+        if hsk.hcio.busy(t.get("session")):
+            # It waits on a background command of its own: a turn end counts again from the next one.
+            if turn > int(w.get("turn") or 0):
+                hsk.save_wait(tf, t, **dict(w, turn=turn))
+            return None
+        if s not in ("done", "idle") or turn <= int(w.get("turn") or 0):
+            return None
+        m = hsk.marker_since(hsk.report_marker(tf, t), since)
+        if m:  # it landed between the two looks
+            return ("blocked" if m.get("status") == "blocked" else "done", None)
+        if w.get("nudged"):
+            return ("silent", None)
+        before = hsk.hcio.send(term, hsk.report_nudge(tf.obj(t)["tasks"], t.id))
+        hsk.save_wait(tf, t, **dict(w, turn=before, nudged=True))
         return None
 
     def poll_prs(self):
@@ -1077,19 +1216,16 @@ class Tick:
         if what == "done":
             return "settle", hsk.settle(path, tid, self.cfg)
         if what == "blocked":
-            ev = hsk.blocked(path, tid, hsk.read_text(self.tf.handoff_path(t)).strip())
-            ev.setdefault("say", "%s's worker is blocked: read its handoff, then hsk answer %s %s" % (tid, path, tid))
-            return "blocked", ev
+            return "blocked", hsk.blocked(path, tid, hsk.read_text(self.tf.handoff_path(t)).strip())
         if what == "dialog":
             kind, msg = info
             if kind != "permission":
                 hsk.tset(path, tid, status="blocked")
-            return "dialog", {"event": "dialog", "task": tid, "kind": kind, "msg": msg,
-                              "say": "%s's agent %s sits in a %s dialog: %s" % (tid, t.get("term"), kind or "?",
-                                                                               msg or "")}
+            return "dialog", {"event": "dialog", "task": tid, "term": t.get("term"), "kind": kind, "msg": msg}
+        result = {"exited": "exit", "silent": "fail", "timeout": "timeout"}[what]
         if fixing(self.tf, t):
-            return "fix_failed", fix_failed(path, tid, "exited", "exit")
-        return "triage", hsk.triage(path, tid, self.cfg, "exit")
+            return "fix_failed", fix_failed(path, tid, what, result)
+        return "triage", hsk.triage(path, tid, self.cfg, result)
 
     def on_pr_event(self, ev):
         name, tid = ev.get("event"), ev.get("task")
@@ -1099,7 +1235,7 @@ class Tick:
             if r[0] == "event":
                 return "pr_rule_start", r[1]
             return "pr_rule_start", {"event": "started", "task": tid, "term": r[1], "session": r[2]}
-        if name in ("checks_failed", "pr_rule_failed", "feedback_found"):
+        if name in ("checks_failed", "pr_rule_failed", "feedback_found", "conflict"):
             tf, t = hsk.load(path, tid)
             if tasks.pr_toml(tf, t)[0]["checks"]["on_fail"] == "fix":
                 return "fix", fix(path, tid, self.cfg)
@@ -1114,15 +1250,16 @@ class Tick:
                 try:
                     return "merge", merge(path, tid)
                 except hsk.Fail as e:
+                    if self.conflicts(ev.get("pr")):
+                        # Another merge came first: the next poll starts the fix round.
+                        return "merge", {"event": "conflict", "task": tid, "pr": ev.get("pr"), "why": str(e)}
                     return "merge", {"event": "merge_refused", "task": tid, "why": str(e),
                                      "say": "the kit did not merge %s: %s" % (ev.get("pr"), e)}
             if policy == "ask":
                 return "ask", {"event": "ready", "task": tid, "kind": "merge", "pr": ev.get("pr"),
                                "say": "%s%s is ready to merge; on the person's yes, hsk merge %s %s --yes"
                                       % (lowered, ev.get("pr"), path, tid)}
-            if lowered:
-                return "notice", dict(ev, say="%s%s is ready for the person to merge" % (lowered, ev.get("pr")))
-            return "notice", dict(ev)
+            return "notice", dict(ev, say="%s%s is ready for the person to merge" % (lowered, ev.get("pr")))
         if name in RECORD_ONLY:
             return name, dict(ev)
         if name in NOTICES:
@@ -1132,6 +1269,13 @@ class Tick:
                                                                                          ev.get("pr")))
         return name, dict(ev, say=ev.get("say") or "%s: %s on %s needs you" % (tid, name, ev.get("pr")))
 
+    def conflicts(self, pr):
+        """Whether the PR conflicts with its base branch now: the forge may only find out at the merge."""
+        try:
+            return snapshot(pr).get("merge_state") == "DIRTY"
+        except hsk.Fail:
+            return False
+
     def on_next(self):
         """Steps 3 and 4: dispatch a ready task, else verify a merged PR. ("complete"|"idle", None) when neither."""
         tf = tasks.TasksFile(self.path)
@@ -1140,8 +1284,9 @@ class Tick:
             return "idle", nx
         if nx.get("state") == "ready":
             tid = nx["task"]["id"]
-            inbox_clear(self.key, tid)
             ev = hsk.dispatch(self.path, tid, self.cfg)
+            # After it: a start that raises is one error, not a new one on every step.
+            inbox_clear(self.key, tid)
             ev.setdefault("task", tid)
             return "dispatch", ev
         merged = {t.get("pr") for t in tf.tasks() if t.get("pr") and t.get("merged")}
@@ -1209,6 +1354,7 @@ class Tick:
                 step, res = self.on_pr_event(pr_event)
             else:
                 step, res = self.on_next()
+                untell(self.key, None)  # no error this time
                 if res is None:
                     return {"state": step}
                 tid = res.get("task")
@@ -1219,6 +1365,18 @@ class Tick:
 
     def record(self, step, tid, res, pr_event):
         event = res.get("event")
+        line = {"state": "stepped", "step": step, "task": tid, "event": event}
+        if event == "dialog" and not res.get("say"):
+            res = dict(res, say=dialog_say(tid, res.get("term"), res.get("kind"), res.get("msg")))
+        notice = event in NOTICES and step != "ask"
+        for_person = step == "ask" or event not in NOTICES + RECORD_ONLY
+        kind = res.get("kind") if event in ("ask", "ready", "dialog") and res.get("kind") else event
+        say = res.get("say") or "%s: %s" % (tid, res.get("why") or event)
+        if notice or for_person:
+            occ = occurrence(tasks.TasksFile(self.path), tid, event, kind, say)
+            if occ in told(self.key, tid):
+                return dict(line, repeated=True)
+            tell(self.key, tid, occ)
         rec = {"step": step, "event": event}
         if pr_event:
             rec["watch_event"] = pr_event.get("event")
@@ -1226,12 +1384,11 @@ class Tick:
             if res.get(k):
                 rec[k] = res[k] if k != "why" else str(res[k]).splitlines()[0][:200]
         log(self.key, tid, by="tick", **rec)
-        line = {"state": "stepped", "step": step, "task": tid, "event": event}
-        if (event in PERSON_EVENTS or step == "ask") and step != "notice":
-            kind = res.get("kind") if event in ("ask", "ready", "dialog") and res.get("kind") else event
-            say = res.get("say") or "%s: %s" % (tid, res.get("why") or event)
+        if for_person:
             inbox_write(self.key, event, tid, kind, say)
             line["inbox"] = kind
+        elif notice:
+            line["notice"] = event
         if res.get("say"):
             line["say"] = res["say"]
         if step == "idle":

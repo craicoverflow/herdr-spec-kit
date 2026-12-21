@@ -20,6 +20,7 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk fix <tasks-file> T<n> [--yes] [--note <text> | --request <text>]  one fix or person-requested change round on a PR
     hsk merge <tasks-file> T<n> [--yes]             re-check a ready PR on the forge, then merge or enqueue it
     hsk tick <tasks-file>                           one step of the run (inside Herdr or from cron), then exit
+    hsk drive <tasks-file> [--interval SECONDS]     step the run until the person is needed, it is finished or paused
     hsk report <tasks-file>                         the whole run as one JSON line; read-only (report.py)
     hsk runs                                        every known run as one JSON line; read-only
 
@@ -565,6 +566,8 @@ def blocked(path, tid, why, kept=True, **extra):
         ev.update(branch_note(tf, t))
     else:
         ev.update(restore(path, tid))
+    # On one line, since the board prints it: the reason first, then where the branch is left.
+    ev["say"] = " ".join(("%s is blocked: %s %s" % (tid, why, ev.get("say") or "")).split())
     return ev
 
 
@@ -900,6 +903,11 @@ def budget_check(tf, t, cfg):
     return check
 
 
+def report_nudge(tasks_file, tid):
+    return ("No report received. Write your handoff and run python3 \"$HSK\" finish %s %s --status done|blocked "
+            "< <handoff file>, then end your turn." % (tasks_file, tid))
+
+
 def wait_check(tf, t, cfg):
     """hsk wait's check hook: the task's own over-budget check, when its brief has a budget."""
     return budget_check(tf, t, cfg) or (lambda: None)
@@ -938,8 +946,7 @@ def cmd_wait(a, cfg):
             if m.get("status") == "blocked":
                 return {"event": "blocked", "why": read_text(o["handoff"]).strip()}
             return {"event": "done"}
-        nudge = ("No report received. Write your handoff and run python3 \"$HSK\" finish %s %s --status done|blocked "
-                 "< <handoff file>, then end your turn." % (o["tasks"], t.id))
+        nudge = report_nudge(o["tasks"], t.id)
     r = hcio.wait_report(term, deadline, w.get("turn", 0), report, nudge, wait_check(tf, t, cfg),
                          busy_key=o.get("session"))
     ev = r["event"]
@@ -1140,6 +1147,8 @@ def escalate(path, tid, cfg, cls, triage_path):
                  **{"from": tier, "to": tasks.TIERS[tasks.TIERS.index(tier) + 1]})
     if res.get("event") == "started":
         res["event"] = "escalated"
+        res["say"] = " ".join(["%s moved up from %s to %s (%s)." % (tid, tier, res["attempt"], cls)]
+                              + ([res["say"]] if res.get("say") else []))
     return res
 
 
@@ -1169,7 +1178,10 @@ def cmd_escalate(a, cfg):
 
 
 def cmd_settle(a, cfg):
-    out(settle(a.file, a.id, cfg, a.gate_result, a.timeout))
+    ev = settle(a.file, a.id, cfg, a.gate_result, a.timeout)
+    if a.gate_result:
+        driver.inbox_clear(run_key(tasks.TasksFile(a.file)), a.id)
+    out(ev)
     return 0
 
 
@@ -1199,7 +1211,8 @@ def settle(path, tid, cfg, gate_result=None, timeout=1800):
         pr = m.group(1) if m else o["pr"]
         if not pr:
             tset(path, tid, status="waiting")
-            return dict({"event": "waiting", "task": tid, "why": "the handoff names no PR"}, **branch_note(tf, t))
+            return for_person(tf, t, "no_pr", "the handoff names no PR",
+                              "%s's worker reported done, but its handoff names no PR. What should it do?" % tid)
         # The worker ends at the push: no LLM waits on CI. `hsk watch` follows the PR, and the cost
         # line is written when its checks settle, so first-try pass rates stay honest.
         # A linted `gate pr` task is the last of its group, so ending the terminal is safe.
@@ -1219,8 +1232,15 @@ def settle(path, tid, cfg, gate_result=None, timeout=1800):
             res["worktree"] = o["worktree"]
         return res
     tset(path, tid, status="waiting")
-    return dict({"event": "waiting", "task": tid, "why": "manual gate: the person confirms it passed"},
-                **branch_note(tf, t))
+    return for_person(tf, t, "manual", "manual gate: the person confirms it passed",
+                      "%s's worker reported done, and its gate is yours to check: did it pass?" % tid)
+
+
+def for_person(tf, t, event, why, question):
+    """A settled task that waits on the person, with where its branch is left."""
+    note = branch_note(tf, t)
+    note["say"] = " ".join(x for x in (question, note.get("say")) if x)
+    return dict({"event": event, "task": t.id, "why": why}, **note)
 
 
 def cmd_watch(a, cfg):
@@ -1274,6 +1294,11 @@ def cmd_runs(a, cfg):
 
 def cmd_tick(a, cfg):
     out(driver.tick(a.file, cfg))
+    return 0
+
+
+def cmd_drive(a, cfg):
+    out(driver.drive(a.file, cfg, a.interval))
     return 0
 
 
@@ -2213,6 +2238,12 @@ def parser():
                                     "record it and exit; works outside Herdr (cron, a timer)")
     s.add_argument("file")
     s.set_defaults(fn=cmd_tick)
+    s = sub.add_parser("drive", help="repeat the tick step until an event needs the person, the run is finished or "
+                                     "it is paused; prints one line; needs no model, so run it in the background")
+    s.add_argument("file")
+    s.add_argument("--interval", type=float, default=driver.DRIVE_INTERVAL, metavar="SECONDS",
+                   help="seconds between steps (default 60)")
+    s.set_defaults(fn=cmd_drive)
     for name, fn, h in (("pause", cmd_pause, "pause the run: tick and drive do nothing until resume"),
                         ("stop", cmd_stop, "pause, end the run's live agents, block running tasks, restore "
                                            "branches; with a task ID, end only that task's agent and block it")):

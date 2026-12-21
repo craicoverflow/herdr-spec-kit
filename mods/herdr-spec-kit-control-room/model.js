@@ -445,6 +445,7 @@ export function ticker(events = []) {
 
 export const NOT_RUNNING = "Start the coordinator to act on this run.";
 export const GO_ON = "Continue the run.";
+export const UNFOLLOWED = "start the coordinator to go on with the run";
 
 /** The hsk command that does `item`, or null for one the coordinator must judge. */
 export function command({ kind, task }, tasksFile) {
@@ -454,7 +455,7 @@ export function command({ kind, task }, tasksFile) {
   return null;
 }
 
-/** Does `item` with hsk: {at} when it went, else {error}. `run` takes a command and gives its JSON (null
+/** Does `item` with hsk: {at} when it went (and `unfollowed` when no coordinator goes on from it), else {error}. `run` takes a command and gives its JSON (null
  *  where the kit is not installed). After anything but a stop there is work to follow, so `tell` types
  *  GO_ON to the coordinator; it is null while none listens. */
 export async function perform(run, item, { tasksFile, tell = null }, now = Date.now) {
@@ -468,7 +469,7 @@ export async function perform(run, item, { tasksFile, tell = null }, now = Date.
       const told = await tell(GO_ON);
       if (told.error) return { error: `the coordinator was not told to go on: ${told.error}` };
     }
-    return { at: now() };
+    return { at: now(), ...(item.kind !== "stop" && !tell ? { unfollowed: true } : {}) };
   } catch (e) {
     return { error: String(e?.message ?? e) };
   }
