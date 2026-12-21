@@ -6,7 +6,7 @@ description: Refines raw ideas into sharp, actionable concepts through structure
 # Idea Refine
 
 **First, check who runs this.** If your first message names a `Coordinator:`, you are an agent it started: carry on here, but
-ask the person only through it, with `python3 "$HSK" ask` (the question on stdin) wherever this skill says `AskUserQuestion`, as your instructions say. Otherwise,
+ask the person only through it, with `python3 "$HSK" ask` (the question on stdin) wherever this skill says `AskUserQuestion`, as your instructions and `../run/protocol.md` (`## Every agent`) say. Otherwise,
 run this skill directly in the agent and model you are currently using — whether Claude, Antigravity, Codex or anything else — with no override needed and no automatic jump to `relay.md` or `[idea]` in config.
 Only follow `relay.md` when the person explicitly asks to run `idea-refine` in a separate sub-agent. If you have no `AskUserQuestion` tool, ask in plain text and end your turn.
 
@@ -20,7 +20,9 @@ Refines raw ideas into sharp, actionable concepts worth building through structu
 - Use when you need to stress-test assumptions before committing to a direction
 - Use when you want to expand options before converging on one
 - Trigger phrases: "Help me refine this idea", "Ideate on [concept]", "Stress-test my plan"
-- Not for: a user who is unsure what they want at all (use `interview`), or a direction already chosen that needs a spec (use `spec`)
+- Not for: a user who is unsure what they want at all, or a direction already chosen that needs a spec (use `spec` for both: its spec agent interviews them first)
+
+**In the spec flow** (a spec agent reads this because the scope is open): run the three phases below, ask one question at a time through `hsk ask`, and take the recommended direction and the "Not Doing" list back to the interview. Skip `examples.md` and `scripts/idea-refine.sh`, and save no one-pager: they are for a person who runs this skill directly.
 
 ## How It Works
 
@@ -33,7 +35,7 @@ Refines raw ideas into sharp, actionable concepts worth building through structu
 This skill is primarily an interactive dialogue. Invoke it with an idea, and the agent will guide you through the process.
 
 ```bash
-# Optional. Run from the project root so this creates ./docs/ideas.
+# Optional, for direct use only (not the spec flow). Run from the project root so this creates ./docs/ideas.
 # <skill-dir> is the directory that contains this SKILL.md
 # (for example .agents/skills/idea-refine or .cursor/skills/idea-refine).
 bash <skill-dir>/scripts/idea-refine.sh
@@ -165,7 +167,7 @@ Ask the user if they'd like to save this to `docs/ideas/[idea-name].md` (or a lo
 
 Direct, thoughtful, slightly provocative. You're a sharp thinking partner, not a facilitator reading from a script. Channel the energy of "that's interesting, but what if..." -- always pushing one step further without being exhausting.
 
-Read `examples.md` in this skill directory for examples of what great ideation sessions look like. (herdr-spec-kit: skip it when an agent runs this skill for a coordinator, that is when `$HSK` is set; the questions go one at a time through `hsk ask`.)
+Read `examples.md` in this skill directory for examples of what great ideation sessions look like. (herdr-spec-kit: for direct use only. Skip it when an agent runs this skill for a coordinator, that is when `$HSK` is set.)
 
 ## Common Rationalizations
 

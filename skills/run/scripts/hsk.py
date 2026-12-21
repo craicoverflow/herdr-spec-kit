@@ -1558,8 +1558,7 @@ def cmd_agent_start(a, cfg):
         spec_model, spec_effort = spec_override(os.path.join(folder, "specs", "%s-spec.md" % key), a.role)
         model, effort = model or spec_model, effort or spec_effort
     if a.role == "spec":
-        # The interview's first question recommends this effort, and the level then sets its depth
-        # (agent.md, Effort). Same precedence as base_argv: --effort, the brief, then config.
+        # The interview's first question recommends the depth of this name (agent.md, Depth). Same precedence as base_argv: --effort, the brief, then config.
         prompt += " Launch effort: %s." % (a.effort or effort or cfg.role_model("spec")[1])
     r = make_argv(cfg, a.role, key, prompt, model=a.model or model, effort=a.effort or effort, drafts=drafts,
                   register=not a.dry_run, dry_run=a.dry_run)

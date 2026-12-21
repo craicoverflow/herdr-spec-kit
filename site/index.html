@@ -779,7 +779,7 @@ h2 {
   margin-bottom: 8px;
 }
 
-/* Section 2: 8 Skills Bento Grid (No ls -l rows!) */
+/* Section 2: Skills Bento Grid (No ls -l rows!) */
 .filter-bar {
   margin-top: 28px;
   display: flex;
@@ -1856,14 +1856,14 @@ footer {
   <!-- SECTION 2: SKILLS -->
   <section class="wrap section-divider" id="skills" aria-labelledby="skills-heading">
     <span class="kicker sky">Agent Skills Standard</span>
-    <h2 id="skills-heading">Eight skills, right-sized by role.</h2>
+    <h2 id="skills-heading">Seven skills, right-sized by role.</h2>
     <p class="section-lead">
       One provider-neutral <code>skills/&lt;name&gt;/SKILL.md</code> bundle packaged via thin manifests for Claude Code, Codex, Antigravity, and Mistral Vibe (or copied for DeepSeek). In Claude Code they namespace as <code>/herdr-spec-kit:&lt;skill&gt;</code> (avoiding <code>/config</code>). Skills call each other by short name; mechanics live in Python scripts.
     </p>
 
     <div class="filter-bar" role="group" aria-label="Filter skills by phase">
-      <button type="button" class="filter-chip" data-filter="all" aria-pressed="true">All skills (8)</button>
-      <button type="button" class="filter-chip" data-filter="step1" aria-pressed="false">Step 1 · Spec &amp; Review</button>
+      <button type="button" class="filter-chip" data-filter="all" aria-pressed="true">All skills (7)</button>
+      <button type="button" class="filter-chip" data-filter="step1" aria-pressed="false">Step 1 · Spec</button>
       <button type="button" class="filter-chip" data-filter="step2" aria-pressed="false">Step 2 · Plan</button>
       <button type="button" class="filter-chip" data-filter="step3" aria-pressed="false">Step 3 · Run &amp; Build</button>
       <button type="button" class="filter-chip" data-filter="any" aria-pressed="false">Any phase</button>
@@ -2381,7 +2381,7 @@ footer {
         { label: '└─ review-2-agy (pane)', dot: 'done' }
       ],
       lines: [
-        ['t-user', '> /herdr-spec-kit:interview add token-bucket rate limiting per API key'],
+        ['t-user', '> /herdr-spec-kit:spec add token-bucket rate limiting per API key'],
         ['t-sys', 'hsk agent start --role spec --run rate-limit → opus:medium (1h cache)'],
         ['t-relay', 'spec agent asks: "Should burst limits be shared per tenant or isolated per API key?"'],
         ['t-user', '> isolated per API key, with 429 Retry-After headers'],
@@ -2499,9 +2499,9 @@ footer {
     {
       num: '01',
       name: 'Interview',
-      cmd: ':interview → :spec',
+      cmd: ':spec',
       title: 'One question at a time, relayed verbatim',
-      desc: 'The front door hands your rough ask to the spec agent (default Opus at medium effort). Its first question is how deep to go: `low` to `max`, recommending the launch effort. `medium` is one question at a time; `high` and up ask in rounds against a ten-area checklist. Each question goes out via `hsk ask` in a quoted heredoc and the agent ends its turn. Your coordinator shows it word for word and forwards your exact reply via `hsk agent reply`.',
+      desc: '`spec` is the front door: it hands your rough ask to one spec agent (default Opus at medium effort). Its first question is how deep to go: `low` to `max`, recommending the depth that matches its effort. `medium` is one question at a time; `high` and up ask in rounds against a ten-area checklist. Each question goes out via `hsk ask` in a quoted heredoc and the agent ends its turn. Your coordinator shows it word for word and forwards your exact reply via `hsk agent reply`.',
       facts: [['Default model', 'opus:medium'], ['Depth', 'low · medium · high · xhigh · max'], ['Channel', 'hsk ask / reply']],
       ioHead: 'Draft relay mechanics (.drafts/)',
       ioBody: `spec agent  ──▶ asks first: how deep? (low … max, depth recorded in the spec)\nspec agent  ──▶ hsk ask <<'HSK_END' (writes <key>-ask.md & ends turn)\ncoordinator ──▶ hsk agent wait (wakes once, relays verbatim to you)\nyou         ──▶ answer in your own coordinator session\ncoordinator ──▶ hsk agent reply --wait (sends your unedited words)`
@@ -2509,7 +2509,7 @@ footer {
     {
       num: '02',
       name: 'Spec & Review',
-      cmd: ':spec · :review',
+      cmd: ':spec',
       title: 'Up to two fresh-context review rounds',
       desc: 'After drafting the spec and matching any domain `profiles/*.md` tags, the spec agent launches up to two fresh reviewers (`[[review.rounds]]` can assign a different CLI/model family per round). It marks every finding accept or reject before editing; disputed blockers are shown to you. `hsk approve spec` sets `status: approved` only on your explicit yes.',
       facts: [['Max rounds', '2 (+ targeted check)'], ['Review tools', 'Bash,Read,Glob,Grep,ToolSearch'], ['Ledger', 'freeze phase=spec']],
@@ -2579,14 +2579,13 @@ footer {
   wireTablistArrows(stageTablist, selectStage);
   selectStage(0);
 
-  /* ---------- Section 2: 8 Skills Bento Grid ---------- */
+  /* ---------- Section 2: Skills Bento Grid ---------- */
   const SKILLS = [
-    { name: 'interview', group: 'step1', step: 'Step 1', meta: 'front door', desc: 'Hands your ask to spec, whose spec agent first asks how deep to go (low to max), then interviews you one question at a time or in rounds through your own session until intent is clear.' },
-    { name: 'spec', group: 'step1', step: 'Step 1', meta: 'opus:medium · 1h', desc: 'Dispatches one spec agent to interview you at the depth you pick, write the spec (including how you will know it worked live), and run up to two review rounds. Approved only on your explicit yes.' },
-    { name: 'review', group: 'step1', step: 'Step 1 / 2', meta: 'read-only · 5m', desc: 'Fresh-context spec review, or plan review in plan mode (round 1 also checks task tier sizing). Blockers and suggestions; never edits.' },
+    { name: 'spec', group: 'step1', step: 'Step 1', meta: 'opus:medium · 1h', desc: 'The front door, for a vague ask too. Dispatches one spec agent to interview you at the depth you pick, one question at a time or in rounds, write the spec (including how you will know it worked live), and run up to two review rounds. Approved only on your explicit yes.' },
     { name: 'plan', group: 'step2', step: 'Step 2', meta: 'sonnet:high · 1h', desc: 'Writes a thin plan, linted tasks file, and one stand-alone brief per task (plus optional outside-repo test baseline). Asks who may merge each PR and proposes check cards for live verification. Dispatches no task.' },
     { name: 'run', group: 'step3', step: 'Step 3', meta: 'coordinator', desc: 'Runs in whichever agent and model you are using (warns once if heavy, never blocks). Dispatches each task serially as an ephemeral sub-agent, runs gates and the retry/triage ladder, watches PRs, merges, and verifies.' },
     { name: 'build', group: 'step3', step: 'Step 3', meta: 'worker contract', desc: 'What each task worker follows inside its worktree: thin slices, tests first, clean working tree, and a concise handoff note via hsk finish.' },
+    { name: 'review', group: 'any', step: 'Used by spec & plan', meta: 'no edit tools · 5m', desc: 'Not a step you run: the mode the spec agent and the planner use for a fresh-context review of a spec or plan (round 1 of a plan also checks task tier sizing). Blockers and suggestions; never edits.' },
     { name: 'idea-refine', group: 'any', step: 'Any phase', meta: 'MIT · agent-skills', desc: 'Refines a vague idea through divergent and convergent thinking in whatever agent and model you are using (sub-agent relay is opt-in). Adapted from Addy Osmani’s agent-skills.' },
     { name: 'config', group: 'any', step: 'Any phase', meta: 'config.toml', desc: 'Edits local ~/.config/herdr-spec-kit/config.toml: tier models, coordinator/planner/spec model and effort, reviewer argv, lean flags, check-card KB, and timeouts — guided or key = value.' }
   ];

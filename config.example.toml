@@ -158,8 +158,8 @@ effort = "medium"
 
 # Model and effort for the spec agent that the spec skill starts: it interviews you through the
 # coordinator, then drafts the spec. Passed as `--model` and `--effort`.
-# `effort` sets the agent's thinking, and is the interview depth the agent recommends in its first
-# question.
+# `effort` is how hard the agent thinks. It also sets the interview depth the agent recommends in its
+# first question. You pick the depth there, and that does not change the effort.
 # Default effort when unset: "medium"
 # A person can override these per workflow (`spec=<value>` or `effort=<e>`, syntax above [planner]).
 [spec]

@@ -25,7 +25,7 @@ it. Changing it does not change any spec, plan or task.
 | `triage.model` | Model the `run` skill starts its read-only triage agent on after a second gate failure (`--model`) | `haiku` |
 | `triage.effort` | Effort the triage agent starts with (`--effort`; `[triage] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `medium` |
 | `spec.model` | Default model the `spec` skill starts its spec agent on (`--model`), confirmed at each start; the agent interviews the person through the coordinator, then drafts | `opus` |
-| `spec.effort` | Default effort the spec agent starts with, confirmed at each start (`--effort`; `[spec] effort`): `low`, `medium`, `high`, `xhigh` or `max` | `medium` |
+| `spec.effort` | Default effort the spec agent starts with, confirmed at each start (`--effort`; `[spec] effort`): `low`, `medium`, `high`, `xhigh` or `max`. It also sets the interview depth the agent recommends in its first question; the depth the person picks there does not change the effort | `medium` |
 | `idea.model`, `idea.effort` | Model and effort for an opt-in `idea-refine` sub-agent (`relay.md`, when explicitly requested; by default `idea-refine` runs in your current agent) | `sonnet`, `high` |
 | `review.argv` | Command that starts the reviewer (the prompt is appended last) | `["claude","--model","sonnet","--effort","medium"]`, Sonnet 5.5 at medium; use Opus for a hard or high-stakes spec (or `["agent","--model","gpt-5.6-sol-medium"]` for the Cursor agent CLI) |
 | `profiles.dirs` | Folders searched (recursively) for domain profile files. Unset means `~/.config/herdr-spec-kit/profiles/` and `profiles/` in the current working folder; setting it replaces both; relative entries resolve against the current working folder | unset |

@@ -1267,10 +1267,11 @@ class PhaseAgents(unittest.TestCase):
 
     def test_skills_hand_questions_and_results_to_a_heredoc(self):
         root = os.path.join(os.path.dirname(__file__), "..", "skills")
-        for rel in ("spec/agent.md", "plan/planner.md"):
+        for rel in ("run/protocol.md", "spec/agent.md", "plan/planner.md"):
             with open(os.path.join(root, rel)) as f:
                 text = f.read()
-            self.assertIn("<<'HSK_END'", text, rel)
+            # The heredoc form is in the protocol; the agent files point to it.
+            self.assertIn("<<'HSK_END'" if rel == "run/protocol.md" else "../run/protocol.md", text, rel)
             self.assertNotRegex(text, r"(ask|done)( --blocked)? < (specs|plans|<that)", rel)
             self.assertNotRegex(text, r"Write .*-(ask|result)\.md", rel)
 
