@@ -44,6 +44,8 @@ tiers, the coordinator or the interview depth. The model and effort are still co
 | `spec.depth` | The interview depth the spec agent recommends in its first question: `low`, `medium`, `high`, `xhigh` or `max`. The person chooses there | the `spec.effort` that is set, else `medium` |
 | `idea.model`, `idea.effort` | Model and effort for an opt-in `idea-refine` sub-agent (`relay.md`, when explicitly requested; by default `idea-refine` runs in your current agent) | `sonnet`, `high` |
 | `review.argv` | Command that starts the reviewer (the prompt is appended last) | `["claude","--model","sonnet","--effort","medium"]`, Sonnet 5.5 at medium; use Opus for a hard or high-stakes spec (or `["agent","--model","gpt-5.6-sol-medium"]` for the Cursor agent CLI) |
+| `review.models` | The reviewers you can pick from the control room's Review dropdown: a table of CLI name to a list of entries. A `claude` entry may end in `:<effort>` (`opus:medium`), any effort; any other CLI's entry is its model ID as written. Edit the file directly (see below) | unset: the dropdown shows `Default` only |
+| `review.commands` | A command per CLI for `review.models`, with `{model}` and optionally `{prompt}`, to add a CLI or replace a built-in command. Edit the file directly | unset: built-ins for `claude`, `agy` and `agent` |
 | `profiles.dirs` | Folders searched (recursively) for domain profile files. Unset means `~/.config/herdr-spec-kit/profiles/` and `profiles/` in the current working folder; setting it replaces both; relative entries resolve against the current working folder | unset |
 | `workers.extra_args` | Extra `claude` arguments appended to every worker the `run` skill starts (after `--model`/`--effort`, before the prompt) | `[]` |
 | `workers.code_mode` | Claude Code's experimental Code Mode for workers: `false` never, `"task"` only tasks marked `code on`, `true` every worker except tasks marked `code off`. Needs a one-time opt-in in Claude Code (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude`, pick "Yes, turn on Code Mode") | `false` |
@@ -114,7 +116,7 @@ you write the file.
      `~/.claude.json` for them.
    - `workers.carry_max_pct`: a whole number from `1` to `100`.
    - `workers.carry_max_tokens`: a positive whole number (`> 0`).
-   - `review.rounds`: refused; tell the person to edit the file.
+   - `review.rounds`, `review.models`, `review.commands`: refused; tell the person to edit the file.
    - `lean.connectors`, `lean.exclude_dynamic`, `lean.strict_mcp`, `lean.tools`: `true` or `false`.
      `lean.skill_budget`: a whole number, `0` or more. A per-role `[lean.<role>]` table (a tool list, or the
      coordinator's `[lean.coordinator]`) is not set by this skill: the person edits the file, and you keep it
@@ -170,7 +172,7 @@ effort = "high"
 [review]
 argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 
-# Existing [[review.rounds]] blocks go here, copied unchanged.
+# Existing [review.models], [review.commands] and [[review.rounds]] blocks go here, copied unchanged.
 
 [workers]
 extra_args = []
@@ -220,12 +222,33 @@ header, a key belongs to that table, so writing it lower down would change its m
 Create the folder first with `mkdir -p ~/.config/herdr-spec-kit` (a Bash call). Comments in the file are
 rewritten each time, so keep any notes the person wants in the repo docs, not in this file.
 
+## The review model list
+
+`[review.models]` and `[review.commands]` are not set by this skill either: the person edits the file, and
+you keep both when you write it.
+
+```toml
+[review.models]
+claude = ["sonnet:low", "sonnet:medium", "opus:medium"]
+agy = ["gemini-4-carbon-high", "gemini-4-neon-medium"]
+
+[review.commands]   # only for a CLI with no built-in command, or to replace one
+codex = ["codex", "--no-daemon", "--model", "{model}", "{prompt}"]
+```
+
+- The built-in commands are `claude --model {model}`, `agy --model {model} --prompt-interactive {prompt}` and
+  `agent --model {model}`. Without `{prompt}`, the prompt is last. A `claude` entry's `--effort` is added to
+  an overridden command too.
+- An entry's ID is `<cli>/<entry>` (`claude/sonnet:low`).
+- `Default` in the dropdown is `review.argv` as written, with no effort added.
+- A bad list leaves `Default` only, with the error as the dropdown's tooltip.
+
 ## Red flags
 
 - Writing the file with a shell redirect or `cat`.
 - Setting a key that is not in the table above.
 - Setting an effort key other than `[planner] effort`, `[spec] effort` or `[triage] effort`.
-- Writing the file without the `[[review.rounds]]` or `[lean.<role>]` blocks it had.
+- Writing the file without the `[review.models]`, `[review.commands]`, `[[review.rounds]]` or `[lean.<role>]` blocks it had.
 - Printing a value that looks like a token or key. None should be in this file. If one is there, say so and
   leave it alone.
 - Committing the file, or copying it into the repo.

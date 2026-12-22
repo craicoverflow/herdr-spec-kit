@@ -96,6 +96,11 @@ gate, retry, stop, escalate, pause and resume), so a task may have moved on with
 | Ask for a new task (or a change to a merged PR), or to amend one | `tasks add <file> [--after T<n>] --line "<segments>" --brief <path>` or `tasks amend <file> T<n> [key=value...] [scope="..."]` (both run `lint --plan` and refuse on errors) |
 | `Move T<n> before T<m>.`, `Make T<n> need T<m>.`, or other words that change the order or a dependency | `tasks reorder <file> T<n>` with `--before T<m>` or `--after T<m>`, and/or `--needs "<the whole new list>"` (`none` for no needs), then `--yes --request "<their words>"` (unedited). Tell them its `say`. If their words leave the tasks or the place open, run it without `--yes` first: it changes nothing and prints the new order. Tell them that line and add `--yes` only on their yes |
 | Ask to run the on_ready actions (assign reviewers, post to chat) | `hsk on-ready <file> T<n>`, then tell them its `say` line |
+| `Review T<n>.` | run `hsk review task <file> T<n>` as a background command beside `hsk drive`; when it ends, pass its `say` line to them word for word |
+| `Review T<n> with <id>.` | run `hsk review task <file> T<n> --with <id>` as a background command beside `hsk drive`; when it ends, pass its `say` line to them word for word |
+
+Unlike the control room's other buttons, which run `hsk` directly, its Review button types one of these two
+sentences, so that you start the reviewer.
 
 After each, start `hsk drive` if none is running, except after a pause or a stop of the whole run.
 A refusal exits non-zero: tell the person its line and stop.

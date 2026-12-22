@@ -189,6 +189,22 @@ effort = "medium"
 argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 # argv = ["agent", "--model", "gpt-5.6-sol-medium"]   # the Cursor agent CLI, if installed
 
+# Optional: the reviewers you can pick from the control room's Review dropdown, one list per CLI. An
+# entry's ID is <cli>/<entry> ("claude/sonnet:low"). A claude entry may end in ":<effort>" (any effort);
+# any other CLI's entry is its model ID as written. The dropdown's `Default` is `argv` above, as written.
+# Default when unset: no list, so the dropdown shows `Default` only.
+# The model IDs below are examples: check them against your installed CLIs.
+# [review.models]
+# claude = ["sonnet:low", "sonnet:medium", "opus:medium"]
+# agy = ["gemini-4-carbon-high", "gemini-4-neon-medium"]
+#
+# The command for each CLI in the list. `{model}` is the entry's model; `{prompt}`, at most once and
+# optional, marks where the prompt goes (else it is last). Built in: claude --model {model},
+# agy --model {model} --prompt-interactive {prompt} and agent --model {model}. Add a line for any other
+# CLI, or to replace a built-in one; a claude entry's --effort is still added.
+# [review.commands]
+# codex = ["codex", "--no-daemon", "--model", "{model}", "{prompt}"]
+
 # Optional: a different reviewer for each spec review round. Round N uses the Nth entry, and later
 # rounds reuse the last one. Without entries, every round uses `argv` above. Plan and code reviews
 # ignore them and always use `argv`, so don't put `{prompt}` in `argv`.

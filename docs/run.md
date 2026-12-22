@@ -545,6 +545,28 @@ with a `fail` is accepted: it only shows. In the report:
 A `hsk wait` whose agent was stopped or escalated returns `stale`. `hsk diff <file> T<n>` prints what one
 task changed and changes nothing.
 
+The control room reads a change one file at a time, from local git between two recorded commits:
+
+- `hsk diff <file> T<n> --files` prints one line with `base`, `head`, `files` (path, old path, status, line
+  counts, binary), `foreign_branch` and `why`, the reason when there is nothing to show.
+- `hsk diff <file> T<n> --path <path> --base <sha> --head <sha>` prints that file's patch, at most 5,000 lines,
+  and `truncated` when it was cut.
+
+For a task with a PR this is the whole PR's change on the group's branch, so commits someone else pushed to the
+PR do not show. Without a PR it is the task's own change.
+
+### Reviews the person asks for
+
+`hsk review task <file> T<n> [--with <id>]` runs a whole review: it starts a read-only reviewer as an `hc`
+child with no tab, waits at most 20 minutes (a dialog does not end the wait), ends it, records the outcome
+under the run's `reviews/` folder and prints one line with `say`. `<id>` is an entry of `[review.models]`;
+without it the reviewer is `[review] argv`. It refuses a task that is not done and has no PR, one with no code
+changes, and one whose last review is still running or is done and not closed. A failed review never blocks a
+new one.
+
+The reviewer follows `skills/review/code.md` and hands in with `hsk submit --findings --out <path>`, which
+refuses anything but the JSON described there. `hsk review close <file> T<n> <k>` marks review `<k>` as handled.
+
 ## Ending an agent
 
 `hcio.end`: close its tab or pane if it has one, `hc kill`, `hc wait --timeout 10`, `hc rm` (retried
@@ -573,7 +595,7 @@ It shows:
   no run: those started here, and any other that waits on you. ☰ shows or hides it;
 - the inspector: a click on a task (or the arrow keys) selects it. It shows its state, actions, the worker's
   result and evidence per acceptance criterion, what it needs and what needs it, attempts and last handoff
-  line, with its brief, handoff and diff and the run's spec as tabs. The results are labelled as the worker's
+  line, with its brief, handoff, diff (or Artifact, below) and the run's spec as tabs. The results are labelled as the worker's
   own; a tally of them is on the task's box and beside the question before a merge or a manual gate;
 - task actions, in the inspector: see the table below. Each is a command of the kit that needs no coordinator;
 - the run: `Pause`, `Stop run` (asks first) and, when none runs, `Start coordinator`, which starts one on the run
@@ -588,6 +610,31 @@ It shows:
 - the ticker: the report's last 50 events, newest first. The tick's step record is hidden beside the line it
   repeats.
 
+**Artifact tab.** A task that is `done` or `accepted`, or has a PR, opens on an Artifact tab, which replaces its
+Diff tab: the PR pill, the totals and the changed files, or the handoff when no code changed.
+
+**Review screen.** A file there, or `Open review`, opens a dialog with the file list beside one file's unified
+diff, with old and new line numbers. A file's diff is cut only past 5,000 lines, and the screen says so. A
+binary file is not shown. New commits on the branch show `New changes` with a Reload button; the diff never
+changes under the reader.
+
+**Line comments.** A task is commentable when it has a PR that is not merged, on the group's own branch, and its
+status is `waiting`, `blocked` or `done`. Click a line to comment. Comments are kept in Herdr until sent or
+deleted, and follow their line's text when the head moves. `Send to worker (N)` sends them all as one change
+request through `hsk fix <file> T<n> --request`, and keeps them unless the fix round started. Otherwise the
+screen is read only and says why: `Merged`, `No PR`, `Task accepted`, `The PR is on another branch` or
+`The worker is on it`. Nothing is posted to GitHub.
+
+**Review.** The Artifact tab and the review screen have a `Review` button with a model dropdown: `Default`,
+then `[review.models]` by CLI. A pick is for one review. Unlike every other button, it does not run `hsk`: it
+types `Review T<n>.` or `Review T<n> with <id>.` to the coordinator, and the coordinator starts the reviewer
+with `hsk review task`. It is disabled with no coordinator or no code changes, while a review runs, and while a
+done one is not yet handled. A done review is a card in the needs-you bar (`Open`, `Dismiss`), a failed one
+says why, and one at a permission dialog offers `Show agent`. Findings show under their lines, to edit, drop or
+send with the person's comments. A review never blocks a merge; the Merge confirmation names a running review
+and unsent comments. A kit whose report's `supports` lacks `files` or `review` keeps the Diff tab, or shows no
+Review button.
+
 Keys: arrows walk the graph, `Enter` opens the agent's shell, `Esc` closes the inspector, `f` fits the graph,
 `/` goes to the coordinator's line and `n` to new work. `Open as tab` moves the room from the dialog to a tab.
 
@@ -598,9 +645,10 @@ opens the dialog on that run.
 On another connected machine it runs `hsk` there, the newest one in `~/.claude/plugins/cache`, through
 herdr-core. Nothing is installed on that machine beyond the plugin.
 
-It only reads `hsk runs` and `hsk report`, every 2 seconds while shown, and `hsk diff` and a task's files
-when you open them. What you type in a shell it opens goes to that agent, as
-in any pane. A button runs the kit on the run's machine, with no coordinator and no tokens:
+It reads `hsk runs` and `hsk report` every 2 seconds while shown, `hsk diff` and a task's files when you open
+them, and, while the review screen is open, the report and the file list every 5 seconds. What you type in a shell it opens goes to that agent, as
+in any pane. A button runs the kit on the run's machine, with no coordinator and no tokens (`Review` is the
+exception, above):
 
 | Button | What it does |
 |---|---|
@@ -614,6 +662,8 @@ in any pane. A button runs the kit on the run's machine, with no coordinator and
 | Answer | `hsk answer <file> T3`, your words on stdin |
 | Gate passed, Gate failed (a manual gate; asks first) | `hsk settle <file> T3 --gate-result pass` or `fail` |
 | Request change (an open PR) | `hsk fix <file> T3 --request "<your words>"`; `--yes` only once you confirm that it may clear an approval |
+| Send to worker (review screen) | `hsk fix <file> T3 --request "<the comments>"`, then `hsk review close` if findings were among them |
+| Dismiss (a review) | `hsk review close <file> T3 <k>` |
 | Add to scope (not started) | `tasks.py amend <file> T3 scope="<your words>"` |
 | Run earlier, Run later (not started) | `tasks.py reorder <file> T3 --before T2 --yes` or `--after T4` |
 
