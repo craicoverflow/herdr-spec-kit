@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   sentence, needsRows, rowKey, pruneSent, deliver, command, perform, GO_ON, NOT_RUNNING, wantsYes,
+  mergeWarning,
 } from "../model.js";
 
 const load = (name) => JSON.parse(readFileSync(new URL(`../fixtures/${name}.json`, import.meta.url)));
@@ -243,4 +244,22 @@ test("perform says why it failed: a refusal, no kit, an agent that did not start
   assert.deepEqual([blocked.result, blocked.told], [{ error: "git refused" }, []]);
   const deaf = await doing("retry", { ok: true }, { tell: async () => ({ error: "blocked" }) });
   assert.match(deaf.result.error, /not told to go on: blocked/);
+});
+
+const reviewing = { id: "T1", review: { state: "running" } };
+
+test("mergeWarning is null with nothing under way", () => {
+  for (const task of [undefined, {}, { review: null }, { review: { state: "done" } }, { review: { state: "failed" } }]) {
+    assert.equal(mergeWarning(task), null);
+    assert.equal(mergeWarning(task, 0), null);
+  }
+});
+
+test("mergeWarning names a running review, the unsent comments or both", () => {
+  assert.equal(mergeWarning(reviewing), "a review is still running");
+  assert.equal(mergeWarning({}, 1), "1 comment not sent");
+  assert.equal(mergeWarning({}, 3), "3 comments not sent");
+  assert.equal(mergeWarning(reviewing, 1), "a review is still running · 1 comment not sent");
+  assert.equal(mergeWarning(reviewing, 2), "a review is still running · 2 comments not sent");
+  assert.deepEqual(command({ kind: "merge", task: "T1" }, FILE), ["merge", FILE, "T1", "--yes"]);
 });

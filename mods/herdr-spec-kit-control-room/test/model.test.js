@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   card, graph, diff, matchRun, timeAgo, tabShown, peekable, shellModal, MOD,
   taskActions, taskDocs, taskContext, criteriaTally, moves,
+  reviewCards, hasReviewSupport, hasFilesSupport, localReport,
 } from "../model.js";
 
 const load = (name) => JSON.parse(readFileSync(new URL(`../fixtures/${name}.json`, import.meta.url)));
@@ -298,4 +299,52 @@ test("merge, gate and answer are offered where the report asks for them; words w
   assert.equal(answer.kind, "answer");
   assert.ok(answer.ask);
   assert.deepEqual(kinds({ ...TASK, status: "pending", attempts: [] }, FULL), ["amend"]);
+});
+
+// review.json is a newer kit's report: its run and tasks have keys the FIXTURES above do not.
+const supporting = (r, ...without) =>
+  ({ ...r, run: { ...r.run, supports: r.run.supports.filter((s) => !without.includes(s)) } });
+
+test("the Diff tab goes only from an artifact task on a kit with per-file diffs", () => {
+  const r = load("review");
+  const kinds = (report, task) => taskDocs(report, { ...task, brief: "/b.md", handoff: "/h.md" }).map((d) => d.kind);
+  const tasks = byId(r.tasks);
+  assert.deepEqual(kinds(r, tasks.T2), ["brief", "handoff", "spec"]);
+  assert.deepEqual(kinds(supporting(r, "files"), tasks.T2), ["brief", "handoff", "diff", "spec"]);
+  // No artifact yet, so there is no Artifact tab to take its place.
+  assert.deepEqual(kinds(r, { ...tasks.T1, status: "running" }), ["brief", "handoff", "diff", "spec"]);
+  assert.equal(hasFilesSupport(r), true);
+  assert.equal(hasFilesSupport(supporting(r, "files")), false);
+});
+
+test("a kit without review has no review support and no cards", () => {
+  const r = load("review");
+  assert.equal(hasReviewSupport(r), true);
+  assert.equal(hasReviewSupport(supporting(r, "review")), false);
+  assert.deepEqual(reviewCards(supporting(r, "review")), []);
+  assert.deepEqual(reviewCards(load("mockup")), []); // no supports at all
+  assert.deepEqual(reviewCards({ ...r, v: 2 }), []);
+  assert.deepEqual(reviewCards(null), []);
+});
+
+test("the review fixture has each review state and yields its cards", () => {
+  const r = load("review");
+  assert.equal(r.v, 1);
+  assert.deepEqual(r.tasks.map((t) => t.review?.state ?? null), [null, "done", "running", "failed", null]);
+  const needs = structuredClone(r.needs_you);
+  const done = "T2 · review by opus:medium: 2 blockers, 1 suggestion";
+  const failed = "T4 · review by claude sonnet failed: timed out after 20 minutes";
+  assert.deepEqual(reviewCards(r).map((c) => [c.kind, c.text]), [["review-done", done], ["review-failed", failed]]);
+  assert.deepEqual(reviewCards(r, [{ address: "t99", status: "blocked" }]).map((c) => [c.kind, c.task]),
+    [["review-done", "T2"], ["review-dialog", "T3"], ["review-failed", "T4"]]);
+  assert.deepEqual(r.needs_you, needs);
+  assert.equal(graph(r).nodes.length, 5);
+});
+
+test("another machine's reviewer is found by the name Herdr gives it", () => {
+  const r = localReport(load("review"), "box");
+  const cards = reviewCards(r, [{ address: "box/t99", status: "blocked" }]);
+  assert.equal(cards.find((c) => c.kind === "review-dialog").term, "box/t99");
+  assert.equal(byId(r.tasks).T1.review, null);
+  assert.equal("review" in localReport(load("mockup"), "box").tasks[0], false);
 });

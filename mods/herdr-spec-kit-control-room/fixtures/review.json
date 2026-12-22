@@ -1,0 +1,328 @@
+{
+ "v": 1,
+ "run": {
+  "key": "demo",
+  "title": "Demo run",
+  "tasks_file": "/tmp/example/demo/plans/demo-tasks.md",
+  "spec": "/tmp/example/demo/specs/demo-spec.md",
+  "paused": false,
+  "pause_why": null,
+  "cost": 0.5,
+  "coordinator": {
+   "term": "t1",
+   "window_open": true
+  },
+  "live": true,
+  "changed_at": "2026-01-05T10:18:00Z",
+  "finished_at": null,
+  "supports": [
+   "retry",
+   "stop",
+   "escalate",
+   "diff",
+   "merge",
+   "fix",
+   "answer",
+   "gate",
+   "request",
+   "amend",
+   "reorder",
+   "pause",
+   "coordinator",
+   "files",
+   "review"
+  ],
+  "review_models": [
+   {
+    "id": "claude/sonnet:low",
+    "cli": "claude",
+    "label": "sonnet:low"
+   },
+   {
+    "id": "claude/opus:medium",
+    "cli": "claude",
+    "label": "opus:medium"
+   },
+   {
+    "id": "agy/gemini-4-carbon-high",
+    "cli": "agy",
+    "label": "gemini-4-carbon-high"
+   }
+  ],
+  "review_models_error": null
+ },
+ "groups": [
+  {
+   "worker": "W1",
+   "worktree": "/tmp/example/worktrees/demo-W1",
+   "branch": "demo/T1",
+   "pr": "https://github.com/example/repo/pull/87",
+   "pr_number": 87,
+   "pr_state": "done"
+  }
+ ],
+ "tasks": [
+  {
+   "id": "T1",
+   "title": "Example task 1",
+   "summary": "Adds the example change for task 1.",
+   "tier": "haiku",
+   "effort": "low",
+   "status": "done",
+   "worker": "W1",
+   "needs": [],
+   "pr": null,
+   "pr_number": null,
+   "pr_state": null,
+   "merge": "never",
+   "merged": null,
+   "verified": null,
+   "term": null,
+   "started": "2026-01-05T10:01:00Z",
+   "ctx_pct": null,
+   "cost": 0.02,
+   "waiting_on": null,
+   "triage": null,
+   "attempts": [
+    {
+     "tier": "haiku",
+     "effort": "low",
+     "result": "pass",
+     "cost": 0.02,
+     "started": "2026-01-05T10:01:00Z",
+     "ended": "2026-01-05T10:04:00Z",
+     "triage": null
+    }
+   ],
+   "last_handoff_line": null,
+   "criteria": [],
+   "review": null
+  },
+  {
+   "id": "T2",
+   "title": "Example task 2",
+   "summary": "Adds the example change for task 2.",
+   "tier": "haiku",
+   "effort": "low",
+   "status": "done",
+   "worker": "W1",
+   "needs": [],
+   "pr": "https://github.com/example/repo/pull/87",
+   "pr_number": 87,
+   "pr_state": "done",
+   "merge": "ask",
+   "merged": null,
+   "verified": null,
+   "term": null,
+   "started": "2026-01-05T10:01:00Z",
+   "ctx_pct": null,
+   "cost": 0.02,
+   "waiting_on": null,
+   "triage": null,
+   "attempts": [
+    {
+     "tier": "haiku",
+     "effort": "low",
+     "result": "pass",
+     "cost": 0.02,
+     "started": "2026-01-05T10:01:00Z",
+     "ended": "2026-01-05T10:04:00Z",
+     "triage": null
+    }
+   ],
+   "last_handoff_line": null,
+   "criteria": [],
+   "review": {
+    "task": "T2",
+    "n": 1,
+    "id": "claude/opus:medium",
+    "label": "opus:medium",
+    "program": "claude",
+    "base": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+    "head": "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432",
+    "state": "done",
+    "pid": 4242,
+    "term": null,
+    "started": "2026-01-05T10:12:00Z",
+    "ended": "2026-01-05T10:16:00Z",
+    "why": null,
+    "closed": false,
+    "verdict": "fix",
+    "summary": "Two problems with the money handling.",
+    "findings": [
+     {
+      "severity": "blocker",
+      "path": "src/app.py",
+      "line": 42,
+      "side": "new",
+      "text": "Use Decimal here, this is money.",
+      "quote": "total = a + b"
+     },
+     {
+      "severity": "blocker",
+      "path": "src/app.py",
+      "line": 57,
+      "side": "old",
+      "text": "Why was this check dropped?",
+      "quote": "check(total)"
+     },
+     {
+      "severity": "suggestion",
+      "path": null,
+      "line": null,
+      "side": "new",
+      "text": "The README still names the old flag.",
+      "quote": null
+     }
+    ],
+    "blockers": 2,
+    "suggestions": 1
+   }
+  },
+  {
+   "id": "T3",
+   "title": "Example task 3",
+   "summary": "Adds the example change for task 3.",
+   "tier": "haiku",
+   "effort": "low",
+   "status": "done",
+   "worker": null,
+   "needs": [],
+   "pr": "https://github.com/example/repo/pull/88",
+   "pr_number": 88,
+   "pr_state": "done",
+   "merge": "ask",
+   "merged": null,
+   "verified": null,
+   "term": null,
+   "started": "2026-01-05T10:01:00Z",
+   "ctx_pct": null,
+   "cost": 0.02,
+   "waiting_on": null,
+   "triage": null,
+   "attempts": [
+    {
+     "tier": "haiku",
+     "effort": "low",
+     "result": "pass",
+     "cost": 0.02,
+     "started": "2026-01-05T10:01:00Z",
+     "ended": "2026-01-05T10:04:00Z",
+     "triage": null
+    }
+   ],
+   "last_handoff_line": null,
+   "criteria": [],
+   "review": {
+    "task": "T3",
+    "n": 1,
+    "id": null,
+    "label": "claude sonnet",
+    "program": "claude",
+    "base": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+    "head": "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432",
+    "state": "running",
+    "pid": 4242,
+    "term": "t99",
+    "started": "2026-01-05T10:12:00Z",
+    "ended": null,
+    "why": null,
+    "closed": false
+   }
+  },
+  {
+   "id": "T4",
+   "title": "Example task 4",
+   "summary": "Adds the example change for task 4.",
+   "tier": "haiku",
+   "effort": "low",
+   "status": "done",
+   "worker": null,
+   "needs": [],
+   "pr": null,
+   "pr_number": null,
+   "pr_state": null,
+   "merge": "never",
+   "merged": null,
+   "verified": null,
+   "term": null,
+   "started": "2026-01-05T10:01:00Z",
+   "ctx_pct": null,
+   "cost": 0.02,
+   "waiting_on": null,
+   "triage": null,
+   "attempts": [
+    {
+     "tier": "haiku",
+     "effort": "low",
+     "result": "pass",
+     "cost": 0.02,
+     "started": "2026-01-05T10:01:00Z",
+     "ended": "2026-01-05T10:04:00Z",
+     "triage": null
+    }
+   ],
+   "last_handoff_line": null,
+   "criteria": [],
+   "review": {
+    "task": "T4",
+    "n": 1,
+    "id": null,
+    "label": "claude sonnet",
+    "program": "claude",
+    "base": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+    "head": "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432",
+    "state": "failed",
+    "pid": 4242,
+    "term": null,
+    "started": "2026-01-05T10:12:00Z",
+    "ended": "2026-01-05T10:16:00Z",
+    "why": "timed out after 20 minutes",
+    "closed": false
+   }
+  },
+  {
+   "id": "T5",
+   "title": "Example task 5",
+   "summary": "Adds the example change for task 5.",
+   "tier": "haiku",
+   "effort": "low",
+   "status": "pending",
+   "worker": null,
+   "needs": [],
+   "pr": null,
+   "pr_number": null,
+   "pr_state": null,
+   "merge": "never",
+   "merged": null,
+   "verified": null,
+   "term": null,
+   "started": null,
+   "ctx_pct": null,
+   "cost": null,
+   "waiting_on": null,
+   "triage": null,
+   "attempts": [],
+   "last_handoff_line": null,
+   "criteria": [],
+   "review": null
+  }
+ ],
+ "needs_you": [
+  {
+   "kind": "merge",
+   "task": "T2",
+   "pr": "https://github.com/example/repo/pull/87",
+   "question": null,
+   "since": "2026-01-05T10:10:00Z"
+  }
+ ],
+ "events": [
+  {
+   "time": "2026-01-05T10:18:00Z",
+   "event": "reported",
+   "task": "T2",
+   "status": "done"
+  }
+ ]
+}
