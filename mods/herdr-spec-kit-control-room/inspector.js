@@ -1,10 +1,14 @@
 // The inspector on the right: the selected task, what can be done to it, what its worker says it checked, and
-// its brief, handoff and diff. `view` is the control room; its `deed` is the task action being taken.
+// what it produced (Artifact), its brief, handoff and diff. `view` is the control room; its `deed` is the task
+// action being taken.
 
 import { div } from "gpui-kit";
-import { v_flex, Input } from "gpui-base";
+import { v_flex, Input, Popup, Select } from "gpui-base";
 import { theme, openOverlay } from "herdr";
-import { card, isLive, shellModal, wantsYes } from "./model.js";
+import {
+  card, isLive, shellModal, wantsYes, mergeWarning, hasArtifactTab, hasReviewSupport, NOT_RUNNING,
+} from "./model.js";
+import { askedSince, diffTotals, modelOptions, reviewButtonState } from "./review.js";
 import { dependents } from "./work.js";
 import { button, openPr } from "./modal.js";
 import { docBody } from "./reader.js";
@@ -44,10 +48,12 @@ function actions(view, task, live) {
   const out = [];
   if (deed?.asking) {
     const { action, input } = deed;
+    const warning = action.kind === "merge" ? mergeWarning(task, view.unsentCount(task)) : null;
     out.push(line()
       .when(input, (el) => el.child(Input.new(input).flex_1().min_w(200).px(8).py(4).rounded(6).border(1)
         .border_color(t.border).bg(t.background).text_color(t.foreground)))
       .when(!input, (el) => el.child(div().text_color(t.muted).child(`${action.label}: ${task.id}?`)))
+      .when(warning, (el) => el.child(div().w_full().whitespace_normal().text_color(t.blocked).child(warning)))
       .child(button("deed-go", input ? "Send" : `Confirm ${action.label.toLowerCase()}`, null,
         (_e, cx) => view.doDeed({}, cx)))
       .child(cancel()));
@@ -101,9 +107,94 @@ function overview(view, node, live) {
       .child(text(12, t.muted, task.last_handoff_line)));
 }
 
+// The model dropdown beside Review. A pick is for one review only, so the view drops it after.
+function picker(view, options) {
+  const t = theme();
+  const { menu } = view;
+  const items = options.groups.flatMap((g) => g.items ?? [g]);
+  const picked = items.find((i) => i.id === menu.pick) ?? items[0];
+  const trigger = div().id("review-model").px(8).py(3).rounded(6).bg(t.surface).border(1)
+    .border_color(t.border).text_color(t.foreground).cursor_pointer()
+    .when(options.error, (el) => el.tooltip(options.error))
+    .child(`${picked.label} ▾`);
+  const row = (item) => {
+    const i = items.indexOf(item);
+    return div().id(`model-${i}`).flex_none().px(8).py(3).rounded(4).cursor_pointer()
+      .text_color(t.foreground).when(i === menu.hi, (el) => el.bg(t.surface)).child(item.label)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); view.pickModel(item.id, cx); });
+  };
+  const list = () => v_flex().id("review-models").track_focus(menu.list).w(240).max_h(280).overflow_y_scroll()
+    .mt(4).p(4).rounded(8).border(1).border_color(t.border).bg(t.popover).text_size(12)
+    .children(options.groups.flatMap((g) => (g.items
+      ? [div().flex_none().px(8).pt(6).text_size(11).text_color(t.dim).child(g.cli), ...g.items.map(row)]
+      : [row(g)])));
+  return Select.new("review-pick").accessibility_label("Review model").open(menu.open)
+    .track_focus(menu.trigger).content_focus_handle(menu.list)
+    .on_open_change((open, cx) => view.openMenu(open, cx))
+    .child(Popup.new("review-list", trigger).anchor("top_left")
+      .when(menu.open, (el) => el.content(list())));
+}
+
+/** The Review button and its model dropdown, for `task`. */
+export function reviewControl(view, task) {
+  const entry = view.artifacts[view.taskKey(task.id)];
+  const { coordinator } = view.around(task);
+  const { label, disabled, tooltip } = reviewButtonState({
+    task,
+    liveCoordinator: Boolean(coordinator),
+    filesLoaded: Boolean(entry?.result),
+    hasFiles: Boolean(entry?.result?.files.length),
+    askedAt: askedSince(view.asked[view.taskKey(task.id)], task.review),
+    now: Date.now(),
+    notRunningText: NOT_RUNNING,
+  });
+  const { review_models: models, review_models_error: error } = view.report.run;
+  return div().flex().flex_wrap().items_center().gap(6).w_full()
+    .child(button("review", label, tooltip, (_e, cx) => view.askReview(task, cx), disabled))
+    .child(picker(view, modelOptions(models, error)));
+}
+
+// What the task produced: its changed files, or with none its handoff.
+function artifact(view, task) {
+  const t = theme();
+  const key = view.taskKey(task.id);
+  const { result, error } = view.artifacts[key] ?? {};
+  const files = result?.files ?? [];
+  const open = (path) => (_e, cx) => view.openReview(task, path, cx);
+  const file = (f, i) => div().id(`file-${i}`).flex().flex_none().items_center().gap(8).w_full()
+    .cursor_pointer().tooltip(f.old_path ? `${f.old_path} → ${f.path}` : f.path).on_click(open(f.path))
+    .child(div().flex_none().w(60).text_size(11).text_color(t.dim).child(f.status))
+    .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(f.path))
+    .child(div().flex_none().text_size(11).text_color(t.muted)
+      .child(f.binary ? "binary" : `+${f.added} −${f.removed}`));
+  const asked = view.askError?.key === key ? view.askError.error : null;
+  return v_flex().id("artifact").flex_1().min_h(0).gap(8).py(10)
+    .child(v_flex().flex_none().gap(8).px(12).text_size(12)
+      .child(div().flex().flex_wrap().items_center().gap(8).w_full()
+        .when(task.pr, (el) => el.child(button("pr-pill",
+          task.pr_number == null ? "PR" : `PR #${task.pr_number}`, task.pr,
+          (_e, cx) => openPr(task.pr, cx), !/^https?:\/\//.test(task.pr))))
+        .when(files.length, (el) => el
+          .child(div().text_color(t.muted).child(diffTotals(files)))
+          .child(button("open-review", "Open review", null, open(null)))))
+      .when(hasReviewSupport(view.report), (el) => el.child(reviewControl(view, task)))
+      .when(asked, (el) => el.child(text(11, t.blocked, `Not sent: ${asked}`)))
+      .when(error, (el) => el.child(text(11, t.blocked, `Could not read the changes: ${error}`)))
+      .when(!result && !error, (el) => el.child(text(12, t.muted, "Reading the changes…")))
+      .when(result && !files.length && result.why && result.why !== "no changes",
+        (el) => el.child(text(12, t.muted, result.why)))
+      .when(result && !files.length && !task.handoff,
+        (el) => el.child(text(12, t.muted, "Nothing recorded for this task."))))
+    .when(files.length, (el) => el.child(v_flex().id("files").flex_1().min_h(0).overflow_y_scroll()
+      .gap(4).px(12).children(files.map(file))))
+    .when(result && !files.length && task.handoff, (el) => el.child(docBody(view.pane)));
+}
+
 export function inspector(view, node, terminals) {
   const t = theme();
   const { docs } = view.around(node.task);
+  const artifacts = hasArtifactTab(view.report, node.task);
   const tab = (kind, label, onClick) => button(`tab-${kind}`, view.openTab === kind ? `● ${label}` : label, null, onClick);
   return v_flex().flex_none().w(INSPECTOR).h_full().min_h(0).border_l(1).border_color(t.border)
     .child(div().flex().flex_none().items_start().gap(8).px(12).pt(10)
@@ -111,7 +202,10 @@ export function inspector(view, node, terminals) {
       .child(button("unselect", "✕", "Close (Esc)", (_e, cx) => view.select(null, cx))))
     .child(div().flex().flex_none().flex_wrap().gap(6).px(12).py(8).text_size(11)
       .border_b(1).border_color(t.border)
+      .when(artifacts, (el) => el.child(tab("artifact", "Artifact",
+        (_e, cx) => view.showTab({ kind: "artifact" }, cx))))
       .child(tab("overview", "Overview", (_e, cx) => view.showTab(null, cx)))
       .children(docs.map((doc) => tab(doc.kind, doc.label, (_e, cx) => view.showTab(doc, cx)))))
-    .child(view.openTab === "overview" ? overview(view, node, isLive(node.task.term, terminals)) : docBody(view.pane));
+    .child(view.openTab === "overview" ? overview(view, node, isLive(node.task.term, terminals))
+      : view.openTab === "artifact" ? artifact(view, node.task) : docBody(view.pane));
 }

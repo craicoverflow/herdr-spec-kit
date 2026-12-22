@@ -1,5 +1,7 @@
 // An `hsk report` (schema v 1) as graph data. Pure: no herdr or gpui-kit, so node --test covers it.
 
+import { hasArtifact, reviewCard } from "./review.js";
+
 export const MOD = "herdr-spec-kit-control-room";
 
 const DONE = ["done", "accepted"];
@@ -148,14 +150,41 @@ export function readerModal(title, docs, open, machine = null) {
 
 export const can = (report, what) => Boolean(report.run.supports?.includes(what));
 
+export const hasReviewSupport = (report) => can(report, "review");
+export const hasFilesSupport = (report) => can(report, "files");
+
+/** Whether the inspector gives `task` an Artifact tab, in place of its Diff tab. */
+export const hasArtifactTab = (report, task) => hasFilesSupport(report) && hasArtifact(task);
+
+/** The tab to show for `task` when `tab` was open, as a report may add or remove the Artifact tab. */
+export function shownTab(report, task, tab) {
+  if (hasArtifactTab(report, task)) return tab === "diff" ? "artifact" : tab;
+  return tab === "artifact" ? "overview" : tab;
+}
+
+/** The needs-you bar's review cards, made from the tasks: `needs_you` never lists a review. */
+export function reviewCards(report, terminals = []) {
+  if (report?.v !== 1 || !hasReviewSupport(report)) return [];
+  return report.tasks.map((task) => reviewCard(task, terminals)).filter(Boolean);
+}
+
+/** What the Merge confirmation adds, or null. A review never blocks a merge. */
+export function mergeWarning(task, unsentCount = 0) {
+  return [
+    task?.review?.state === "running" ? "a review is still running" : null,
+    unsentCount > 0 ? `${unsentCount} ${unsentCount === 1 ? "comment" : "comments"} not sent` : null,
+  ].filter(Boolean).join(" · ") || null;
+}
+
 /** The run's spec, as a list for readerModal(). */
 export const specDocs = (report) =>
   (report?.run?.spec ? [{ kind: "spec", label: "Spec", path: report.run.spec }] : []);
 
-/** What can be read about a task. The diff needs a kit that has `hsk diff`. */
+/** What can be read about a task. The diff needs a kit that has `hsk diff`; with per-file diffs, a task
+ *  with an artifact shows its changes on the Artifact tab instead. */
 export function taskDocs(report, task) {
   const file = (kind, label, path) => (path ? [{ kind, label, path }] : []);
-  const diffs = can(report, "diff") && task.attempts?.length;
+  const diffs = can(report, "diff") && task.attempts?.length && !hasArtifactTab(report, task);
   return [
     ...file("brief", "Brief", task.brief),
     ...file("handoff", "Handoff", task.handoff),
@@ -382,7 +411,11 @@ export function localReport(report, machine) {
   return {
     ...report,
     run: { ...report.run, coordinator: coordinator && { ...coordinator, term: onMachine(coordinator.term, machine) } },
-    tasks: report.tasks.map((t) => ({ ...t, term: onMachine(t.term, machine) })),
+    tasks: report.tasks.map((t) => ({
+      ...t,
+      term: onMachine(t.term, machine),
+      ...(t.review ? { review: { ...t.review, term: onMachine(t.review.term, machine) } } : {}),
+    })),
   };
 }
 

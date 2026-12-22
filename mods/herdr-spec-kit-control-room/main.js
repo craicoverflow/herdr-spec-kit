@@ -11,7 +11,7 @@
 //
 // It shows the focused space's run, or the one picked in the rail until focus moves to another space.
 //
-// Props: {bar} and {reader} are the parts of its modals (modal.js, reader.js). {watch: true} is the watcher.
+// Props: {bar}, {reader} and {changes} are the parts of its modals (modal.js, reader.js, changes.js). {watch: true} is the watcher.
 // {tasks_file} starts on that run, as if picked in the rail. {fixture, fixture_prev?, select?} draws a report
 // from a JSON file instead (screenshots), with that task selected. {fps: true} shows the frame monitor and
 // keeps panning, to measure the frame budget.
@@ -27,7 +27,11 @@ import {
   MOD, graph, diff, matchRun, timeAgo, tabShown, hold, heldFlags, recount, costsAt, crossfade,
   FLAG_MS, needsRows, rowKey, pruneSent, sentence, deliver, perform, peekable, ticker, localReport, card,
   isLive, shellModal, taskContext, taskDocs, specDocs, readerModal, can, UNFOLLOWED,
+  hasArtifactTab, shownTab, reviewCards, mergeWarning,
 } from "./model.js";
+import {
+  commentKey, commentState, withCommentState, unsentCount, withoutReview, modelOptions, reviewSentence,
+} from "./review.js";
 import { layout, BOX, CHIP, fit, zoomAt, neighbour, reveal } from "./layout.js";
 import { edgePath, strokePoints, dashPhase, DASH, PILL } from "./edges.js";
 import { act, ask, listRuns } from "./kit.js";
@@ -38,8 +42,10 @@ import { progress, coordinatorTerm } from "./work.js";
 import { startCoordinator, startWork } from "./start.js";
 import { rail } from "./rail.js";
 import { inspector } from "./inspector.js";
+import { changesModal, initScreen, pollScreen, screenView } from "./changes.js";
 
 const EVERY = 2000;
+const COMMENTS = `${MOD}.comments`; // the unsent comments and dropped findings, kept by Herdr
 const NO_RUN = "No herdr-spec-kit run in this space. Pick one on the left, or start new work below.";
 const WIDE = 1000; // the width from which the rail shows by itself
 const CARD = 340; // a hover card's width
@@ -108,7 +114,8 @@ export default class ControlRoom extends View {
     // A tab's props come from props(), not from init's argument.
     const given = props() ?? {};
     this.font = fonts().includes("IBM Plex Mono") ? "IBM Plex Mono" : settings().font_family;
-    this.part = given.bar || given.reader ? given : null; // a modal's part
+    this.part = given.bar || given.reader || given.changes ? given : null; // a modal's part
+    if (given.changes) return this.initChanges(given.changes, cx);
     if (this.part) {
       this.confirm = null; // the task action asking to be confirmed
       this.sent = null; // the one sent: {pending} | {at} | {error}
@@ -154,6 +161,7 @@ export default class ControlRoom extends View {
     this.pane = this.emptyPane(); // the document it reads
     this.deed = null; // the task action: {action, asking?, input?, pending?, done?, error?, item?}
     this.runDeed = null; // the run's: {kind, label, asking?, pending?, error?}
+    this.initReview(cx);
     this.saying = "coordinator"; // what the line at the bottom does: that, or "work"
     this.said = null; // how its last send went
     this.where = null; // {folder, machine} picked for new work
@@ -180,6 +188,35 @@ export default class ControlRoom extends View {
     this.follow();
     cx.timer.every(EVERY, (cx) => this.poll(cx));
     this.poll(cx);
+  }
+
+  // What a task's artifact and its review need, in the room and on the review screen.
+  initReview(cx) {
+    this.artifacts = {}; // {taskKey: {stamp, pending, result, error}}: `hsk diff --files`
+    this.asked = {}; // {taskKey: {at, n}}: Review asked for
+    this.askError = null; // {key, error}: an ask that did not go
+    this.closing = {}; // {`${taskKey}|${n}`: {pending} | {done} | {error}}: review cards dismissed
+    // The Review dropdown; `pick` null is Default.
+    this.menu = { open: false, pick: null, hi: 0, trigger: cx.focus_handle(), list: cx.focus_handle() };
+  }
+
+  // The review screen's copy (changes.js).
+  initChanges(given, cx) {
+    this.report = null;
+    this.typing = false;
+    this.reading = false;
+    this.keys = cx.focus_handle();
+    this.initReview(cx);
+    initScreen(this, given);
+    if (checking()) return;
+    cx.timer.after(100, () => { if (!this.typing) this.keys.focus(); });
+    cx.timer.every(5000, (cx) => pollScreen(this, cx));
+    // The Review button counts its review's time, and gives up on an ask after two minutes.
+    cx.timer.every(1000, (cx) => {
+      const task = this.selectedTask();
+      if (task && (task.review?.state === "running" || this.asked[this.taskKey(task.id)])) cx.notify();
+    });
+    pollScreen(this, cx);
   }
 
   // ---- reading
@@ -233,6 +270,7 @@ export default class ControlRoom extends View {
   }
 
   poll(cx) {
+    if (this.screen) return pollScreen(this, cx);
     if (this.reading || !this.onScreen()) return;
     this.reading = true;
     cx.spawn(async (cx) => {
@@ -309,6 +347,7 @@ export default class ControlRoom extends View {
 
   show(report) {
     const same = this.report?.run?.key === report.run?.key;
+    const was = this.selectedTask()?.review?.n;
     if (!same) {
       this.manual = null;
       this.forget();
@@ -331,6 +370,12 @@ export default class ControlRoom extends View {
     const listed = report.needs_you.map((item) => rowKey(this.file, item));
     if (this.open && !listed.includes(this.open.key)) this.closeRow();
     if (this.selected && !report.tasks.some((t) => t.id === this.selected)) this.unselect();
+    const task = this.selectedTask();
+    if (!task) return;
+    const tab = shownTab(report, task, this.openTab);
+    if (tab !== this.openTab) this.closeMenu();
+    this.openTab = tab;
+    if (task.review?.n !== was) this.resetMenu();
   }
 
   // ---- needs you
@@ -370,7 +415,8 @@ export default class ControlRoom extends View {
   // Herdr's cleanup call: fields and code views hold memory until released.
   close() {
     for (const held of [this.open?.input, this.deed?.input, this.fields?.coordinator, this.fields?.work,
-      this.pane?.code, this.code]) held?.release();
+      this.pane?.code, this.code, this.menu?.trigger, this.menu?.list, this.screen?.editor?.input,
+      this.screen?.pane.code]) held?.release();
   }
 
   // A button's press: Merge, Answer and a gate's check ask first.
@@ -447,6 +493,8 @@ export default class ControlRoom extends View {
     this.deed = null;
     this.selected = null;
     this.openTab = "overview";
+    this.askError = null;
+    this.resetMenu();
     this.release(this.pane.code);
     this.pane = this.emptyPane();
   }
@@ -459,16 +507,159 @@ export default class ControlRoom extends View {
     this.selected = id;
     const task = id && this.report.tasks.find((t) => t.id === id);
     const doc = task && kind !== "overview" && taskDocs(this.report, task).find((d) => d.kind === kind);
-    if (doc) this.showTab(doc, cx);
+    // A task with something to show opens on it; others keep the last tab, where they have it.
+    if (task && hasArtifactTab(this.report, task)) this.showTab({ kind: "artifact" }, cx);
+    else if (doc) this.showTab(doc, cx);
     const box = id && this.scene?.placed?.boxes[id];
     if (box && this.manual) this.manual = reveal(this.manual, box, this.size);
     this.redraw(cx);
   }
 
   showTab(doc, cx) {
+    this.closeMenu();
     this.openTab = doc?.kind ?? "overview";
-    if (doc) openDoc(this.pane, doc, this.machine, cx);
+    if (doc?.kind === "artifact") {
+      const entry = this.artifacts[this.taskKey(this.selected)];
+      if (entry?.error) entry.stamp = null; // opening the tab again reads again
+      this.loadArtifact(cx);
+    } else if (doc) openDoc(this.pane, doc, this.machine, cx);
     cx.notify();
+  }
+
+  // ---- what a task produced, and its review
+
+  selectedTask() {
+    return this.selected ? this.report?.tasks?.find((t) => t.id === this.selected) ?? null : null;
+  }
+
+  // Task `id` of the run shown, across runs and machines.
+  taskKey(id) {
+    return commentKey(this.machine, this.report?.run?.tasks_file, id);
+  }
+
+  // Reads the changed files of the task whose Artifact tab shows, again once the run has moved on. The
+  // last answer stays up meanwhile.
+  loadArtifact(cx) {
+    const task = this.selectedTask();
+    if (!task || this.openTab !== "artifact") return;
+    const key = this.taskKey(task.id);
+    const entry = this.artifacts[key] ??= { stamp: null, pending: false, result: null, error: null };
+    const stamp = `${this.report.run.changed_at}|${task.status}|${task.pr}`;
+    if (entry.pending || entry.stamp === stamp) return this.showHandoff(cx);
+    entry.pending = true;
+    entry.stamp = stamp;
+    const { machine } = this;
+    const { tasks_file: tasksFile } = this.report.run;
+    cx.spawn(async (cx) => {
+      try {
+        const result = await ask(machine, "diff", tasksFile, task.id, "--files");
+        if (!result) throw new Error("herdr-spec-kit is not installed on that machine.");
+        entry.result = result;
+        entry.error = null;
+      } catch (e) {
+        entry.error = String(e?.message ?? e);
+      }
+      entry.pending = false;
+      this.showHandoff(cx);
+      cx.notify();
+    });
+  }
+
+  // With no changed files, the Artifact tab reads the handoff; once, so it keeps its place.
+  showHandoff(cx) {
+    const task = this.selectedTask();
+    if (!task?.handoff || this.openTab !== "artifact" || this.pane.doc?.path === task.handoff) return;
+    const { result } = this.artifacts[this.taskKey(task.id)] ?? {};
+    if (result && !result.files.length) openDoc(this.pane, { kind: "handoff", path: task.handoff }, this.machine, cx);
+  }
+
+  // The review screen over the room, on `path` where given.
+  openReview(task, path) {
+    openOverlay(changesModal(this.report.run.tasks_file, task.id, this.machine, path));
+  }
+
+  // A list no longer drawn must not keep the keyboard.
+  closeMenu() {
+    if (!this.menu?.open) return;
+    this.menu.open = false;
+    this.keys.focus();
+  }
+
+  resetMenu() {
+    if (this.menu) Object.assign(this.menu, { open: false, pick: null, hi: 0 });
+  }
+
+  openMenu(open, cx) {
+    this.menu.open = open;
+    this.menu.hi = 0;
+    cx.notify();
+  }
+
+  pickModel(id, cx) {
+    this.menu.pick = id;
+    this.menu.open = false;
+    this.keys.focus();
+    cx.notify();
+  }
+
+  // Types the Review sentence to the coordinator: it starts the reviewer, never this mod.
+  askReview(task, cx) {
+    const term = this.around(task).coordinator;
+    if (!term) return;
+    const key = this.taskKey(task.id);
+    const words = reviewSentence(task.id, this.menu.pick);
+    const asked = { at: Date.now(), n: task.review?.n ?? null };
+    this.asked[key] = asked;
+    this.askError = null;
+    this.resetMenu();
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const { error } = await deliver(hc, term, words);
+      if (error && this.asked[key] === asked) {
+        delete this.asked[key];
+        this.askError = { key, error };
+      }
+      cx.notify();
+    });
+  }
+
+  commentState(key) {
+    return commentState(shared(COMMENTS), key);
+  }
+
+  setCommentState(key, next) {
+    setShared(COMMENTS, withCommentState(shared(COMMENTS), key, next));
+  }
+
+  unsentCount(task) {
+    const key = this.taskKey(task.id);
+    // Dismissed, though the report may not say so yet: its findings no longer count.
+    const closed = this.closing[`${key}|${task.review?.n}`]?.done;
+    return unsentCount(closed ? { ...task, review: null } : task, this.commentState(key));
+  }
+
+  // Closes a review on the run's machine; only then are its findings forgotten.
+  dismiss({ task: id, n }, cx) {
+    const key = this.taskKey(id);
+    const card = `${key}|${n}`;
+    if (this.closing[card]?.pending || this.closing[card]?.done) return;
+    const done = this.report.tasks.find((t) => t.id === id)?.review?.state === "done";
+    const { machine } = this;
+    const { tasks_file: tasksFile } = this.report.run;
+    this.closing[card] = { pending: true };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const out = await act(machine, ["review", "close", tasksFile, id, String(n)]);
+        if (!out) throw new Error("herdr-spec-kit is not installed on that machine.");
+        if (done) this.setCommentState(key, withoutReview(this.commentState(key), n));
+        this.closing[card] = { done: true };
+      } catch (e) {
+        this.closing[card] = { error: String(e?.message ?? e) };
+      }
+      cx.notify();
+      this.poll(cx);
+    });
   }
 
   startDeed(action, cx) {
@@ -588,6 +779,7 @@ export default class ControlRoom extends View {
     }
     const { control, platform, alt } = e.modifiers;
     if (control || platform || alt) return;
+    if (this.menu?.open && this.openTab === "artifact" && this.menuKey(e.key, cx)) return cx.stop_propagation();
     const boxes = this.scene?.placed?.boxes;
     const done = () => cx.stop_propagation();
     if (["left", "right", "up", "down"].includes(e.key) && boxes) {
@@ -616,6 +808,21 @@ export default class ControlRoom extends View {
       cx.notify();
       return done();
     }
+  }
+
+  // The open dropdown's keys: the graph behind it takes none of these.
+  menuKey(key, cx) {
+    const { run } = this.report;
+    const items = modelOptions(run.review_models, run.review_models_error).groups.flatMap((g) => g.items ?? [g]);
+    if (key === "up" || key === "down") {
+      this.menu.hi = (this.menu.hi + (key === "up" ? items.length - 1 : 1)) % items.length;
+      cx.notify();
+    } else if (key === "enter") this.pickModel(items[this.menu.hi].id, cx);
+    else if (key === "escape") {
+      this.openMenu(false, cx);
+      this.keys.focus();
+    } else return false;
+    return true;
   }
 
   // ---- jumps: agents open in a modal over the control room, never by changing tab
@@ -651,6 +858,7 @@ export default class ControlRoom extends View {
     this.scene = { g, placed, paths, finished };
     this.counting = Object.keys(costs).length > 0;
     this.ticking = Boolean(placed) && g.nodes.some((n) => n.task.status === "running");
+    this.loadArtifact(cx);
     if (this.expire) {
       this.expire = false;
       cx.timer.after(FLAG_MS, (cx) => this.refresh(cx));
@@ -685,8 +893,11 @@ export default class ControlRoom extends View {
     if (this.watcher || this.part) return;
     this.follow(); // also while hidden, so a visit to another space drops the chosen run
     if (!this.onScreen()) return;
-    if (this.ticking) this.refresh(cx);
-    else this.animate(cx);
+    if (this.ticking) return this.refresh(cx);
+    // The Review button counts its review's time, and gives up on an ask after two minutes.
+    const task = this.openTab === "artifact" ? this.selectedTask() : null;
+    if (task && (task.review?.state === "running" || this.asked[this.taskKey(task.id)])) cx.notify();
+    this.animate(cx);
   }
 
   animate(cx) {
@@ -999,6 +1210,8 @@ export default class ControlRoom extends View {
       (_e, cx) => this.send(key, cx, kind));
     const asks = row.direct ? (row.kind === "gate" ? "Did it pass?" : `Merge PR #${row.pr_number}?`)
       : `Send "${sentence(row)}"?`;
+    const task = row.kind === "merge" ? this.report.tasks.find((x) => x.id === row.task) : null;
+    const warning = task ? mergeWarning(task, this.unsentCount(task)) : null;
     return v_flex().w_full().gap(4).py(3)
       .child(line()
         .child(div().id(`text-${key}`).flex_1().min_w(0).truncate()
@@ -1009,6 +1222,8 @@ export default class ControlRoom extends View {
         .child(button(`need-${key}`, row.button, row.tooltip, (_e, cx) => this.press(row, cx), row.disabled)))
       .when(sent?.error, (el) => el.child(div().w_full().text_color(STATUS.red[0])
         .child(`${row.direct ? "Failed" : "Not sent"}: ${sent.error}`)))
+      .when(open && warning, (el) => el.child(div().w_full().whitespace_normal().text_color(t.blocked)
+        .child(warning)))
       .when(open && !open.input, (el) => el.child(line().justify_end()
         .child(div().min_w(0).truncate().text_color(t.muted).child([row.note, asks].filter(Boolean).join(" · ")))
         .child(cancel())
@@ -1027,12 +1242,38 @@ export default class ControlRoom extends View {
         .child(go("Send"))));
   }
 
-  needsBar(rows) {
-    if (!rows.length) return null;
+  // A review's card in the needs-you bar.
+  cardRow(card) {
+    const t = theme();
+    const key = this.taskKey(card.task);
+    const state = this.closing[`${key}|${card.n}`];
+    const busy = Boolean(state?.pending || state?.done);
+    const press = {
+      Open: (cx) => this.openReview(this.report.tasks.find((x) => x.id === card.task), null, cx),
+      Dismiss: (cx) => this.dismiss(card, cx),
+      "Show agent": () => {
+        const task = this.report.tasks.find((x) => x.id === card.task);
+        openOverlay(shellModal(card.term, card.text, true, task && this.around(task)));
+      },
+    };
+    return v_flex().w_full().gap(4).py(3)
+      .child(div().flex().items_center().gap(8).w_full()
+        .child(div().id(`${card.kind}-${card.task}`).flex_1().min_w(0).truncate().text_color(t.foreground)
+          .cursor_pointer().tooltip(card.text).child(card.text)
+          .on_click((_e, cx) => this.select(card.task, cx)))
+        .children(card.buttons.map((label) => button(`${card.kind}-${card.task}-${label}`, label, null,
+          (_e, cx) => press[label](cx), label === "Dismiss" && busy))))
+      .when(state?.error, (el) => el.child(div().w_full().text_color(STATUS.red[0])
+        .child(`Failed: ${state.error}`)));
+  }
+
+  needsBar(rows, cards) {
+    if (!rows.length && !cards.length) return null;
     const t = theme();
     return v_flex().id("needs-you").w_full().flex_none().max_h(220).overflow_y_scroll()
       .px(12).py(3).border_b(1).border_color(t.border).text_size(12)
-      .children(rows.map((row) => this.needRow(row)));
+      .children(rows.map((row) => this.needRow(row)))
+      .children(cards.map((card) => this.cardRow(card)));
   }
 
   // The run's events, newest first, under the graph.
@@ -1076,12 +1317,13 @@ export default class ControlRoom extends View {
 
   render(cx) {
     if (this.part?.bar) return shellBar(this);
+    if (this.part?.changes) return screenView(this, this.font);
     if (this.part) return reader(this, this.font);
     if (this.watcher) return div();
     this.takeGoto(cx);
     this.watchSpace(cx);
     const { rows } = this.needs();
-    const bar = this.needsBar(rows);
+    const bar = this.needsBar(rows, reviewCards(this.report, terminals()));
     const events = this.tickerBar();
     const say = this.sayBar();
     const node = this.selected && this.scene?.g?.nodes.find((n) => n.id === this.selected);
