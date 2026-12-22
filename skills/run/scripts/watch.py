@@ -859,6 +859,9 @@ class Watch:
         w.setdefault("stage", "checks" if t.get("status") == "waiting" else "done")
         w.setdefault("fix_rounds", 0)
         w.setdefault("extra_fix_rounds", 0)
+        for key in ("base_ref", "head_ref"):  # for hsk diff; kept once the PR is merged
+            if isinstance(snap.get(key), str) and snap[key]:
+                w[key] = snap[key]
         sha = snap.get("head_sha")
         ev = evaluate(snap.get("contexts"), settings["checks"]["require"])
         w["summary"] = self.summary(snap, ev)

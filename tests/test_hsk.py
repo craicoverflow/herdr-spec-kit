@@ -599,6 +599,94 @@ class CostPresets(unittest.TestCase):
         self.assertIn("cost must be one of lean, balanced, quality", self.runs("spec", code=2))
 
 
+class ReviewModels(unittest.TestCase):
+    """[review.models] and [review.commands] (kitconfig.Config)."""
+
+    def config(self, models=None, **review):
+        import kitconfig
+        self.k = kitconfig
+        if models is not None:
+            review["models"] = models
+        return kitconfig.Config({"review": review})
+
+    def bad(self, words, models=None, **review):
+        cfg = self.config(models, **review)
+        with self.assertRaises(self.k.ConfigError) as c:
+            cfg.review_models()
+        self.assertIn(words, str(c.exception))
+        self.assertEqual(cfg.load_review_models(), ([], str(c.exception)))
+
+    def test_models_are_listed_in_config_order(self):
+        cfg = self.config({"claude": ["sonnet:low", "opus"], "agy": ["gemini-4-carbon-high"], "agent": ["m1"]})
+        rows = [{"id": "claude/sonnet:low", "cli": "claude", "label": "sonnet:low"},
+                {"id": "claude/opus", "cli": "claude", "label": "opus"},
+                {"id": "agy/gemini-4-carbon-high", "cli": "agy", "label": "gemini-4-carbon-high"},
+                {"id": "agent/m1", "cli": "agent", "label": "m1"}]
+        self.assertEqual(cfg.review_models(), rows)
+        self.assertEqual(cfg.load_review_models(), (rows, None))
+        self.assertEqual(self.config().load_review_models(), ([], None))
+
+    def test_the_built_in_commands_get_the_model(self):
+        cfg = self.config({"claude": ["opus"], "agy": ["g:high"], "agent": ["m1"]})
+        self.assertEqual(cfg.resolve_review_model("claude/opus"),
+                         {"id": "claude/opus", "cli": "claude", "label": "opus", "model": "opus",
+                          "effort": None, "argv": ["claude", "--model", "opus"]})
+        agy = cfg.resolve_review_model("agy/g:high")
+        self.assertEqual((agy["model"], agy["effort"], agy["argv"]),
+                         ("g:high", None, ["agy", "--model", "g:high", "--prompt-interactive", "{prompt}"]))
+        self.assertEqual(cfg.resolve_review_model("agent/m1")["argv"], ["agent", "--model", "m1"])
+        with self.assertRaises(self.k.ConfigError):
+            cfg.resolve_review_model("claude/sonnet")
+
+    def test_a_claude_entry_takes_any_effort_also_with_its_command_overridden(self):
+        models = {"claude": ["sonnet:%s" % e for e in ("low", "medium", "high", "xhigh", "max")]}
+        for effort in ("low", "high", "xhigh", "max"):
+            r = self.config(models).resolve_review_model("claude/sonnet:" + effort)
+            self.assertEqual((r["model"], r["effort"], r["argv"]),
+                             ("sonnet", effort, ["claude", "--model", "sonnet", "--effort", effort]))
+        cfg = self.config(models, commands={"claude": ["/opt/claude", "--model={model}", "{prompt}"]})
+        self.assertEqual(cfg.resolve_review_model("claude/sonnet:high")["argv"],
+                         ["/opt/claude", "--model=sonnet", "{prompt}", "--effort", "high"])
+
+    def test_another_cli_needs_a_command(self):
+        models = {"codex": ["gpt:high"]}
+        self.bad("codex", models)
+        command = ["codex", "--no-daemon", "--model", "{model}", "{prompt}"]
+        cfg = self.config(models, commands={"codex": command})
+        self.assertEqual(cfg.resolve_review_model("codex/gpt:high")["argv"],
+                         ["codex", "--no-daemon", "--model", "gpt:high", "{prompt}"])
+        self.assertEqual(sorted(cfg.review_commands()), ["agent", "agy", "claude", "codex"])
+
+    def test_bad_models_say_why(self):
+        self.bad("[review.models] must be a table", ["sonnet"])
+        self.bad("claude", {"claude": "sonnet"})
+        self.bad("claude", {"claude": [""]})
+        self.bad("claude", {"claude": [3]})
+        self.bad("/", {"a/b": ["m"]}, commands={"a/b": ["x"]})
+        self.bad("twice", {"claude": ["opus", "opus"]})
+        for entry in ("sonnet:huge", "sonnet:", ":low"):
+            self.bad(entry, {"claude": [entry]})
+
+    def test_bad_commands_say_why(self):
+        self.bad("[review.commands] must be a table", commands=["x"])
+        for argv in ("x", [], [""], ["x", 1], ["x", "{prompt}", "{prompt}"], ["{model}"]):
+            self.bad("codex", commands={"codex": argv})
+        self.bad("CLI", commands={"": ["x"]})
+
+    def test_a_config_that_cannot_be_read_is_a_message_too(self):
+        import kitconfig
+        self.assertEqual(kitconfig.Config({"review": "no"}).load_review_models(),
+                         ([], "[review] must be a table"))
+
+    def test_the_default_review_label_names_the_program_and_model(self):
+        for argv, label in ((["/usr/bin/agy", "--model", "g1"], "agy g1"), (["claude", "--model=opus"], "claude opus"),
+                            (["codex", "exec"], "codex"), (["codex", "--model"], "codex")):
+            self.assertEqual(self.config(argv=argv).default_review_label(), label)
+        self.assertEqual(self.config().default_review_label(), "claude sonnet")
+        with self.assertRaises(self.k.ConfigError):
+            self.config(argv="claude").default_review_label()
+
+
 class Overrides(unittest.TestCase):
     """The brief's `Overrides:` string (kitconfig.parse_overrides)."""
 

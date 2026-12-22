@@ -320,6 +320,19 @@ class Merges(WatchCase):
         self.assertEqual((nxt["state"], nxt["task"]["id"]), ("ready", "T2"))
         self.assertEqual(self.watch("--once"), {"event": "none"})  # merged: no longer watched
 
+    def test_poll_records_the_prs_refs_and_keeps_them_on_merge(self):
+        self.tasksfile([waiting(1, "done")])
+        self.pr_records({1: {"headRefName": "p/T1", "baseRefName": "main", "contexts": self.green()}})
+        self.watch("--once")
+        w = self.sidecar(1)
+        self.assertEqual((w["base_ref"], w["head_ref"], w["head_sha"]), ("main", "p/T1", "a" * 40))
+        # A snapshot without the names, as of a deleted branch, leaves what is recorded.
+        merged = self.merged_pr(1)[1]
+        self.pr_records({1: dict(merged, headRefName="", baseRefName=None)})
+        self.assertEqual(self.watch("--once")["event"], "merged")
+        w = self.sidecar(1)
+        self.assertEqual((w["stage"], w["base_ref"], w["head_ref"]), ("merged", "main", "p/T1"))
+
     def test_merge_while_waiting_makes_it_done(self):
         self.tasksfile([waiting(1)])
         self.pr_records(self.merged_pr(1))

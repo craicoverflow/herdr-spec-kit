@@ -136,11 +136,11 @@ PR = "https://github.com/o/r/pull/87"
 RUNNING_HERE = ("repo . · tier haiku · effort low · gate cmd:true · status running · term f1 · owner t0"
                 " · attempts haiku:low")
 RUN_KEYS = {"supports", "key", "title", "tasks_file", "spec", "paused", "pause_why", "cost", "coordinator", "live",
-            "changed_at", "finished_at"}
+            "changed_at", "finished_at", "review_models", "review_models_error"}
 GROUP_KEYS = {"worker", "worktree", "branch", "pr", "pr_number", "pr_state"}
 TASK_KEYS = {"brief", "handoff", "id", "title", "summary", "tier", "effort", "status", "worker", "needs", "pr", "pr_number", "pr_state", "merge",
              "merged", "verified", "term", "started", "ctx_pct", "cost", "waiting_on", "triage", "attempts",
-             "last_handoff_line", "criteria"}
+             "last_handoff_line", "criteria", "review"}
 ATTEMPT_KEYS = {"tier", "effort", "result", "cost", "started", "ended", "triage"}
 SESSION = "99999999-2222-3333-4444-555555555555"
 
@@ -413,6 +413,95 @@ class Report(ReportCase):
         self.assertIn("grammar", err)
 
 
+def write_review(case, tid, k, findings=None, **rec):
+    folder = case.state_path("runs", "p", "reviews")
+    record = dict({"task": tid, "n": k, "id": None, "label": "claude sonnet", "state": "done", "pid": 1,
+                   "why": None, "closed": False}, **rec)
+    write(os.path.join(folder, "%s-%d.json" % (tid, k)), json.dumps(record))
+    if findings is not None:
+        write(os.path.join(folder, "%s-%d.findings.json" % (tid, k)), json.dumps(findings))
+
+
+def dead_pid():
+    p = subprocess.Popen([sys.executable, "-c", ""])
+    p.wait()
+    return p.pid
+
+
+class Reviews(ReportCase):
+    def reviews(self):
+        out = self.report()
+        return {t["id"]: t["review"] for t in out["tasks"]}
+
+    def test_a_task_without_a_review_has_none(self):
+        self.fixture()
+        self.assertEqual(set(self.reviews().values()), {None})
+
+    def test_the_latest_done_review_carries_its_findings_and_counts(self):
+        self.fixture()
+        rows = [{"severity": s, "text": "x"} for s in ("blocker", "suggestion", "suggestion")]
+        write_review(self, "T1", 2, state="failed")
+        write_review(self, "T1", 10, {"verdict": "fix", "summary": "three", "findings": rows}, closed=True)
+        write_review(self, "T1", 9, {"verdict": "approve", "summary": "old", "findings": []})
+        write(self.state_path("runs", "p", "reviews", "T1-11.json"), "{not json")
+        write(self.state_path("runs", "p", "reviews", "T2-1.json"), "[]")
+        r = self.reviews()
+        self.assertEqual((r["T1"]["n"], r["T1"]["verdict"], r["T1"]["summary"], r["T1"]["findings"],
+                          r["T1"]["blockers"], r["T1"]["suggestions"], r["T1"]["closed"]),
+                         (10, "fix", "three", rows, 1, 2, True))
+        self.assertIsNone(r["T2"])
+
+    def test_a_done_review_with_unreadable_findings_is_still_reported(self):
+        self.fixture()
+        write_review(self, "T1", 1)
+        write(self.state_path("runs", "p", "reviews", "T1-1.findings.json"), "Verdict: approve\n")
+        r = self.reviews()["T1"]
+        self.assertEqual((r["state"], r["closed"], "verdict" in r), ("done", False, False))
+
+    def test_only_a_done_review_has_findings(self):
+        self.fixture()
+        write_review(self, "T1", 1, {"verdict": "fix", "summary": "s", "findings": []}, state="failed", why="w")
+        r = self.reviews()["T1"]
+        self.assertEqual((r["state"], r["why"], "findings" in r), ("failed", "w", False))
+
+    def test_a_running_review_whose_process_is_gone_reads_as_failed(self):
+        self.fixture()
+        write_review(self, "T1", 1, state="running", pid=os.getpid())
+        for tid, pid in (("T2", dead_pid()), ("T3", None), ("T4", 0), ("T5", True)):
+            write_review(self, tid, 1, state="running", pid=pid)
+        path = self.state_path("runs", "p", "reviews", "T2-1.json")
+        with open(path) as f:
+            before = f.read()
+        r = self.reviews()
+        self.assertEqual((r["T1"]["state"], r["T1"]["why"]), ("running", None))
+        for tid in ("T2", "T3", "T4", "T5"):
+            self.assertEqual((r[tid]["state"], r[tid]["why"]), ("failed", "it stopped without a result"), tid)
+        with open(path) as f:
+            self.assertEqual(f.read(), before)
+
+    def test_reviews_add_nothing_to_needs_you(self):
+        self.fixture()
+        before = self.report()["needs_you"]
+        write_review(self, "T1", 1, {"verdict": "fix", "summary": "s",
+                                     "findings": [{"severity": "blocker", "text": "x"}]})
+        write_review(self, "T6", 1, state="failed")
+        self.assertEqual(self.report()["needs_you"], before)
+
+    def test_the_run_lists_the_models_to_review_with_or_why_not(self):
+        self.fixture()
+        run = self.report()["run"]
+        self.assertEqual((run["review_models"], run["review_models_error"]), ([], None))
+        self.assertIn("review", run["supports"])
+        self.e.config('[review.models]\nclaude = ["opus:high"]\n')
+        run = self.report()["run"]
+        self.assertEqual((run["review_models"], run["review_models_error"]),
+                         ([{"id": "claude/opus:high", "cli": "claude", "label": "opus:high"}], None))
+        self.e.config('[review.models]\nnope = ["m"]\n')
+        run = self.report()["run"]
+        self.assertEqual(run["review_models"], [])
+        self.assertIn("nope", run["review_models_error"])
+
+
 class ReadOnly(ReportCase):
     def snapshot(self, tops=None):
         out = {}
@@ -431,6 +520,9 @@ class ReadOnly(ReportCase):
 
     def test_report_changes_nothing_and_starts_no_program(self):
         self.fixture()
+        write_review(self, "T1", 1, {"verdict": "approve", "summary": "s", "findings": []})
+        write_review(self, "T3", 1, state="running", pid=dead_pid())
+        self.e.config('[review.models]\nnope = ["m"]\n')
         log = os.path.join(self.e.root, "shims.log")
         shims = os.path.join(self.e.root, "shims")
         for name in ("hc", "gh", "git"):
@@ -809,6 +901,9 @@ class Speed(ReportCase):
                          "result": "fail", "minutes": 3} for i in (1, 2, 3)]
             write(os.path.join(self.handoffs, ".T%d.watch.json" % n), json.dumps({"stage": "checks"}))
             write(os.path.join(self.handoffs, "T%d.md" % n), "# T%d handoff\nlast\n" % n)
+            finding = {"severity": "blocker", "path": "a.py", "line": 1, "side": "new", "text": "x" * 200,
+                       "quote": "q" * 80}
+            write_review(self, "T%d" % n, 1, {"verdict": "fix", "summary": "s", "findings": [finding] * 10})
         self.tasksfile(lines)
         events = [{"time": TEN, "task": "T%d" % (i % 30 + 1), "event": "polled"} for i in range(200)]
         for path, records in ((self.state_path("runs", "p", "sessions.jsonl"), sessions),
@@ -821,6 +916,7 @@ class Speed(ReportCase):
         out = self.report()
         self.assertEqual((len(out["tasks"]), sum(len(t["attempts"]) for t in out["tasks"])), (30, 90))
         self.assertGreater(out["run"]["cost"], 0)
+        self.assertEqual([t["review"]["blockers"] for t in out["tasks"]], [10] * 30)
         times = []
         for _ in range(5):
             began = time.perf_counter()
