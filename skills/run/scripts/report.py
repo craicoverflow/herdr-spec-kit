@@ -69,12 +69,64 @@ def run_state(tf, events):
             "finished_at": finished}
 
 
+def pid_alive(pid):
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, OverflowError):
+        return False
+    return True
+
+
+def shown_review(folder, rec, tid, k):
+    """A review record as `report` gives it: a done one with its findings, a dead one as failed."""
+    rec = dict(rec, closed=bool(rec.get("closed")))
+    if rec.get("state") == "running" and not pid_alive(rec.get("pid")):
+        rec.update(state="failed", why="it stopped without a result")
+    elif rec.get("state") == "done":
+        doc = tasks.read_json(os.path.join(folder, "%s-%d.findings.json" % (tid, k)))
+        if isinstance(doc, dict):
+            found = doc.get("findings")
+            found = found if isinstance(found, list) else []
+            severities = [f.get("severity") for f in found if isinstance(f, dict)]
+            rec.update(verdict=doc.get("verdict"), summary=doc.get("summary"), findings=found,
+                       blockers=severities.count("blocker"), suggestions=severities.count("suggestion"))
+    return rec
+
+
+def latest_reviews(key):
+    """{task id: its latest readable review}, from one look at the run's reviews folder."""
+    folder = os.path.join(ledger.run_dir(key), "reviews")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return {}
+    numbers = {}
+    for name in names:
+        m = re.match(r"^(T\d+)-(\d+)\.json$", name)
+        if m:
+            numbers.setdefault(m.group(1), []).append(int(m.group(2)))
+    out = {}
+    for tid, ks in numbers.items():
+        for k in sorted(ks, reverse=True):
+            rec = tasks.read_json(os.path.join(folder, "%s-%d.json" % (tid, k)))
+            if isinstance(rec, dict):
+                out[tid] = shown_review(folder, rec, tid, k)
+                break
+    return out
+
+
 def run_info(tf, cfg, events):
     key = tf.prefix
     info = run_state(tf, events)
     # What can be done to a task with this kit, so an older control room or kit offers no dead button.
+    models, models_error = cfg.load_review_models()
     info.update(supports=["retry", "stop", "escalate", "diff", "merge", "fix", "answer", "gate", "request", "amend",
-                          "reorder", "pause", "coordinator", "files"],
+                          "reorder", "pause", "coordinator", "files", "review"],
+                review_models=models, review_models_error=models_error,
                 pause_why=pause_why(info["paused"]),
                 cost=ledger.run_cost(key, cfg.billing())[0]["dollars"])
     return info
@@ -366,6 +418,7 @@ def diff_path(tf, tid, path, base, head):
 
 
 def task_list(tf, events, sidecars):
+    reviews = latest_reviews(tf.prefix)
     dollars, seen = tasks.ledger_dollars(tf)
     waits = tasks.waits(tf)
     lines, starts = attempt_lines(tf), start_times(events)
@@ -382,6 +435,7 @@ def task_list(tf, events, sidecars):
                     "cost": cost, "waiting_on": waits.get(t.id), "triage": t.get("triage") or None,
                     "attempts": attempts(tf, t, lines, starts), "last_handoff_line": last_handoff_line(tf, t),
                     "brief": existing(tf.brief_path(t)), "handoff": existing(tf.handoff_path(t)),
+                    "review": reviews.get(t.id),
                     # The worker's own word, not a check: a control room must say so.
                     "criteria": criteria.report(tf, t, read_text(tf.brief_path(t)))})
     return out
