@@ -898,44 +898,9 @@ def cmd_dispatch(a, cfg):
 
 # ---------------------------------------------------------------- run: wait
 
-def budget_check(tf, t, cfg):
-    """The per-task check: over_budget at each 3x of the brief's budget; with [run] stop_task_over_budget the
-    worker is ended and the task blocked. None when the brief has no budget."""
-    budget = tasks.brief_budget(tf, t)
-    if not budget:
-        return None
-    marker = os.path.join(os.path.dirname(tf.handoff_path(t)), ".%s.budget" % t.id)
-
-    def check():
-        tf2 = tasks.TasksFile(tf.path)
-        t2 = tf2.task(t.id)
-        dollars, seen = tasks.ledger_dollars(tf2)
-        live, _ = tasks.live_cost(tf2, t2, dollars, seen)
-        if live is None:
-            return None
-        ratio = live / budget
-        try:
-            fired = float(open(marker).read().strip() or 0)
-        except (OSError, ValueError):
-            fired = 0
-        step = int(ratio // 3) * 3
-        if ratio >= 3 and step > fired:
-            write_text(marker, str(step))
-            ev = {"event": "over_budget", "task": t.id, "cost": round(live, 2), "budget": budget,
-                  "ratio": round(ratio, 1), "say": "%s at %g× budget ($%.2f of $%.2f)" % (t.id, round(ratio, 1), live, budget)}
-            return driver.task_over_budget(tf.path, t.id, cfg, ev)
-        return None
-    return check
-
-
 def report_nudge(tasks_file, tid):
     return ("No report received. Write your handoff and run python3 \"$HSK\" finish %s %s --status done|blocked "
             "< <handoff file>, then end your turn." % (tasks_file, tid))
-
-
-def wait_check(tf, t, cfg):
-    """hsk wait's check hook: the task's own over-budget check, when its brief has a budget."""
-    return budget_check(tf, t, cfg) or (lambda: None)
 
 
 def cmd_wait(a, cfg):
@@ -972,7 +937,7 @@ def cmd_wait(a, cfg):
                 return {"event": "blocked", "why": read_text(o["handoff"]).strip()}
             return {"event": "done"}
         nudge = report_nudge(o["tasks"], t.id)
-    r = hcio.wait_report(term, deadline, w.get("turn", 0), report, nudge, wait_check(tf, t, cfg),
+    r = hcio.wait_report(term, deadline, w.get("turn", 0), report, nudge,
                          busy_key=o.get("session"))
     ev = r["event"]
     if ev in ("exited", "silent", "timeout"):
@@ -2542,7 +2507,7 @@ def parser():
 
     # Run.
     for name, fn, h in (("dispatch", cmd_dispatch, "start the task's attempt: fresh agent or hand-over"),
-                        ("wait", cmd_wait, "wait for the task's report: done, blocked, dialog, failed, over_budget"),
+                        ("wait", cmd_wait, "wait for the task's report: done, blocked, dialog, failed"),
                         ("settle", cmd_settle, "after done: record the PR, run the gate, pass or step down the ladder"),
                         ("triage", cmd_triage, "after a timeout, exit or silent end: triage and the ladder")):
         s = sub.add_parser(name, help=h)

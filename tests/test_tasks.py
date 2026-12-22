@@ -1857,7 +1857,7 @@ class PlanMerge(unittest.TestCase):
 
 
 class PlanReviewGate(unittest.TestCase):
-    CARD = "D%d S0 V0 R%d N0 C0 → haiku:medium · advisor none · budget $0.02\n"
+    CARD = "D%d S0 V0 R%d N0 C0 → haiku:medium · advisor none\n"
 
     def gate(self, n=1, d=0, r=0, gate="cmd:true", override=False, repos=(".",), effort="medium"):
         body = "".join(line(i, "repo %s · tier haiku · effort %s · gate %s · merge never · status pending"
@@ -1907,11 +1907,9 @@ class Approval(unittest.TestCase):
         self.config = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.config)
 
-    def show(self, *tails, budgets=(), policy=None):
+    def show(self, *tails, policy=None):
         base = "repo . · tier haiku · effort medium · gate cmd:true · status pending"
         fx = Fixture(self, "\n".join(line(n, base + tail) for n, tail in enumerate(tails, 1)))
-        for n, budget in enumerate(budgets, 1):
-            fx.write_brief(n, GOOD_BRIEF.format(n=n) + self.CARD % budget)
         env = dict(os.environ, XDG_STATE_HOME=self.state, XDG_CONFIG_HOME=os.path.join(self.config, ".config"))
         env.pop("HERDR_SPEC_KIT_GATE_DIR", None)
         if policy:
@@ -1923,32 +1921,30 @@ class Approval(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout.splitlines()[1:]
 
-    def test_policy_and_spend_per_task(self):
-        out = self.show(" · worker W1", " · worker W1 · merge auto", " · merge ask", "",
-                        budgets=(" · budget $0.10", " · budget $0.25", "", " · budget $0.05"))
+    def test_policy_per_task_without_cost_data(self):
+        out = self.show(" · worker W1", " · worker W1 · merge auto", " · merge ask", "")
         self.assertEqual(out, [
-            "- T1: no PR of its own (ships with T2) · $0.10 (budget)", "- T2: merge auto · $0.25 (budget)",
-            "- T3: merge ask · no budget", "- T4: merge never · $0.05 (budget)",
-            "Projected: $0.40 for 3 of 4 tasks, at list price, if each passes first time."])
+            "- T1: no PR of its own (ships with T2) · no cost data yet", "- T2: merge auto · no cost data yet",
+            "- T3: merge ask · no cost data yet", "- T4: merge never · no cost data yet"])
 
-    def test_pr_toml_tightens_and_the_ledger_median_beats_the_budget(self):
+    def test_pr_toml_tightens_and_the_ledger_median_prices(self):
         os.makedirs(os.path.join(self.state, "herdr-spec-kit"))
         with open(os.path.join(self.state, "herdr-spec-kit", "ledger.jsonl"), "w") as f:
             for d in (0.1, 0.2, 0.3, 0.4, 0.5):
                 f.write(json.dumps({"tier": "haiku", "effort": "medium", "dollars": d}) + "\n")
-        out = self.show(" · merge auto", budgets=(" · budget $9",), policy="ask")
+        out = self.show(" · merge auto", policy="ask")
         self.assertEqual(out, ["- T1: merge ask (the line says auto; tightened by pr.toml) · $0.30 (ledger median, n=5)",
                                "Projected: $0.30, at list price, if each passes first time."])
 
 
 class Sizing(unittest.TestCase):
-    def check(self, factors, tier, effort, advisor="none", override=None, budget="$0.02",
+    def check(self, factors, tier, effort, advisor="none", override=None, tail="",
               line_tier=None, line_effort=None, line_advisor=None, card=True):
         d, sc, v, r, n, c = factors
         text = GOOD_BRIEF.format(n=1)
         if card:
-            text += "\n## Sizing\n\nD%d S%d V%d R%d N%d C%d \u2192 %s:%s \u00b7 advisor %s \u00b7 budget %s\n" % (
-                d, sc, v, r, n, c, tier, effort, advisor, budget)
+            text += "\n## Sizing\n\nD%d S%d V%d R%d N%d C%d \u2192 %s:%s \u00b7 advisor %s%s\n" % (
+                d, sc, v, r, n, c, tier, effort, advisor, tail)
             if override:
                 text += "override: %s\n" % override
         lt, le, la = line_tier or tier, line_effort or effort, line_advisor or advisor
@@ -1959,12 +1955,8 @@ class Sizing(unittest.TestCase):
         code, out, _ = run("lint", fx.path)
         return code, out
 
-    def test_the_budget_is_optional_but_must_parse(self):
-        sys.path.insert(0, os.path.dirname(SCRIPT))
-        import tasks
-        self.assertIsNone(tasks.read_card("## Sizing\nD0 S0 V0 R0 N0 C0 → haiku:medium · advisor none\n")["budget"])
-        self.ok((0, 0, 0, 0, 0, 0), "haiku", "medium", budget="$0.02")
-        self.bad((0, 0, 0, 0, 0, 0), "haiku", "medium", budget="cheap")
+    def test_an_old_card_with_a_budget_still_parses(self):
+        self.assertEqual(self.check((0, 0, 0, 0, 0, 0), "haiku", "medium", tail=" · budget $0.02")[0], 0)
 
     def ok(self, *a, **k):
         code, out = self.check(*a, **k)
@@ -2043,17 +2035,17 @@ class Sizing(unittest.TestCase):
     def test_kind_and_advisor_segments_parse_and_cost_records_them(self):
         body = line(1, "repo . \u00b7 tier sonnet \u00b7 effort medium \u00b7 advisor opus \u00b7 kind refactor \u00b7 gate cmd:true \u00b7 status running \u00b7 attempts sonnet:medium")
         fx = Fixture(self, body, status="approved")
-        fx.write_brief(1, GOOD_BRIEF.format(n=1) + "\n## Sizing\n\nD1 S0 V0 R0 N0 C0 \u2192 sonnet:medium \u00b7 advisor opus \u00b7 budget $0.07\n")
+        fx.write_brief(1, GOOD_BRIEF.format(n=1) + "\n## Sizing\n\nD1 S0 V0 R0 N0 C0 \u2192 sonnet:medium \u00b7 advisor opus\n")
         code, task, _ = run("get", fx.path, "T1")
         self.assertEqual((code, task["advisor"], task["kind"]), (0, "opus", "refactor"))
         state = os.path.join(fx.root, "state")
         env = dict(os.environ, CLAUDE_CONFIG_DIR=os.path.join(fx.root, "claude"), XDG_STATE_HOME=state)
         p = subprocess.run([sys.executable, SCRIPT, "cost", fx.path, "T1", "--result", "pass"],
                            capture_output=True, text=True, env=env)
-        self.assertEqual(json.loads(p.stdout)["budget"], 0.07)
+        self.assertEqual(p.returncode, 0, p.stderr)
         with open(os.path.join(env["XDG_STATE_HOME"], "herdr-spec-kit", "ledger.jsonl")) as f:
             out = json.loads(f.read().splitlines()[-1])
-        self.assertEqual((out["kind"], out["advisor"], out["budget"]), ("refactor", "opus", 0.07))
+        self.assertEqual((out["kind"], out["advisor"]), ("refactor", "opus"))
 
 
 class VerifiedEdge(unittest.TestCase):
@@ -2612,19 +2604,13 @@ class Board(unittest.TestCase):
             "T3  waiting  haiku  $-  ctx -%  PR https://x/pull/44",
         ])
 
-    def test_budget_ratio_and_run_header(self):
-        base = os.path.join(self.state, "herdr-spec-kit")
-        os.makedirs(os.path.join(base, "sessions"))
-        with open(os.path.join(base, "sessions", self.SESSION + ".json"), "w") as f:
-            json.dump({"cost": 0.9, "context_pct": 10}, f)
-        self.fx.write_brief(2, GOOD_BRIEF.format(n=2) + "\n## Sizing\nD1 S0 V0 R0 N0 C0 → sonnet:high · advisor opus · budget $0.30\n")
-        os.makedirs(os.path.join(base, "runs", "demo"))
-        with open(os.path.join(base, "runs", "demo", "sessions.jsonl"), "w") as f:
+    def test_run_header(self):
+        base = os.path.join(self.state, "herdr-spec-kit", "runs", "demo")
+        os.makedirs(base)
+        with open(os.path.join(base, "sessions.jsonl"), "w") as f:
             f.write(json.dumps({"run": "demo", "role": "planner", "session": "p1", "program": "claude"}) + "\n")
             f.write(json.dumps({"run": "demo", "role": "plan-review", "session": None, "program": "agent"}) + "\n")
-        lines = self.board()[1]
-        self.assertEqual(lines[0], "demo  run total $0.00  1 roles  + 1 unpriced")
-        self.assertEqual(lines[2], "T2  running  sonnet:high  $0.90  ctx 10%  3.0× budget")
+        self.assertEqual(self.board()[1][0], "demo  run total $0.00  1 roles  + 1 unpriced")
 
     def test_watch_arguments_parse(self):
         p = subprocess.run([sys.executable, SCRIPT, "board", self.fx.path, "--interval", "x"],
@@ -2648,16 +2634,16 @@ class Stats(unittest.TestCase):
         p = subprocess.run([sys.executable, SCRIPT, "stats"] + list(args), capture_output=True, text=True, env=self.env)
         return p.returncode, p.stdout.splitlines()
 
-    def row(self, kind, tier, effort, attempt=1, result="pass", dollars=0.1, requests=10, budget=None):
+    def row(self, kind, tier, effort, attempt=1, result="pass", dollars=0.1, requests=10):
         return {"kind": kind, "tier": tier, "effort": effort, "attempt": attempt, "result": result,
-                "dollars": dollars, "requests": requests, "budget": budget}
+                "dollars": dollars, "requests": requests}
 
     def test_missing_ledger(self):
         self.assertEqual(self.stats(), (0, ["no ledger"]))
 
     def test_lines_and_numbers(self):
-        rows = [self.row("docs", "sonnet", "medium", dollars=0.10, requests=4, budget=0.05),
-                self.row("docs", "sonnet", "medium", result="fail", dollars=0.30, requests=8, budget=0.07),
+        rows = [self.row("docs", "sonnet", "medium", dollars=0.10, requests=4),
+                self.row("docs", "sonnet", "medium", result="fail", dollars=0.30, requests=8),
                 self.row("docs", "sonnet", "medium", attempt=2, dollars=None, requests=12),
                 self.row("docs", "sonnet", "medium", dollars=0.20, requests=None),
                 self.row(None, "haiku", None, attempt=2)]
@@ -2665,8 +2651,8 @@ class Stats(unittest.TestCase):
         code, lines = self.stats()
         self.assertEqual(code, 0)
         self.assertEqual(lines, [
-            "docs  sonnet:medium  n=4  first-try pass=67%  median $0.2000  p75 requests=12  budget $0.06",
-            "none  haiku  n=1  first-try pass=-  median $0.1000  p75 requests=10  budget $-"])
+            "docs  sonnet:medium  n=4  first-try pass=67%  median $0.2000  p75 requests=12",
+            "none  haiku  n=1  first-try pass=-  median $0.1000  p75 requests=10"])
 
     def test_at_most_30_lines(self):
         self.write([self.row("k%d" % i, "sonnet", "low") for i in range(40)])
@@ -2904,28 +2890,14 @@ class PlanTools(unittest.TestCase):
         code, out, _ = run("lint", self.fx.path)
         self.assertFalse(any(e.startswith("plan:") for e in out["errors"]))
 
-    def test_size_card_from_table_and_ledger(self):
+    def test_size_card(self):
         sys.path.insert(0, os.path.dirname(SCRIPT))
         import tasks
-        d = tempfile.mkdtemp(prefix="size-test-")
-        self.addCleanup(shutil.rmtree, d)
-        old = os.environ.get("XDG_STATE_HOME")
-        os.environ["XDG_STATE_HOME"] = d
-        self.addCleanup(lambda: os.environ.__setitem__("XDG_STATE_HOME", old) if old else os.environ.pop("XDG_STATE_HOME"))
-        f = {"D": 1, "S": 0, "V": 1, "R": 0, "N": 0, "C": 0}
-        out = tasks.size_card(f, "api")
-        self.assertEqual(out["card"], "D1 S0 V1 R0 N0 C0 → sonnet:medium · advisor opus · budget $0.63")
+        out = tasks.size_card({"D": 1, "S": 0, "V": 1, "R": 0, "N": 0, "C": 0}, "api")
+        self.assertEqual(out["card"], "D1 S0 V1 R0 N0 C0 → sonnet:medium · advisor opus")
         self.assertEqual(out["segments"], "tier sonnet · effort medium · advisor opus · kind api")
-        self.assertIn("next figure up", out["note"])
-        os.makedirs(os.path.join(d, "herdr-spec-kit"))
-        with open(os.path.join(d, "herdr-spec-kit", "ledger.jsonl"), "w") as fh:
-            for x in (0.1, 0.2, 0.3, 0.4, 0.5):
-                fh.write(json.dumps({"kind": "api", "tier": "sonnet", "effort": "medium", "dollars": x}) + "\n")
-            fh.write(json.dumps({"role": "planner", "kind": "api", "tier": "sonnet", "effort": "medium", "dollars": 9}) + "\n")
-        out = tasks.size_card(f, "api")
-        self.assertEqual((out["budget"], out["budget_source"]), (0.3, "ledger median, n=5"))
         self.assertEqual(tasks.size_card({"D": 0, "S": 0, "V": 0, "R": 0, "N": 0, "C": 0})["card"],
-                         "D0 S0 V0 R0 N0 C0 → haiku:medium · advisor none · budget $0.02")
+                         "D0 S0 V0 R0 N0 C0 → haiku:medium · advisor none")
 
 
 class RoleStats(unittest.TestCase):
@@ -2961,8 +2933,8 @@ class AddAndAmend(unittest.TestCase):
         "## Handoff\n"
         "Write your handoff to plans/x-handoffs/T{n}.md.\n"
     )
-    HAIKU_CARD = "D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02"
-    SONNET_CARD = "D0 S1 V1 R0 N0 C0 → sonnet:medium · advisor none · budget $0.38"
+    HAIKU_CARD = "D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none"
+    SONNET_CARD = "D0 S1 V1 R0 N0 C0 → sonnet:medium · advisor none"
 
     def make_fixture(self, body=None, briefs=None):
         if body is None:

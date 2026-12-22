@@ -69,7 +69,6 @@ the person.
 | Yes to a merge | `hsk merge <file> T<n> --yes` |
 | A manual gate passed or failed | `hsk settle <file> T<n> --gate-result pass` (or `fail`) |
 | It is fixed, go on (a trusted folder, a failed verify or main CI, a stopped PR) | `hsk resume <file> T<n>`. Never set a task `pending` yourself |
-| Go on, with nothing to fix (a task over its budget) | nothing: start `hsk drive` |
 | The `on_ready` hook is fixed, run it again | `hsk on-ready <file> T<n>`, then tell them its `say` line |
 
 A PR that waits for an approval needs no command: the person approves it on the forge, and `hsk drive` sees

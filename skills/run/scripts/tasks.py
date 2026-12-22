@@ -5,9 +5,8 @@ A task line may carry an optional `effort <level>` segment (planner-written, any
 each attempt as `<tier>` or `<tier>:<effort>`, so cost can be reviewed afterwards.
 
 A task line may also carry `advisor <model>` and `kind <label>`. `lint` reads each brief's `## Sizing` card
-(`D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02`, the budget optional, and an optional
-`override: <reason>`) and checks the
-line against the card and the card against a fixed mapping; a missing card only warns.
+(`D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none`, and an optional `override: <reason>`) and checks the line
+against the card and the card against a fixed mapping; a missing card only warns.
 
 A task line may carry one `verify` segment, a check that runs after the PR is merged: `verify cmd:<command>`,
 or `verify check:<card> <args>`, a check card from the KB (`profiles.py checks`) with one arg per `params` entry
@@ -126,7 +125,7 @@ LINK_RES = (re.compile(r"^\[\[.+-briefs/T(\d+)\]\]$"), re.compile(r"^\[\[.+-plan
 SIZING_RE = re.compile(r"^## Sizing\s*$", re.M)
 CARD_RE = re.compile(
     r"D([0-2])\s+S([0-2])\s+V([0-2])\s+R([0-2])\s+N([0-2])\s+C([0-2])\s*(?:→|->)\s*"
-    r"(\w+):(\w+)\s*·\s*advisor\s+(\w+)(?:\s*·\s*budget\s*\$\s*([0-9]+(?:\.[0-9]+)?))?")
+    r"(\w+):(\w+)\s*·\s*advisor\s+(\w+)")
 HANDOFF_RE = re.compile(r"^## Handoff\s*$", re.M)
 SCOPE_RE = re.compile(r"^## Scope\s*$", re.M)
 
@@ -795,8 +794,7 @@ def lint_groups(tf):
 
 def read_card(text):
     """The brief's sizing card: None (no `## Sizing` section), "bad" (unparsable) or a dict
-    with the factors, tier, effort, advisor, budget (None when the card has none) and whether an `override:`
-    reason is given."""
+    with the factors, tier, effort, advisor and whether an `override:` reason is given."""
     m = SIZING_RE.search(text)
     if m is None:
         return None
@@ -813,14 +811,12 @@ def read_card(text):
             continue
         c = CARD_RE.search(ln)
         if c and card is None:
-            if c.group(10) is None and "budget" in ln:
-                return "bad"  # a budget that cannot be read is an error, not no budget
             card = c
     if card is None:
         return "bad"
     d, sc, v, r_, n, c_ = (int(x) for x in card.groups()[:6])
     return {"D": d, "S": sc, "V": v, "R": r_, "N": n, "C": c_, "tier": card.group(7),
-            "effort": card.group(8), "advisor": card.group(9), "budget": float(card.group(10)) if card.group(10) else None,
+            "effort": card.group(8), "advisor": card.group(9),
             "override": override}
 
 
@@ -1494,28 +1490,6 @@ def cmd_reorder(tf, tid, before=None, after=None, needs=None, yes=False, request
     return 0
 
 
-# The budget table of skills/run/cost-guidance.md (estimates, dated 2026-12-06).
-BUDGETS = {"low": (0.02, 0.25, 0.49), "medium": (0.02, 0.38, 0.76), "high": (0.04, 0.63, 1.26),
-           "xhigh": (0.06, 1.04, 2.08)}
-
-
-def table_budget(tier, effort, advisor):
-    """(budget, note) from the table. max, or an advisor, takes the next figure up."""
-    col = TIERS.index(tier)
-    order = [e for e in EFFORTS if e in BUDGETS]
-    note = None
-    if effort == "max":
-        return BUDGETS["xhigh"][col], "max has no figure: the xhigh one; say so in the brief"
-    i = order.index(effort)
-    if advisor != "none":
-        if i + 1 < len(order):
-            i += 1
-            note = "advisor: the next figure up (%s); say so in the brief" % order[i]
-        else:
-            note = "advisor: no figure above xhigh; say so in the brief"
-    return BUDGETS[order[i]][col], note
-
-
 def ledger_median(kind, tier, effort):
     """(median dollars, n) of ledger worker lines for kind at tier:effort."""
     vals = []
@@ -1537,24 +1511,15 @@ def ledger_median(kind, tier, effort):
 
 
 def size_card(factors, kind=None):
-    """The sizing card for six scores: tier, effort, advisor, budget and the tasks-line segments."""
+    """The sizing card for six scores: tier, effort, advisor and the tasks-line segments."""
     c = dict(factors)
     tier, effort, advisor, low_ok = sizing_mapping(c)
-    median, n = ledger_median(kind or "none", tier, effort)
-    if median is not None and n >= 5:
-        budget, source, note = round(median, 2), "ledger median, n=%d" % n, None
-    else:
-        budget, note = table_budget(tier, effort, advisor)
-        source = "table" + (" (ledger n=%d)" % n if n else "")
-    card = "D%d S%d V%d R%d N%d C%d → %s:%s · advisor %s · budget $%s" % (
-        c["D"], c["S"], c["V"], c["R"], c["N"], c["C"], tier, effort, advisor, ("%g" % budget))
+    card = "D%d S%d V%d R%d N%d C%d → %s:%s · advisor %s" % (
+        c["D"], c["S"], c["V"], c["R"], c["N"], c["C"], tier, effort, advisor)
     segs = ["tier " + tier, "effort " + effort] + (["advisor " + advisor] if advisor != "none" else []) \
         + (["kind " + kind] if kind else [])
-    out = {"card": card, "tier": tier, "effort": effort, "advisor": advisor, "budget": budget,
-           "budget_source": source, "segments": " · ".join(segs), "low_ok": low_ok}
-    if note:
-        out["note"] = note
-    return out
+    return {"card": card, "tier": tier, "effort": effort, "advisor": advisor,
+            "segments": " · ".join(segs), "low_ok": low_ok}
 
 
 def brief_title(text):
@@ -1606,12 +1571,11 @@ def cmd_table(tf):
 
 def projected_spend(tf, t):
     """(dollars, source) one attempt at t should cost: the ledger's median for its kind and tier:effort from 5
-    runs up, else its brief's budget, else (None, None)."""
+    runs up, else (None, None)."""
     median, n = ledger_median(t.get("kind") or "none", t.get("tier"), t.get("effort"))
     if median is not None and n >= 5:
         return median, "ledger median, n=%d" % n
-    budget = brief_budget(tf, t)
-    return (budget, "budget") if budget else (None, None)
+    return None, None
 
 
 def approval_text(tf):
@@ -1634,11 +1598,12 @@ def approval_text(tf):
         dollars, source = projected_spend(tf, t)
         if dollars is not None:
             total, priced = total + dollars, priced + 1
-        lines.append("- %s: %s · %s" % (t.id, merge, "no budget" if dollars is None
+        lines.append("- %s: %s · %s" % (t.id, merge, "no cost data yet" if dollars is None
                                         else "$%.2f (%s)" % (dollars, source)))
     count = len(tf.tasks())
-    lines.append("Projected: $%.2f%s, at list price, if each passes first time."
-                 % (total, "" if priced == count else " for %d of %d tasks" % (priced, count)))
+    if priced:
+        lines.append("Projected: $%.2f%s, at list price, if each passes first time."
+                     % (total, "" if priced == count else " for %d of %d tasks" % (priced, count)))
     return "\n".join(lines)
 
 
@@ -2881,14 +2846,6 @@ def cmd_cost(tf, tid, result):
     tokens = attempts.split(">") if attempts else []
     tier, _, effort = (tokens[-1] if tokens else "").partition(":")
     started = parse_time(t.get("started"))
-    budget = None
-    try:
-        with open(tf.brief_path(t), encoding="utf-8") as f:
-            card = read_card(f.read())
-        if isinstance(card, dict):
-            budget = card["budget"]
-    except OSError:
-        pass
     session = t.get("session")
     found = find_transcript(session)
     entry = {"spec": spec, "tags": tags, "role": "worker", "run": tf.prefix, "session": session or None,
@@ -2897,7 +2854,7 @@ def cmd_cost(tf, tid, result):
              "advisor": attempt_advisor(t), "requests": None, "input": None, "cache_write_5m": None,
              "cache_write_1h": None, "cache_read": None, "output": None, "dollars": None,
              "minutes": round((now_utc() - started).total_seconds() / 60, 1) if started else None,
-             "result": result, "triage": t.get("triage") or None, "budget": budget}
+             "result": result, "triage": t.get("triage") or None}
     if not found:
         entry["note"] = "no transcript"
     else:
@@ -2917,7 +2874,7 @@ def cmd_cost(tf, tid, result):
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     # The ledger has the whole entry; the caller needs only this.
-    emit({k: entry.get(k) for k in ("task", "attempt", "result", "requests", "dollars", "budget")
+    emit({k: entry.get(k) for k in ("task", "attempt", "result", "requests", "dollars")
           if entry.get(k) is not None or k == "dollars"} | ({"note": entry["note"]} if "note" in entry else {}))
     return 0
 
@@ -3000,15 +2957,6 @@ def live_cost(tf, t, dollars, seen):
     return cost, pct
 
 
-def brief_budget(tf, t):
-    try:
-        with open(tf.brief_path(t), encoding="utf-8") as f:
-            card = read_card(f.read())
-    except OSError:
-        return None
-    return (card["budget"] or None) if isinstance(card, dict) else None
-
-
 def merge_wait_pr(tf, nid, kind):
     """The PR a `@merged` or `@verified` edge is still waiting on, else None."""
     if kind == "pr-ready" or edge_met(tf, nid, kind):
@@ -3061,9 +3009,6 @@ def board_lines(tf):
         if t.get("effort"):
             tier += ":" + t.get("effort")
         note = notes.get(t.id, "")
-        budget = brief_budget(tf, t)
-        if cost is not None and budget and cost >= 2 * budget:
-            note = ("%s  " % note if note else "") + "%.1f× budget" % (cost / budget)
         out.append("%s  %s  %s  %s  ctx %s%%  %s" % (
             t.id, status[t.id] or "pending", tier, "$-" if cost is None else "$%.2f" % cost, ctx, note))
     return [l.rstrip() for l in out]
@@ -3139,12 +3084,10 @@ def cmd_stats(kind, role=None):
         passed = ("%d%%" % round(100.0 * sum(r.get("result") == "pass" for r in first) / len(first))) if first else "-"
         dollars = nums(rows, "dollars")
         reqs = sorted(nums(rows, "requests"))
-        budgets = nums(rows, "budget")
         p75 = str(reqs[max(0, math.ceil(0.75 * len(reqs)) - 1)]) if reqs else "-"
-        out.append("%s  %s  n=%d  first-try pass=%s  median $%s  p75 requests=%s  budget $%s" % (
+        out.append("%s  %s  n=%d  first-try pass=%s  median $%s  p75 requests=%s" % (
             k, te, len(rows), passed,
-            "%.4f" % statistics.median(dollars) if dollars else "-", p75,
-            "%g" % statistics.median(budgets) if budgets else "-"))
+            "%.4f" % statistics.median(dollars) if dollars else "-", p75))
     if out:
         print("\n".join(out))
     return 0

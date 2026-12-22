@@ -7,10 +7,6 @@
   "spec": "/tmp/example/demo/specs/demo-spec.md",
   "paused": false,
   "pause_why": null,
-  "budget": {
-   "cap": null,
-   "spent": 0
-  },
   "cost": 0,
   "coordinator": {
    "term": null,

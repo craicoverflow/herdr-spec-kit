@@ -59,7 +59,6 @@ tiers, the coordinator or the interview depth. The model and effort are still co
 | `layout.agent_tabs` | Whether the spec agent and the planner get a tab in your space, with each reviewer a pane beside its agent (`true`). `false` starts them with no tab, so the spaces list stays clean; open them from the agents list. Either way the person talks only to the coordinator | `true` |
 | `agent_timeout_minutes` | How long one attempt may run before it fails (then triage); also the wait timeout | `60` |
 | `gates.pr.timeout_minutes` | How long the `run` skill waits for a `pr` gate rule to report | `120` |
-| `run.stop_task_over_budget` | At 3x its brief's budget, end the task's worker and block the task (`true`), or only tell the person (`false`) | `false` |
 | `run.idle_hours` | Hours a run may sit unchanged before `hsk tick` stops watching it, until `hsk resume`; `0` never stops | `24` |
 | `run.max_dynamic_tasks` | Reserved: nothing acts on it yet | `5` |
 | `run.use_gh_events` | Reserved: nothing acts on it yet | `false` |
@@ -121,7 +120,7 @@ you write the file.
      when you write the file.
    - `cache.<role>`: `5m` or `1h`, for one of the roles in the table above.
    - `ledger.billing`: one of `api`, `subscription`, `cursor`. To go back to the login's value, remove the key.
-   - `run.stop_task_over_budget`, `run.use_gh_events`: `true` or `false`. `run.idle_hours`: a number, `0` or
+   - `run.use_gh_events`: `true` or `false`. `run.idle_hours`: a number, `0` or
      more. `run.max_dynamic_tasks`: a whole number, `0` or more.
    - `coordinator.effort`, `planner.effort`, `spec.effort` and `triage.effort`: one of `low`, `medium`, `high`, `xhigh`, `max`. Per-task effort is
      not config: refuse any other key ending in `effort` and say `plan` sets it on each task.
@@ -206,7 +205,6 @@ agent_tabs = true
 timeout_minutes = 120
 
 [run]
-stop_task_over_budget = false
 idle_hours = 24
 max_dynamic_tasks = 5
 use_gh_events = false

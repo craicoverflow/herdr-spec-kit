@@ -48,9 +48,8 @@ DEFAULTS = {
     # login: an hour for roles that wait on the person or a review round, 5 minutes for the rest.
     "cache": {"spec": "1h", "idea": "1h", "planner": "1h", "worker": "5m", "spec-review": "5m",
               "plan-review": "5m", "code-review": "5m", "triage": "5m"},
-    # Bounds on an unattended run. stop_task_over_budget: end a worker at 3x its brief's budget instead of only
-    # saying so; idle_hours: how long a run may sit unchanged before tick stops watching it.
-    "run": {"stop_task_over_budget": False, "idle_hours": 24, "max_dynamic_tasks": 5, "use_gh_events": False},
+    # Bounds on an unattended run. idle_hours: how long a run may sit unchanged before tick stops watching it.
+    "run": {"idle_hours": 24, "max_dynamic_tasks": 5, "use_gh_events": False},
 }
 
 # The command of each reviewer CLI the person can pick, unless [review.commands] names another.
@@ -483,7 +482,7 @@ class Config:
             if isinstance(v, bool) or not isinstance(v, int) or v < 0:
                 raise ConfigError("[run] max_dynamic_tasks must be a whole number, 0 or more")
             return v
-        if key in ("stop_task_over_budget", "use_gh_events"):
+        if key == "use_gh_events":
             if not isinstance(v, bool):
                 raise ConfigError("[run] %s must be true or false" % key)
             return v

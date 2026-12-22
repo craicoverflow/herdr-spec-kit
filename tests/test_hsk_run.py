@@ -24,7 +24,7 @@ def run(argv, env):
 HEADER = ('---\ntype: tasks\ntitle: T\nstatus: approved\ncreated: 2026-12-08\nspec: "[[p-spec]]"\n'
           'plan: "[[p-plan]]"\n---\n\n# Tasks\n\n')
 BRIEF = ("# T{n}: Task {n}\n\nSize: S.\n\n## Scope\n- Branch: `p/T{first}`, from `main`\n\n## Sizing\n"
-         "D0 S0 V0 R0 N0 C0 → haiku:low · advisor none · budget $0.10\noverride: test\n\n## Handoff\nx\n")
+         "D0 S0 V0 R0 N0 C0 → haiku:low · advisor none\noverride: test\n\n## Handoff\nx\n")
 DONE = "# T{n} handoff\n**Status:** done\n**PR:** none\n**What changed:** x\n"
 
 
@@ -599,27 +599,6 @@ class Run(unittest.TestCase):
             json.dump(s, f)
         self.hsk("wait", self.tasks, "T1")
         self.assertEqual(self.task(1)["status"], "blocked")
-
-    def test_a_brief_without_a_budget_raises_no_over_budget(self):
-        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
-        path = os.path.join(self.plans, "p-briefs", "T1.md")
-        with open(path) as f:
-            text = f.read()
-        write(path, text.replace(" · budget $0.10", ""))
-        sys.path.insert(0, SCRIPTS)
-        import hsk
-        tf = hsk.tasks.TasksFile(self.tasks)
-        self.assertIsNone(hsk.budget_check(tf, tf.by_id["T1"], None))
-        self.assertEqual(hsk.tasks.lint_result(tf)["errors"], [])
-
-    def test_wait_raises_over_budget_once(self):
-        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
-        self.rules([{"on": "run", "name": "^t1-", "status": "working", "turn_add": 1}])
-        out = self.hsk("dispatch", self.tasks, "T1")
-        write(os.path.join(self.e.state, "herdr-spec-kit", "sessions", out["session"] + ".json"),
-              json.dumps({"cost": 0.35, "context_pct": 20}))
-        out = self.hsk("wait", self.tasks, "T1")
-        self.assertEqual((out["event"], out["ratio"], out["say"]), ("over_budget", 3.5, "T1 at 3.5× budget ($0.35 of $0.10)"))
 
     def test_blocked_then_answer(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
@@ -1285,7 +1264,7 @@ class PhaseAgents(unittest.TestCase):
         out = self.hsk("done", stdin="The plan.\n", env=env)
         with open(out["path"]) as f:
             text = f.read()
-        self.assertTrue(text.startswith("The plan.\n\nMerge policy and projected spend:\n- T1: merge auto · $0.10 (budget)\n"), text)
+        self.assertTrue(text.startswith("The plan.\n\nMerge policy and projected spend:\n- T1: merge auto · no cost data yet\n"), text)
         out = self.hsk("done", "--blocked", stdin="no\n", env=env)
         with open(out["path"]) as f:
             self.assertEqual(f.read(), "no\n")

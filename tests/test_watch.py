@@ -22,7 +22,7 @@ FAKE_HC = os.path.join(HERE, "fake_hc.py")
 HEADER = ('---\ntype: tasks\ntitle: T\nstatus: approved\ncreated: 2026-12-08\nspec: "[[p-spec]]"\n'
           'plan: "[[p-plan]]"\n---\n\n# Tasks\n\n')
 BRIEF = ("# T{n}: Task {n}\n\nSize: S.\n\n## Scope\n- Branch: `p/T{n}`, from `main`\n\n## Sizing\n"
-         "D0 S0 V0 R0 N0 C0 → haiku:low · advisor none · budget $0.10\noverride: test\n\n## Handoff\nx\n")
+         "D0 S0 V0 R0 N0 C0 → haiku:low · advisor none\noverride: test\n\n## Handoff\nx\n")
 URL = "https://github.com/owner/repo/pull/%d"
 SHA = "a" * 40
 

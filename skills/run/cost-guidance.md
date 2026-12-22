@@ -59,32 +59,13 @@ model, Haiku 5.5 included. `tasks.py` (`PRICES`) prices transcripts with these f
 - **A wake only when there is something to tell you.** Agents report by file (`hsk finish`, `hsk done`, `hsk submit`), and in a
   run `hsk drive` takes the routine steps in code, so a pass, a retry or a fix round costs the coordinator no
   turn.
-- **Budget check while it runs.** `tasks.py board` shows each task's cost against its budget (a note at 2x)
-  and the run total; `hsk drive` wakes the coordinator once at 3x, 6x and so on, so it can tell the person.
-  By default nothing is stopped: a budget is advice. With `[run] stop_task_over_budget = true`, the worker is
-  ended and its task blocked at 3x.
+- **Cost while it runs.** `tasks.py board` shows each task's cost and the run total.
 - **Judge cost per completed task, not per request.** If low effort needs extra turns or retries to
   finish, it is not cheaper.
 - **Gains flatten out.** Coding and long-horizon agentic work respond to `high` or `xhigh`. Simple
   edits, lookups, chat and classification usually do fine at `low` or `medium`.
 - **Raise effort before the tier.** Before escalating the tier on a failed task, raise effort one
   level on the same agent first: it buys more quality per dollar than a bigger model.
-
-## Budget table
-
-Budgets on the sizing card come from this table unless the ledger has at least 5 runs of the same kind
-at that `tier:effort` (then use the `tasks.py stats` median). `hsk size` applies both rules. Assumptions: S-sized tasks, fresh agent,
-estimated figures, not measured, dated 2026-12-06; judge from measured data when the ledger has it.
-
-| Effort | Haiku | Sonnet | Opus |
-|---|---|---|---|
-| low | $0.02 | $0.25 | $0.49 |
-| medium | $0.02 | $0.38 | $0.76 |
-| high | $0.04 | $0.63 | $1.26 |
-| xhigh | $0.06 | $1.04 | $2.08 |
-
-For `max`, or when an advisor is set and the table has no figure, use the next figure up and add a short
-note in the brief. The budget is recorded and shown by `stats`; it is not enforced.
 
 ## Tier and effort guidance for this kit
 
