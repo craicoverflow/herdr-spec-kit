@@ -15,6 +15,8 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk stop <tasks-file> [T<n>]                    stop the run, or one task's agent
     hsk escalate <tasks-file> T<n>                  end a task's agent and dispatch it one tier up
     hsk diff <tasks-file> T<n>                      what one task changed; read-only
+    hsk diff <tasks-file> T<n> --files              every file it, or its PR, changes, with line counts
+    hsk diff <tasks-file> T<n> --path <p> --base <sha> --head <sha>  the patch of one of those files
     hsk watch <tasks-file> [--once]                 poll waiting PRs (no tokens) until an event needs the coordinator
     hsk pr-rule <tasks-file> T<n>                   run the pr.md rule once, in a fresh agent, on a green PR
     hsk fix <tasks-file> T<n> [--yes] [--note <text> | --request <text>]  one fix or person-requested change round on a PR
@@ -1302,8 +1304,20 @@ def cmd_report(a, cfg):
 
 
 def cmd_diff(a, cfg):
+    ends = (a.base, a.head)
+    if a.files and (a.path, a.base, a.head) != (None, None, None):
+        raise Fail("--files takes no --path, --base or --head")
+    if a.path is None and ends != (None, None):
+        raise Fail("--base and --head go with --path")
+    if a.path is not None and None in ends:
+        raise Fail("--path needs --base and --head")
     tf, _ = load(a.file, a.id)
-    out(report.diff(tf, a.id))
+    if a.files:
+        out(report.diff_files(tf, a.id))
+    elif a.path is not None:
+        out(report.diff_path(tf, a.id, a.path, a.base, a.head))
+    else:
+        out(report.diff(tf, a.id))
     return 0
 
 
@@ -2289,6 +2303,10 @@ def parser():
     s = sub.add_parser("diff", help="what one task changed, as one JSON line; read-only (report.py)")
     s.add_argument("file")
     s.add_argument("id")
+    s.add_argument("--files", action="store_true", help="list every changed file, committed work only")
+    s.add_argument("--path", help="the patch of one of those files; needs --base and --head")
+    s.add_argument("--base", help="the base commit --files gave")
+    s.add_argument("--head", help="the head commit --files gave")
     s.set_defaults(fn=cmd_diff)
     s = sub.add_parser("resume", help="lift the pause; with a task ID, unblock it: done after a merge, waiting on "
                                       "an open PR, pending only with no PR")

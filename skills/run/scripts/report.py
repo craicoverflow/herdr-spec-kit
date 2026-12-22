@@ -1,8 +1,9 @@
 """hsk report and hsk runs: one run, or every known run, as one versioned JSON object, for a control room
 that polls them every few seconds.
 
-Read-only but for one file per run, runs/<key>/cost-cache.json (ledger.save_cost_cache). It runs no git
-or other program and never touches the network, so it never calls tf.obj() or anything else that runs git. Standard library only, Python 3.9+.
+Read-only but for one file per run, runs/<key>/cost-cache.json (ledger.save_cost_cache). `report` and
+`runs` run no git or other program and never touch the network, so they never call tf.obj() or anything else
+that runs git. The diffs of `hsk diff` run local git only. Standard library only, Python 3.9+.
 """
 
 import datetime
@@ -73,7 +74,8 @@ def run_info(tf, cfg, events):
     info = run_state(tf, events)
     # What can be done to a task with this kit, so an older control room or kit offers no dead button.
     info.update(supports=["retry", "stop", "escalate", "diff", "merge", "fix", "answer", "gate", "request", "amend",
-                          "reorder", "pause", "coordinator"], pause_why=pause_why(info["paused"]),
+                          "reorder", "pause", "coordinator", "files"],
+                pause_why=pause_why(info["paused"]),
                 cost=ledger.run_cost(key, cfg.billing())[0]["dollars"])
     return info
 
@@ -233,6 +235,134 @@ def diff(tf, tid):
         return none("no changes yet")
     lines = text.split("\n")
     return dict(res, text="\n".join(lines[:DIFF_LINES]), truncated=len(lines) > DIFF_LINES)
+
+
+FILE_DIFF_LINES = 5000
+GONE = "its branch or base commit is gone"
+PATCH_OPTS = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-relative", "--find-renames")
+FILE_STATUS = {"A": "added", "C": "added", "M": "modified", "T": "modified", "D": "deleted", "R": "renamed"}
+
+
+def run_git(repo, *args):
+    """git's output, or None when it failed. Takes no optional lock, so it only reads."""
+    r = subprocess.run(["git", "--no-optional-locks", "-C", repo] + list(args), capture_output=True)
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+
+
+def commit_of(repo, ref):
+    """The full SHA of the commit `ref` names, or None."""
+    if not ref or ref.startswith("-"):
+        return None
+    out = run_git(repo, "rev-parse", "--verify", "-q", ref + "^{commit}")
+    return out.strip() if out else None
+
+
+def changed_files(tf, repo, base, head):
+    """One row per file changed from base to head, the kit's own left out, or None when git failed."""
+    paths = tasks.own_files_excluded(tf, repo)
+    names, stats = [run_git(repo, "diff", *PATCH_OPTS, how, "-z", base, head, *paths)
+                    for how in ("--name-status", "--numstat")]
+    if names is None or stats is None:
+        return None
+    counts, fields = {}, iter(stats.split("\0"))
+    for field in fields:
+        if field:
+            added, removed, path = field.split("\t", 2)
+            if not path:  # a rename: the old and new paths follow
+                next(fields)
+                path = next(fields)
+            counts[path] = (added, removed)
+    out, fields = [], iter(names.split("\0"))
+    for code in fields:
+        if code:
+            old = next(fields) if code[0] in "RC" else None
+            path = next(fields)
+            added, removed = counts.get(path, ("0", "0"))
+            binary = added == "-"
+            out.append({"path": path, "old_path": old if code[0] == "R" else None,
+                        "status": FILE_STATUS.get(code[0], "modified"), "added": 0 if binary else int(added),
+                        "removed": 0 if binary else int(removed), "binary": binary})
+    return out
+
+
+def file_head(tf, t, repo, sidecar):
+    """The commit diff_files shows: a PR's follows its group's branch until it merges."""
+    branch = "refs/heads/" + tf.branch_name(t)
+    recorded = t.get("head")
+    if not t.get("pr"):
+        refs = [recorded if t.get("status") in tasks.PASSED and recorded else branch]
+    elif t.get("merged"):
+        refs = [sidecar.get("head_sha"), branch, recorded]
+    else:
+        refs = [branch]
+    return next((sha for sha in (commit_of(repo, ref) for ref in refs) if sha), None)
+
+
+def file_base(tf, t, repo, sidecar, head):
+    """(commit, None) diff_files starts from, or (None, why not)."""
+    if not t.get("pr"):
+        ref, why = tasks.reset_target(tf, t)
+        base = commit_of(repo, ref)
+        return (base, None) if base else (None, why or GONE)
+    base = commit_of(repo, (read_text(tasks.base_path(tf, t)) or "").strip())
+    if base is None:
+        return None, GONE
+    base_ref = sidecar.get("base_ref")
+    upstream = commit_of(repo, "refs/remotes/origin/" + base_ref) if base_ref and head else None
+    if upstream:
+        # A merge of the base branch into the PR must not show as the PR's own change.
+        merged = (run_git(repo, "merge-base", upstream, head) or "").strip()
+        if merged not in ("", head, base) and run_git(repo, "merge-base", "--is-ancestor", base, merged) is not None:
+            base = merged
+    return base, None
+
+
+def diff_files(tf, tid):
+    """Every file task `tid`, or the PR it holds, changes: committed work only. Reads local git only."""
+    t = tf.task(tid)
+    res = {"v": VERSION, "task": tid, "branch": None, "foreign_branch": False, "pr": t.get("pr") or None,
+           "base": None, "head": None, "files": [], "why": None}
+    repo = tasks.work_git_repo(tf, t)
+    if repo is None:
+        return dict(res, why="not a git repo")
+    sidecar = watch.read_sidecar(tf, t)
+    res["branch"] = branch = tf.branch_name(t)
+    res["foreign_branch"] = bool(sidecar.get("head_ref") and sidecar["head_ref"] != branch)
+    res["head"] = head = file_head(tf, t, repo, sidecar)
+    res["base"], why = file_base(tf, t, repo, sidecar, head)
+    if res["base"] is None or head is None:
+        return dict(res, why=why or GONE)
+    files = changed_files(tf, repo, res["base"], head)
+    if files is None:
+        return dict(res, why="git diff failed")
+    return dict(res, files=files, why=None if files else "no changes")
+
+
+def diff_path(tf, tid, path, base, head):
+    """The patch of one file of diff_files, between the two commits it named."""
+    t = tf.task(tid)
+    res = {"v": VERSION, "task": tid, "path": path, "text": "", "truncated": False, "why": None}
+    repo = tasks.work_git_repo(tf, t)
+    if repo is None:
+        return dict(res, why="not a git repo")
+    base, head = commit_of(repo, base), commit_of(repo, head)
+    if base is None or head is None:
+        return dict(res, why=GONE)
+    files = changed_files(tf, repo, base, head)
+    if files is None:
+        return dict(res, why="git diff failed")
+    entry = next((f for f in files if f["path"] == path), None)
+    if entry is None:  # unchanged, or one of the kit's own files
+        return dict(res, why="no changes")
+    # A rename needs both paths to show as one; literal and from the root, whatever `repo` is.
+    specs = [":(top,literal)" + p for p in (entry["old_path"], path) if p]
+    text = run_git(repo, "diff", *PATCH_OPTS, "--patch", base, head, "--", *specs)
+    if text is None:
+        return dict(res, why="git diff failed")
+    if not text:
+        return dict(res, why="no changes")
+    lines = (text[:-1] if text.endswith("\n") else text).split("\n")
+    return dict(res, text="\n".join(lines[:FILE_DIFF_LINES]), truncated=len(lines) > FILE_DIFF_LINES)
 
 
 def task_list(tf, events, sidecars):
