@@ -845,11 +845,12 @@ class Run(unittest.TestCase):
         self.assertEqual(self.sent(), [])
         # The review ends: the marker goes, the agent's next turn ends with its report.
         self.hsk("busy", "off", env=agent)
+        # The report first, as an agent writes it: a turn that ends with none in place is silent.
+        write(os.path.join(self.handoffs, ".T1.report"), json.dumps({"status": "done", "ts": time.time()}))
         s = self.state()
         s["terminals"]["f1"].update(status="done", turn=2)
         with open(self.fake, "w") as f:
             json.dump(s, f)
-        write(os.path.join(self.handoffs, ".T1.report"), json.dumps({"status": "done", "ts": time.time()}))
         out, _ = p.communicate(timeout=30)
         self.assertEqual(json.loads(out)["event"], "done")
         self.assertEqual(self.sent(), [])
