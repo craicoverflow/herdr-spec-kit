@@ -1,6 +1,8 @@
 // The review of a task's changes: patch rows, comment placement and what the room says about them.
 // Pure: no herdr or gpui-kit, so node --test covers it.
 
+const ASK_WAIT_MS = 120000;
+
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 /** One file's unified git patch as rows: hunk headers, then context, add and del lines with their numbers. */
@@ -132,4 +134,94 @@ export function formatRequest(prUrl, headSha, comments) {
   ].join("\n"));
   const head = (headSha || "").slice(0, 7);
   return [`Review comments on ${prUrl} at ${head}. Address each one.`, "", ...items].join("\n");
+}
+
+export const hasArtifact = (task) => task.status === "done" || task.status === "accepted" || Boolean(task.pr);
+
+/** Why a task's review screen is read only, or null when it takes comments. */
+export function commentableReason(task, foreignBranch = false) {
+  if (task.merged) return "Merged";
+  if (!task.pr) return "No PR";
+  if (task.status === "accepted") return "Task accepted";
+  if (foreignBranch) return "The PR is on another branch";
+  if (!["waiting", "blocked", "done"].includes(task.status)) return "The worker is on it";
+  return null;
+}
+
+export const isCommentable = (task, foreignBranch = false) => commentableReason(task, foreignBranch) === null;
+
+/** The Review dropdown, from the report's `review_models`: {groups: [{cli, items: [{id, label}]}],
+ *  defaultOnly, error}. The first group is Default, with no cli. */
+export function modelOptions(reviewModels, reviewModelsError) {
+  const groups = [{ cli: null, items: [{ id: null, label: "Default" }] }];
+  if (!reviewModelsError && Array.isArray(reviewModels)) {
+    for (const { id, label, cli } of reviewModels) {
+      let group = groups.find((g) => g.cli === cli);
+      if (!group) groups.push(group = { cli, items: [] });
+      group.items.push({ id, label });
+    }
+  }
+  return { groups, defaultOnly: groups.length === 1, error: reviewModelsError || null };
+}
+
+/** What Review types into the coordinator's terminal. */
+export const reviewSentence = (taskId, modelId) =>
+  modelId ? `Review ${taskId} with ${modelId}.` : `Review ${taskId}.`;
+
+const elapsed = (from, now) => {
+  const s = Math.max(0, Math.floor((now - Date.parse(from)) / 1000));
+  return `${Math.floor(s / 60)}m${s % 60}s`;
+};
+
+/** The Review button: {label, disabled, tooltip}. `askedAt` and `now` are in ms. */
+export function reviewButtonState({
+  task, liveCoordinator, filesLoaded, hasFiles, askedAt, now, notRunningText,
+}) {
+  const { review } = task;
+  const off = (label, tooltip = null) => ({ label, disabled: true, tooltip });
+  if (review?.state === "running") return off(`Reviewing · ${review.label} · ${elapsed(review.started, now)}`);
+  const asked = askedAt != null;
+  if (asked && now - askedAt < ASK_WAIT_MS) return off("Asked");
+  const label = asked ? "The coordinator has not started it" : "Review";
+  if (!liveCoordinator) return off(label, notRunningText);
+  if (!filesLoaded) return off(label, "Reading the changes…");
+  if (!hasFiles) return off(label, "No code changes to review.");
+  if (review?.state === "done" && !review.closed) return off(label, "Send or dismiss the last review first.");
+  return { label, disabled: false, tooltip: null };
+}
+
+const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** The needs-you card for a task's review, or null. `terminals` is Herdr's list. */
+export function reviewCard(task, terminals = []) {
+  const { id, review } = task;
+  if (!review) return null;
+  if (review.state === "running") {
+    const waits = review.term && terminals.some(
+      (t) => t.address === review.term && t.status === "blocked" && t.state !== "finished");
+    return waits ? {
+      kind: "review-dialog", task: id, term: review.term,
+      text: `${id} · the reviewer waits at a permission dialog`, buttons: ["Show agent"],
+    } : null;
+  }
+  if (review.closed) return null;
+  const by = `${id} · review by ${review.label}`;
+  if (review.state === "done") {
+    // No counts means the findings did not read: don't claim there are none.
+    const counts = review.blockers == null ? ""
+      : `: ${count(review.blockers, "blocker")}, ${count(review.suggestions, "suggestion")}`;
+    return { kind: "review-done", task: id, n: review.n, text: by + counts, buttons: ["Open", "Dismiss"] };
+  }
+  if (review.state === "failed") {
+    return {
+      kind: "review-failed", task: id, n: review.n, text: `${by} failed: ${review.why}`, buttons: ["Dismiss"],
+    };
+  }
+  return null;
+}
+
+/** "7 files · +120 −30", from `hsk diff --files`. */
+export function diffTotals(files) {
+  const sum = (key) => files.reduce((total, f) => total + f[key], 0);
+  return `${count(files.length, "file")} · +${sum("added")} −${sum("removed")}`;
 }

@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   parsePatch, lineMaps, commentKey, placeComments, placeFindings, formatRequest,
+  modelOptions, reviewSentence, reviewButtonState, reviewCard, hasArtifact, commentableReason, isCommentable,
+  diffTotals,
 } from "../review.js";
 
 // The patches below are as `git diff` writes them for these base and head texts.
@@ -220,4 +222,145 @@ test("formatRequest writes every item form, by path then line, removed first, th
    a tenth item
 10. General
    The README still names the old flag.`);
+});
+
+const NOW = Date.parse("2026-12-22T12:00:00Z");
+const NOT_RUNNING = "No coordinator is running.";
+
+test("modelOptions puts Default first, then the list grouped by CLI", () => {
+  const models = [
+    { id: "claude/sonnet:low", cli: "claude", label: "sonnet:low" },
+    { id: "agy/gemini", cli: "agy", label: "gemini" },
+    { id: "claude/opus:medium", cli: "claude", label: "opus:medium" },
+  ];
+  assert.deepEqual(modelOptions(models, null), {
+    groups: [
+      { cli: null, items: [{ id: null, label: "Default" }] },
+      { cli: "claude", items: [{ id: "claude/sonnet:low", label: "sonnet:low" },
+        { id: "claude/opus:medium", label: "opus:medium" }] },
+      { cli: "agy", items: [{ id: "agy/gemini", label: "gemini" }] },
+    ],
+    defaultOnly: false,
+    error: null,
+  });
+});
+
+test("modelOptions gives Default alone for an empty, missing or bad list", () => {
+  const only = [{ cli: null, items: [{ id: null, label: "Default" }] }];
+  for (const models of [[], undefined, null, "x"]) {
+    assert.deepEqual(modelOptions(models, null), { groups: only, defaultOnly: true, error: null });
+  }
+  assert.deepEqual(modelOptions([{ id: "a/b", cli: "a", label: "b" }], "bad [review.models]"),
+    { groups: only, defaultOnly: true, error: "bad [review.models]" });
+});
+
+test("reviewSentence names the task and any model", () => {
+  assert.equal(reviewSentence("T3", null), "Review T3.");
+  assert.equal(reviewSentence("T3", ""), "Review T3.");
+  assert.equal(reviewSentence("T3", "claude/sonnet:low"), "Review T3 with claude/sonnet:low.");
+});
+
+const button = (over) => reviewButtonState({
+  task: { review: null }, liveCoordinator: true, filesLoaded: true, hasFiles: true, askedAt: null,
+  now: NOW, notRunningText: NOT_RUNNING, ...over,
+});
+const doneReview = { state: "done", closed: false };
+
+test("the Review button is ready, or disabled with the first reason that applies", () => {
+  assert.deepEqual(button({}), { label: "Review", disabled: false, tooltip: null });
+  const off = (tooltip) => ({ label: "Review", disabled: true, tooltip });
+  const all = { liveCoordinator: false, filesLoaded: false, hasFiles: false, task: { review: doneReview } };
+  assert.deepEqual(button(all), off(NOT_RUNNING));
+  assert.deepEqual(button({ ...all, liveCoordinator: true }), off("Reading the changes…"));
+  assert.deepEqual(button({ hasFiles: false, task: all.task }), off("No code changes to review."));
+  assert.deepEqual(button({ task: all.task }), off("Send or dismiss the last review first."));
+});
+
+test("a failed or closed review does not disable the Review button", () => {
+  for (const review of [{ state: "failed", closed: false }, { state: "done", closed: true }]) {
+    assert.deepEqual(button({ task: { review } }), { label: "Review", disabled: false, tooltip: null });
+  }
+});
+
+test("a running review shows its model and time, whatever else is true", () => {
+  const task = { review: { state: "running", label: "opus:medium", started: "2026-12-22T11:59:48Z" } };
+  const running = { label: "Reviewing · opus:medium · 0m12s", disabled: true, tooltip: null };
+  assert.deepEqual(button({ task }), running);
+  assert.deepEqual(button({ task, liveCoordinator: false, askedAt: NOW }), running);
+});
+
+test("after a click the button says Asked for two minutes, then can be pressed again", () => {
+  assert.deepEqual(button({ askedAt: NOW - 119999 }), { label: "Asked", disabled: true, tooltip: null });
+  const late = "The coordinator has not started it";
+  assert.deepEqual(button({ askedAt: NOW - 120000 }), { label: late, disabled: false, tooltip: null });
+  assert.deepEqual(button({ askedAt: NOW - 120000, liveCoordinator: false }),
+    { label: late, disabled: true, tooltip: NOT_RUNNING });
+});
+
+const reviewed = (review) => ({ id: "T3", review: { n: 2, label: "opus:medium", term: "t9", ...review } });
+
+test("a finished review's card counts its findings", () => {
+  assert.deepEqual(reviewCard(reviewed({ state: "done", blockers: 2, suggestions: 1 })), {
+    kind: "review-done", task: "T3", n: 2, buttons: ["Open", "Dismiss"],
+    text: "T3 · review by opus:medium: 2 blockers, 1 suggestion",
+  });
+  assert.equal(reviewCard(reviewed({ state: "done", blockers: 1, suggestions: 0 })).text,
+    "T3 · review by opus:medium: 1 blocker, 0 suggestions");
+  // A done review whose findings file did not read has no counts to give.
+  assert.equal(reviewCard(reviewed({ state: "done" })).text, "T3 · review by opus:medium");
+});
+
+test("a failed review's card says why", () => {
+  assert.deepEqual(reviewCard(reviewed({ state: "failed", why: "it timed out" })), {
+    kind: "review-failed", task: "T3", n: 2, buttons: ["Dismiss"],
+    text: "T3 · review by opus:medium failed: it timed out",
+  });
+});
+
+test("a reviewer at a permission dialog has a card while Herdr says so", () => {
+  const task = reviewed({ state: "running" });
+  assert.deepEqual(reviewCard(task, [{ address: "t9", status: "blocked" }]), {
+    kind: "review-dialog", task: "T3", term: "t9", buttons: ["Show agent"],
+    text: "T3 · the reviewer waits at a permission dialog",
+  });
+  for (const terminals of [undefined, [], [{ address: "t9", status: "working" }],
+    [{ address: "t1", status: "blocked" }], [{ address: "t9", status: "blocked", state: "finished" }]]) {
+    assert.equal(reviewCard(task, terminals), null);
+  }
+});
+
+test("there is no card without a review or once it is closed", () => {
+  assert.equal(reviewCard({ id: "T3", review: null }), null);
+  assert.equal(reviewCard({ id: "T3" }), null);
+  assert.equal(reviewCard(reviewed({ state: "done", closed: true })), null);
+  assert.equal(reviewCard(reviewed({ state: "failed", closed: true })), null);
+});
+
+test("a task has an artifact once it is done or accepted, or has a PR", () => {
+  assert.equal(hasArtifact({ status: "done" }), true);
+  assert.equal(hasArtifact({ status: "accepted" }), true);
+  assert.equal(hasArtifact({ status: "running", pr: "u" }), true);
+  assert.equal(hasArtifact({ status: "running", pr: null }), false);
+});
+
+// Each task also matches every later reason, so these check the order.
+const reason = (task, foreign, expected) => {
+  assert.equal(commentableReason(task, foreign), expected);
+  assert.equal(isCommentable(task, foreign), expected === null);
+};
+test("read only: Merged comes first", () => reason({ merged: true, pr: null, status: "running" }, true, "Merged"));
+test("read only: then No PR", () => reason({ pr: null, status: "accepted" }, true, "No PR"));
+test("read only: then Task accepted", () => reason({ pr: "u", status: "accepted" }, true, "Task accepted"));
+test("read only: then another branch", () => reason({ pr: "u", status: "running" }, true,
+  "The PR is on another branch"));
+test("read only: then the worker is on it", () => reason({ pr: "u", status: "running" }, false,
+  "The worker is on it"));
+test("a waiting, blocked or done task with a PR takes comments", () => {
+  for (const status of ["waiting", "blocked", "done"]) reason({ pr: "u", status }, undefined, null);
+});
+
+test("diffTotals counts files and lines", () => {
+  assert.equal(diffTotals([{ added: 100, removed: 30 }, { added: 20, removed: 0 }]), "2 files · +120 −30");
+  assert.equal(diffTotals([{ added: 1, removed: 0 }]), "1 file · +1 −0");
+  assert.equal(diffTotals([]), "0 files · +0 −0");
 });
