@@ -370,12 +370,14 @@ export function diffRow(view, r, size) {
   }
   if (r.kind === "card") {
     const older = r.item.older ? " · on an older version" : "";
+    // listRows gives the card 12px beyond its lines: the padding and border.
+    const each = (r.h - 12) / (r.text.length + 1);
+    const cardLine = (color, value) => div().flex_none().h(each).line_height(`${each}px`).truncate()
+      .text_color(color).child(value);
     return div().w_full().h(r.h).px(12).py(4).cursor_pointer()
       .child(v_flex().w_full().h_full().px(8).rounded(6).border(1).border_color(t.border).bg(t.surface)
-        .child(div().h(r.h / (r.text.length + 1)).truncate().text_size(size - 2).text_color(t.muted)
-          .child(`${author(r.item)}${older}`))
-        .children(r.text.map((line) => div().h((r.h - 12) / (r.text.length + 1)).truncate().text_size(size)
-          .text_color(t.foreground).child(line || " "))));
+        .child(cardLine(t.muted, `${author(r.item)}${older}`).text_size(size - 2))
+        .children(r.text.map((line) => cardLine(t.foreground, line || " ").text_size(size))));
   }
   const number = (n) => div().flex_none().w(size * 3.2).text_color(t.dim).child(n == null ? "" : String(n));
   const { row } = r;
