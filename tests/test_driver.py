@@ -2166,8 +2166,8 @@ class PauseStopResume(TickCase):
         self.assertEqual(self.task(1).get("status"), "blocked")
 
 
-class Budget(TickCase):
-    """[run] stop_task_over_budget and idle_hours."""
+class IdleClock(TickCase):
+    """[run] idle_hours."""
 
     def setUp(self):
         super().setUp()
@@ -2209,39 +2209,6 @@ class Budget(TickCase):
     def read_inbox(self):
         with open(self.inbox) as f:
             return json.load(f)
-
-    def over_3x(self):
-        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
-        self.hc(rules=[{"on": "run", "status": "working"}])
-        code, out, err = self.e.hsk("dispatch", self.tasks, "T1")
-        self.assertEqual(code, 0, err)
-        write(os.path.join(self.e.state, "herdr-spec-kit", "sessions", out["session"] + ".json"),
-              json.dumps({"cost": 0.35, "context_pct": 20}))
-
-    def test_stop_task_over_budget_false_only_emits_over_budget(self):
-        self.over_3x()
-        code, out, err = self.e.hsk("wait", self.tasks, "T1")
-        self.assertEqual((out["event"], out["ratio"]), ("over_budget", 3.5), err)
-        self.assertNotIn("stopped", out)
-        self.assertEqual(self.task(1).get("status"), "running")
-
-    def test_stop_task_over_budget_true_blocks_the_task_at_3x(self):
-        self.e.config("[run]\nstop_task_over_budget = true\n")
-        self.over_3x()
-        code, out, err = self.e.hsk("wait", self.tasks, "T1")
-        self.assertEqual((out["event"], out["status"], out["stopped"]), ("over_budget", "blocked", True), err)
-        t = self.task(1)
-        self.assertEqual((t.get("status"), t.get("term")), ("blocked", None))
-        with open(self.hc_state) as f:
-            self.assertEqual(json.load(f)["removed"], ["f1"])
-
-    def test_tick_blocks_a_task_at_3x_when_set(self):
-        self.e.config("[run]\nstop_task_over_budget = true\n")
-        self.over_3x()
-        out = self.tick()
-        self.assertEqual((out["step"], out["event"], out["task"], out["inbox"]),
-                         ("over_budget", "over_budget", "T1", "over_budget"))
-        self.assertEqual(self.task(1).get("status"), "blocked")
 
     def test_idle_fires_after_idle_hours_with_no_change(self):
         import time
@@ -2288,9 +2255,9 @@ class Budget(TickCase):
         self.watch("--once")
         self.assertEqual(self.drive()["last_change_ts"], 1.0)
 
-    def test_a_leftover_max_run_dollars_is_ignored(self):
-        """The dollar cap is gone: an old config that still sets it changes nothing and says nothing."""
-        self.e.config("[run]\nmax_run_dollars = 5\n")
+    def test_leftover_budget_keys_are_ignored(self):
+        """The budget caps are gone: an old config that still sets them changes nothing and says nothing."""
+        self.e.config("[run]\nmax_run_dollars = 5\nstop_task_over_budget = true\n")
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
         self.hc(rules=[{"on": "run", "status": "working"}])
         self.assertEqual(self.tick()["step"], "dispatch")

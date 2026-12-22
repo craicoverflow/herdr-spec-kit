@@ -53,7 +53,7 @@ exit gives the reason. Give a question or the result to `hsk ask` or `hsk done` 
    brief stands alone: copy what the worker needs from the spec, and never name the spec or the plan
    file. Every path in its `## Scope` is one you saw in step 1, or a new file in a folder you saw.
    **Size each task:** score the six factors and run `hsk size D<n> S<n> V<n> R<n> N<n> C<n>
-   [--kind <kind>]`; copy its `card` into `## Sizing` (with its `note`, if any) and its `segments`
+   [--kind <kind>]`; copy its `card` into `## Sizing` and its `segments`
    onto the tasks line. When an `override:` line is needed: `reference.md`, "Tier".
 6. **Ask who may merge each PR, and how to check it live.** List every **PR task**: a task with no
    `worker`, or the last task of its worker group. A task that is not last in its group has no PR, so

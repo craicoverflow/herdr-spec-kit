@@ -8,8 +8,8 @@ agent reads it at run time.
 ## The loop: hsk tick and hsk drive
 
 `hsk tick <tasks>` is the only router. It looks at the run once, takes one deterministic step under
-`plans/.<prefix>.tick.lock`, records it in `events.jsonl` and exits. In order, it acts on a task past its
-budget, a worker that reported, exited or sits in a dialog, an event from the PR watcher, then the next
+`plans/.<prefix>.tick.lock`, records it in `events.jsonl` and exits. In order, it acts on a
+worker that reported, exited or sits in a dialog, an event from the PR watcher, then the next
 ready task or a pending `verify`. The steps are the commands below (`dispatch`, `settle`, `triage`,
 `pr-rule`, `fix`, `merge`), called in code.
 
@@ -196,7 +196,6 @@ returns are looped over inside `hsk`, not in the coordinator's context.
 - `blocked` and `dialog` events with the agent kept name the `worktree`, `branch` and `tasks restore`
   command for the person. When no agent is left on a task without a PR (two failed starts, a refused
   reset), `hsk` removes the worktree via `tasks restore`.
-- The live budget check: `over_budget` at 3x the brief's budget, again at 6x, and so on.
 
 ## hsk settle and the ladder
 

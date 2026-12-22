@@ -25,10 +25,9 @@ effort is the main cost lever. Rates and the failure ladder are in `../run/cost-
 | N novelty | copies a pattern | familiar libraries | new API or version |
 | C context | under about 1k lines to read | 1k to 3k | over 3k |
 
-`python3 "$HSK" size D0 S0 V1 R0 N0 C0 [--kind <kind>]` applies the mapping and the budget rule
-below and prints the card line (`D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02`),
-the tasks-line segments and any note for the brief. Copy them; score the factors yourself. The model
-names are Haiku 5.5, Sonnet 5.5 and Opus 5.5.
+`python3 "$HSK" size D0 S0 V1 R0 N0 C0 [--kind <kind>]` applies the mapping below and
+prints the card line (`D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none`) and the tasks-line segments.
+Copy them; score the factors yourself. The model names are Haiku 5.5, Sonnet 5.5 and Opus 5.5.
 
 | Tier | Alias | Mapping |
 |---|---|---|
@@ -45,12 +44,6 @@ names are Haiku 5.5, Sonnet 5.5 and Opus 5.5.
   `override: <reason>` line in the brief. So `xhigh` and `max` always need one, and a `high` the mapping
   gives needs nothing. A profile's sizing hint goes there too, as
   `override: profile <file name>: <hint>`. `tasks.py lint` errors on a departure without one, and on a task line whose tier, effort or advisor differs from the card.
-- **Budget** (`budget $<n>` on the card, optional): the median dollars that `tasks.py stats` shows for the task's
-  `kind` (kind `none` when it has none) at that `tier:effort`, when its n is at least 5; otherwise the
-  figure from the table in `cost-guidance.md`. For `max`, or when an advisor is set and the table has
-  no figure, use the next figure up and add a short note in the brief. The budget is recorded in the
-  ledger and shown by `stats`. It is not enforced. Without it the task gets no `over_budget` alert and, with
-  no ledger median either, adds nothing to the plan's projected spend; nothing else changes.
 - Write `effort <level>`, `advisor <model>` (only when not `none`) and optionally `kind <name>` on the
   tasks line, matching the card. Haiku takes `low` to `max`; `low` may skip checks.
 - When the call is close, take the lower value. A failed gate gets the same agent one effort level
@@ -160,7 +153,7 @@ Effort: <level>.
 - Stop once you have reported.
 
 ## Sizing
-D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none · budget $0.02
+D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none
 override: <optional: why the card departs from the mapping>
 
 ## Gate

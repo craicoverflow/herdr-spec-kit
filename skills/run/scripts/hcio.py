@@ -278,12 +278,11 @@ def send(term, text, raw=False):
     return before
 
 
-def wait_report(term, deadline, since_turn, report, nudge=None, check=None, busy_key=None, allow_dialog=False):
+def wait_report(term, deadline, since_turn, report, nudge=None, busy_key=None, allow_dialog=False):
     """Wait until report() gives a result, or an event that needs the caller.
 
     report(): None, or the report (a dict) once its file is in place.
     nudge: text sent once on a silent turn end; a second silent end is a failure.
-    check(): None, or an event dict raised while waiting (the live budget check).
     busy_key: the agent's busy marker key (its start session id), or None.
     allow_dialog: wait through a permission dialog for the person to answer it, up to the deadline.
     Returns a dict with "event": the report's, or dialog, exited, silent, timeout."""
@@ -328,10 +327,6 @@ def wait_report(term, deadline, since_turn, report, nudge=None, check=None, busy
                     return {"event": "silent", "turn": turn}
                 continue
             return {"event": "silent", "turn": turn}
-        if check:
-            ev = check()
-            if ev:
-                return ev
         left = deadline - time.time()
         if left <= 0:
             return {"event": "timeout"}

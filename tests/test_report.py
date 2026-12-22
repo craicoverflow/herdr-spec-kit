@@ -940,8 +940,8 @@ class Events(test_driver.TickCase):
     plan_tasks = test_hsk_run.Run.tasksfile  # briefs with a branch, for dispatch
     group = test_hsk_run.Run.group
     hand_over = test_hsk_run.Run.hand_over
-    session = test_driver.Budget.session
-    live = test_driver.Budget.live
+    session = test_driver.IdleClock.session
+    live = test_driver.IdleClock.live
 
     SOLO = "repo . · tier haiku · effort low · gate %s · status pending"
 

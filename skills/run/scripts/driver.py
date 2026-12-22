@@ -93,7 +93,7 @@ def wait_gate(cfg, term, gate_file, sent_ts, session, tasks_path, tid):
         return {"event": "gate_pass" if text.startswith("gate: pass") else "gate_fail", "text": text}
     nudge = ("No gate report received. Run python3 \"$HSK\" finish %s %s --gate pass|fail with the reason on stdin, "
              "then end your turn." % (tasks_path, tid))
-    return hsk.hcio.wait_report(term, deadline, 0, report, nudge, None, busy_key=session)
+    return hsk.hcio.wait_report(term, deadline, 0, report, nudge, busy_key=session)
 
 
 def gate_why(r):
@@ -917,26 +917,7 @@ def fix_failed(path, tid, reason, result):
             "restored": rr.get("restored")}
 
 
-# The run's per-task budget stop and idle clock ([run] in config.toml; runs/<key>/drive.json).
-
-
-def task_over_budget(path, tid, cfg, ev):
-    """[run] stop_task_over_budget: at 3x its brief's budget, end the task's worker and block it."""
-    if not cfg.run("stop_task_over_budget"):
-        return ev
-    tf, t = hsk.load(path, tid)
-    term = t.get("term")
-    if term and hsk.hcio.alive(term):
-        hsk.hcio.end(term)
-    hsk.tset(path, tid, status="blocked", term="", owner="", started="")
-    log(hsk.run_key(tf), tid, by="budget", status="blocked", was=t.get("status"), why="over_budget")
-    ev = dict(ev, status="blocked", stopped=True)
-    if not t.get("pr") or not tasks.task_worktree(tf, t):
-        ev.update(hsk.restore(path, tid))
-    else:
-        ev["restored"] = None
-    ev["say"] += "; its worker was ended and the task blocked ([run] stop_task_over_budget)"
-    return ev
+# The run's idle clock ([run] in config.toml; runs/<key>/drive.json).
 
 
 def fingerprint(tf):
@@ -978,7 +959,7 @@ def idle_for(d, cfg):
 # Every event a tick step can return is in exactly one of these (tests/test_driver.py, EventNames).
 # Stops that need the person: tick writes them to the run's inbox. So does an event in none of the three.
 PERSON_EVENTS = ("blocked", "dialog", "trust", "ask", "closed", "head_moved", "main_failed", "no_checks",
-                 "bot_timeout", "dequeued", "over_budget", "merge_refused", "error", "idle", "manual", "no_pr")
+                 "bot_timeout", "dequeued", "merge_refused", "error", "idle", "manual", "no_pr")
 # Told to the person (their `say` line), with nothing to answer. `ready` is one under the merge policy `never`;
 # under `ask` it is a question (step `ask`).
 NOTICES = ("bot_assessed", "awaiting_approval", "on_ready_failed", "escalated", "ready")
@@ -1321,21 +1302,7 @@ class Tick:
                             "say": "the run is idle: %s is blocked and needs you" % tid}
         return "idle", None
 
-    def over_budget(self):
-        """The first running task past 3x its brief's budget (once per 3x step): (task, event) or None."""
-        for t in self.tf.tasks():
-            if t.get("status") != "running":
-                continue
-            check = hsk.budget_check(self.tf, t, self.cfg)
-            ev = check() if check else None
-            if ev:
-                return t, ev
-        return None
-
     def step(self):
-        ob = self.over_budget()
-        if ob:
-            return self.record("over_budget", ob[0].id, ob[1], None)
         seen = None
         for t in self.tf.tasks():
             if t.get("status") == "running":

@@ -7,10 +7,6 @@
   "spec": "/tmp/example/demo/specs/demo-spec.md",
   "paused": true,
   "pause_why": "person",
-  "budget": {
-   "cap": 5.0,
-   "spent": 0.4
-  },
   "cost": 0.5,
   "coordinator": {
    "term": "t1",
