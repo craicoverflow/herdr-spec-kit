@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   card, graph, diff, matchRun, timeAgo, tabShown, peekable, shellModal, MOD,
   taskActions, taskDocs, taskContext, criteriaTally, moves,
-  reviewCards, hasReviewSupport, hasFilesSupport, localReport,
+  reviewCards, hasReviewSupport, hasFilesSupport, localReport, hasArtifactTab, shownTab,
 } from "../model.js";
 
 const load = (name) => JSON.parse(readFileSync(new URL(`../fixtures/${name}.json`, import.meta.url)));
@@ -347,4 +347,16 @@ test("another machine's reviewer is found by the name Herdr gives it", () => {
   assert.equal(cards.find((c) => c.kind === "review-dialog").term, "box/t99");
   assert.equal(byId(r.tasks).T1.review, null);
   assert.equal("review" in localReport(load("mockup"), "box").tasks[0], false);
+});
+
+test("an artifact task's tabs follow the report: Artifact for Diff, and back to Overview without one", () => {
+  const r = load("review");
+  const { T1, T5 } = byId(r.tasks);
+  assert.equal(hasArtifactTab(r, T1), true);
+  assert.equal(hasArtifactTab(r, T5), false);
+  assert.equal(hasArtifactTab(supporting(r, "files"), T1), false);
+  assert.equal(shownTab(r, T1, "diff"), "artifact");
+  assert.equal(shownTab(r, T1, "brief"), "brief");
+  assert.equal(shownTab(r, T5, "artifact"), "overview");
+  assert.equal(shownTab(supporting(r, "files"), T1, "diff"), "diff");
 });

@@ -225,3 +225,35 @@ export function diffTotals(files) {
   const sum = (key) => files.reduce((total, f) => total + f[key], 0);
   return `${count(files.length, "file")} · +${sum("added")} −${sum("removed")}`;
 }
+
+// ---- unsent comments and dropped findings, as kept under one shared key: {[commentKey()]: entry}
+
+export const commentState = (store, key) =>
+  ({ comments: store?.[key]?.comments ?? [], dropped: store?.[key]?.dropped ?? [] });
+
+/** A copy of `store` with task `key` set to `state`, or without it once that is empty. */
+export function withCommentState(store, key, state) {
+  const { [key]: _old, ...rest } = store ?? {};
+  return state.comments.length || state.dropped.length ? { ...rest, [key]: state } : rest;
+}
+
+/** What Send would send: the comments, and each finding of an unclosed done review that is neither
+ *  dropped nor already among the comments as an edited one. */
+export function unsentCount(task, { comments, dropped }) {
+  const { review } = task;
+  if (review?.state !== "done" || review.closed) return comments.length;
+  const is = (i) => (x) => x?.review === review.n && x.finding === i;
+  const kept = (review.findings ?? [])
+    .filter((_, i) => !dropped.some(is(i)) && !comments.some((c) => is(i)(c.from)));
+  return comments.length + kept.length;
+}
+
+/** `state` without anything of review `n`, edited findings too. */
+export const withoutReview = ({ comments, dropped }, n) => ({
+  comments: comments.filter((c) => c.from?.review !== n),
+  dropped: dropped.filter((d) => d.review !== n),
+});
+
+/** When Review was asked for, or null once the report shows a review since. `asked` is {at, n}: the
+ *  time, and the task's review number at the click. */
+export const askedSince = (asked, review) => (asked && asked.n === (review?.n ?? null) ? asked.at : null);

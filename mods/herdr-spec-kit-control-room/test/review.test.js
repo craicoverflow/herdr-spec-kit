@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   parsePatch, lineMaps, commentKey, placeComments, placeFindings, formatRequest,
   modelOptions, reviewSentence, reviewButtonState, reviewCard, hasArtifact, commentableReason, isCommentable,
-  diffTotals,
+  diffTotals, commentState, withCommentState, unsentCount, withoutReview, askedSince,
 } from "../review.js";
 
 // The patches below are as `git diff` writes them for these base and head texts.
@@ -363,4 +363,40 @@ test("diffTotals counts files and lines", () => {
   assert.equal(diffTotals([{ added: 100, removed: 30 }, { added: 20, removed: 0 }]), "2 files · +120 −30");
   assert.equal(diffTotals([{ added: 1, removed: 0 }]), "1 file · +1 −0");
   assert.equal(diffTotals([]), "0 files · +0 −0");
+});
+
+const mine = { id: "m", from: null };
+const edited = { id: "e", from: { review: 2, finding: 0 } };
+
+test("the comment store keeps one entry per task and drops an empty one", () => {
+  assert.deepEqual(commentState(undefined, "k"), { comments: [], dropped: [] });
+  const store = { other: { comments: [mine], dropped: [] } };
+  const next = withCommentState(store, "k", { comments: [mine], dropped: [] });
+  assert.deepEqual(commentState(next, "k").comments, [mine]);
+  assert.deepEqual(Object.keys(store), ["other"]); // the value read is not changed
+  assert.deepEqual(withCommentState(next, "k", { comments: [], dropped: [] }), store);
+});
+
+test("unsent counts comments and the kept findings of an unclosed done review, each once", () => {
+  const review = { n: 2, state: "done", closed: false, findings: [{}, {}, {}] };
+  const state = { comments: [mine, edited], dropped: [{ review: 2, finding: 1 }, { review: 1, finding: 2 }] };
+  assert.equal(unsentCount({ review }, state), 3); // two comments and finding 2
+  for (const other of [null, { ...review, closed: true }, { ...review, state: "running" }]) {
+    assert.equal(unsentCount({ review: other }, state), 2);
+  }
+  assert.equal(unsentCount({ review: { n: 3, state: "done" } }, { comments: [], dropped: [] }), 0);
+});
+
+test("dismissing a review drops all its findings and keeps the person's comments", () => {
+  const older = { id: "o", from: { review: 1, finding: 0 } };
+  const state = { comments: [mine, edited, older], dropped: [{ review: 2, finding: 1 }, { review: 1, finding: 1 }] };
+  assert.deepEqual(withoutReview(state, 2), { comments: [mine, older], dropped: [{ review: 1, finding: 1 }] });
+});
+
+test("an ask counts until the report shows another review", () => {
+  assert.equal(askedSince(undefined, null), null);
+  assert.equal(askedSince({ at: 5, n: null }, null), 5);
+  assert.equal(askedSince({ at: 5, n: null }, { n: 1 }), null);
+  assert.equal(askedSince({ at: 5, n: 1 }, { n: 1 }), 5);
+  assert.equal(askedSince({ at: 5, n: 1 }, { n: 2 }), null);
 });
