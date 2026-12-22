@@ -109,6 +109,7 @@ function needed(view) {
 
 /** Shows the diff read last, and places the comments on it. */
 export function reload(view, cx) {
+  forgetRefusal(view);
   show(view, view.screen.latest);
   loadPatches(view, cx);
   showHandoff(view, cx);
@@ -265,6 +266,11 @@ export function clickRow(view, key, cx) {
 
 // ---- sending
 
+export function dismiss(view, n, cx) {
+  forgetRefusal(view);
+  view.dismiss({ task: view.screen.taskId, n }, cx);
+}
+
 /** Sends every comment and kept finding as one change request. `force` is the person's yes, and sends what
  *  the refused send would have. */
 export function send(view, cx, force = false) {
@@ -284,6 +290,7 @@ export function send(view, cx, force = false) {
   const term = view.around(m.task).coordinator;
   Object.assign(s, { sending: true, error: null, retry: null, note: null, hint: null });
   s.picked = null;
+  view.keys.focus(); // so that Esc comes here, and not past the screen
   cx.notify();
   cx.spawn(async (cx) => {
     const item = { kind: "request", task: taskId, words: what.body, force };
@@ -291,7 +298,8 @@ export function send(view, cx, force = false) {
     try {
       const out = await act(machine, command(item, tasksFile));
       if (!out) throw new Error("herdr-spec-kit is not installed on that machine.");
-      if (!["started", "dialog"].includes(out.event)) {
+      if (out.event === "repo_busy") error = "Another task is using this repo. Try again when it is done.";
+      else if (!["started", "dialog"].includes(out.event)) {
         error = String(out.say ?? out.why ?? out.msg ?? out.event).split("\n")[0];
       }
     } catch (e) {
@@ -335,6 +343,8 @@ async function sent(view, { sent: comments, review }, { key, tasksFile, taskId, 
 
 export function screenKey(view, e, cx) {
   const { control, platform, alt } = e.modifiers;
+  // Closing mid-send would leave what went looking unsent.
+  if (view.screen.sending && e.key === "escape") return cx.stop_propagation();
   if (view.typing) {
     if (e.key !== "escape") return;
     view.typing.blur(); // Esc leaves the text box, not the screen
@@ -504,8 +514,9 @@ function header(view, m) {
         s.sending ? "Sending…" : `Send to worker (${m.count})`, s.editor ? "Save or cancel the comment first" : null,
         (_e, cx) => send(view, cx), blocked)))
       .when(m.reason !== null, (el) => el.child(note(t.muted, m.reason)))
-      .when(m.review, (el) => el.child(button("screen-dismiss", "Dismiss", "Drop this review's findings",
-        (_e, cx) => view.dismiss({ task: task.id, n: m.review.n }, cx), s.sending)))
+      .when(m.review, (el) => el.child(button("screen-dismiss", "Dismiss",
+        s.editor ? "Save or cancel the comment first" : "Drop this review's findings",
+        (_e, cx) => dismiss(view, m.review.n, cx), s.sending || Boolean(s.editor))))
       // Closing now would leave what was sent looking unsent.
       .child(button("screen-close", "✕", "Close (Esc)", () => closeOverlay(view.part.overlay), s.sending)))
     .when(can(view.report, "review"), (el) => el.child(reviewControl(view, task)))
@@ -525,7 +536,8 @@ function header(view, m) {
     .when(s.problem, (el) => el.child(note(t.blocked, `Could not refresh: ${s.problem}`)))
     .when(m.newer, (el) => el.child(line()
       .child(note(t.foreground, "New changes"))
-      .child(button("reload", "Reload", "Show the new commits", (_e, cx) => reload(view, cx), s.sending))));
+      .child(button("reload", "Reload", s.editor ? "Save or cancel the comment first" : "Show the new commits",
+        (_e, cx) => reload(view, cx), s.sending || Boolean(s.editor)))));
 }
 
 export function screenView(view, font) {
