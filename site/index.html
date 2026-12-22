@@ -2113,17 +2113,18 @@ footer {
   <!-- MOD RECIPE -->
   <section class="wrap section-divider" id="mod" aria-labelledby="mod-heading">
     <h2 id="mod-heading">Mod recipe: the control room.<br>See a run as a graph, and act on it.</h2>
-    <p>The control room is a Herdr mod that draws one herdr-spec-kit run as a dependency graph in a dialog over your work. Retry, stop, escalate and resume run <code>hsk</code> directly, with no coordinator and no tokens; merging, fixing and answering go to the coordinator as one sentence.</p>
+    <p>The control room is a Herdr mod made to be the one place you work from: a run as a dependency graph, every other run beside it, and buttons that run <code>hsk</code> directly, with no coordinator and no tokens.</p>
     <ul>
-      <li><strong>Shells:</strong> click a task with a live agent to open its terminal and type in it; a header button does the same for the coordinator.</li>
-      <li><strong>Actions:</strong> Retry, Stop and Escalate a task (the last two ask first).</li>
-      <li><strong>Reading:</strong> a task's brief, handoff and diff, and the run's spec. Hover a task for what it is meant to deliver.</li>
+      <li><strong>Inspect:</strong> select a task for its brief, handoff, diff and attempts, and its worker's own result and evidence for each acceptance criterion: pass, fail or not checked.</li>
+      <li><strong>Act:</strong> merge, answer, pass a manual gate, request a change, retry, stop, escalate, reorder or add to a task; pause or stop the run.</li>
+      <li><strong>Start:</strong> describe new work to start an interview, or start a run's coordinator, without leaving the room.</li>
+      <li><strong>Shells:</strong> open any agent's terminal over the room and type in it.</li>
       <li><strong>Needs you:</strong> a button per task waiting on you, and a toast when a run needs you while the control room is closed.</li>
     </ul>
     <ol>
       <li>Install the kit in your agent. In Claude Code, the <code>SessionStart</code> hook installs the mod where Herdr is and keeps it at the plugin's version; in other agents (Codex, Antigravity, Mistral Vibe, DeepSeek), run <code>python3 skills/run/scripts/hsk.py mod install</code> once by hand.</li>
       <li>Open it: <code>herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'</code>, or <strong>Control room</strong> in the command palette.</li>
-      <li>Merge, Fix and Answer need a running coordinator. Requires <code>herdr-app</code>, <code>hc</code> and Python 3.9+.</li>
+      <li>Pick a run in the rail, or press <code>n</code> to describe new work. Requires <code>herdr-app</code>, <code>hc</code> and Python 3.9+.</li>
     </ol>
     <p>Full recipe and developer notes: <a href="https://github.com/craicoverflow/herdr-spec-kit/blob/main/docs/mod-recipe.md">docs/mod-recipe.md</a>.</p>
   </section>
@@ -2585,7 +2586,7 @@ footer {
     { name: 'spec', group: 'step1', step: 'Step 1', meta: 'opus:medium · 1h', desc: 'The front door, for a vague ask too. Dispatches one spec agent to interview you at the depth you pick, one question at a time or in rounds, write the spec (including how you will know it worked live), and run up to two review rounds. Approved only on your explicit yes.' },
     { name: 'plan', group: 'step2', step: 'Step 2', meta: 'sonnet:high · 1h', desc: 'Writes a thin plan, linted tasks file, and one stand-alone brief per task (plus optional outside-repo test baseline). Asks who may merge each PR and proposes a check card to verify each one live. Dispatches no task.' },
     { name: 'run', group: 'step3', step: 'Step 3', meta: 'coordinator', desc: 'Runs in whichever agent and model you are using (warns once if heavy, never blocks). A relay: starts `hsk drive`, which dispatches each task serially as an ephemeral sub-agent, runs gates and the retry/triage ladder, watches PRs, merges, and verifies with no model in the loop, then tells you word for word what needs you. Say “Move T5 before T3.” to change the order or a dependency of tasks that have not started.' },
-    { name: 'build', group: 'step3', step: 'Step 3', meta: 'worker contract', desc: 'What each task worker follows inside its worktree: thin slices, tests first, clean working tree, and a concise handoff note via hsk finish.' },
+    { name: 'build', group: 'step3', step: 'Step 3', meta: 'worker contract', desc: 'What each task worker follows inside its worktree: thin slices, tests first, clean working tree, then a concise handoff note and a result with evidence for each acceptance criterion, via hsk finish.' },
     { name: 'review', group: 'any', step: 'Used by spec & plan', meta: 'no edit tools · 5m', desc: 'Not a step you run: the mode the spec agent and the planner use for a fresh-context review of a spec or plan (round 1 of a plan also checks task tier sizing). Blockers and suggestions; never edits.' },
     { name: 'idea-refine', group: 'any', step: 'Any phase', meta: 'MIT · agent-skills', desc: 'Refines a vague idea through divergent and convergent thinking in whatever agent and model you are using (sub-agent relay is opt-in). Adapted from Addy Osmani’s agent-skills.' },
     { name: 'config', group: 'any', step: 'Any phase', meta: 'config.toml', desc: 'Edits local ~/.config/herdr-spec-kit/config.toml: one cost preset (lean, balanced, quality), tier models, coordinator/planner/spec model and effort, reviewer argv, lean flags, check-card KB, and timeouts — guided or key = value.' }

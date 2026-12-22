@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 
+import criteria
 import ledger
 import tasks
 import watch
@@ -71,7 +72,8 @@ def run_info(tf, cfg, events):
     key = tf.prefix
     info = run_state(tf, events)
     # What can be done to a task with this kit, so an older control room or kit offers no dead button.
-    info.update(supports=["retry", "stop", "escalate", "diff"], pause_why=pause_why(info["paused"]),
+    info.update(supports=["retry", "stop", "escalate", "diff", "merge", "fix", "answer", "gate", "request", "amend",
+                          "reorder", "pause", "coordinator"], pause_why=pause_why(info["paused"]),
                 cost=ledger.run_cost(key, cfg.billing())[0]["dollars"])
     return info
 
@@ -249,7 +251,9 @@ def task_list(tf, events, sidecars):
                     "term": t.get("term") or None, "started": t.get("started") or None, "ctx_pct": pct,
                     "cost": cost, "waiting_on": waits.get(t.id), "triage": t.get("triage") or None,
                     "attempts": attempts(tf, t, lines, starts), "last_handoff_line": last_handoff_line(tf, t),
-                    "brief": existing(tf.brief_path(t)), "handoff": existing(tf.handoff_path(t))})
+                    "brief": existing(tf.brief_path(t)), "handoff": existing(tf.handoff_path(t)),
+                    # The worker's own word, not a check: a control room must say so.
+                    "criteria": criteria.report(tf, t, read_text(tf.brief_path(t)))})
     return out
 
 
@@ -271,6 +275,15 @@ def pr_items(tf, t, w, since):
     return out
 
 
+def unfinished_gate(t):
+    """(kind, question) of a task whose worker is done and which waits on the person, not on a PR, else None."""
+    if t.get("status") != "waiting" or t.get("pr"):
+        return None
+    if t.get("gate") == "manual":
+        return "gate", "its worker reported done; did it pass?"
+    return "answer", "its worker reported done, but its handoff names no PR. What should it do?"
+
+
 def needs_you(tf, events, sidecars):
     import driver
 
@@ -284,6 +297,9 @@ def needs_you(tf, events, sidecars):
         if t.get("status") == "blocked":
             question = last_handoff_line(tf, t) or event.get("why") or None
             out.append(item("answer", t.id, t.get("pr") or None, since, question))
+        elif unfinished_gate(t):
+            kind, question = unfinished_gate(t)
+            out.append(item(kind, t.id, None, since, question))
     if os.path.exists(driver.pause_path(tf)):
         stops = [e.get("time") for e in events if e.get("event") == "paused"]
         out.append(item("resume", None, None, (stops[-1] if stops else None) or file_time(tf)))

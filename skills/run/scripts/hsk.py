@@ -45,6 +45,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(1, os.path.join(HERE, "..", "..", "review", "scripts"))
 
 import adapters  # noqa: E402
+import criteria  # noqa: E402
 import hcio  # noqa: E402
 import kitconfig  # noqa: E402
 import ledger  # noqa: E402
@@ -241,21 +242,24 @@ def cmd_argv(a, cfg):
     return 0
 
 
-def coordinator_argv(cfg, effort=None):
+def coordinator_argv(cfg, effort=None, prompt=None):
     """The argv of the person's coordinator session: [coordinator] model and effort (else the haiku
     tier's model and low; `effort` beats both) and the
     coordinator's lean start ([lean.coordinator] overrides it), built by the agents' own code so the
-    two cannot drift. Never --disable-slash-commands: the person types the kit's skills there."""
+    two cannot drift. Never --disable-slash-commands: the person types the kit's skills there.
+    With `prompt`, its first message, the argv is one to run as it is (the control room does)."""
     lean = cfg.lean(kitconfig.COORDINATOR)
     model, configured = cfg.role_model(kitconfig.COORDINATOR)
     effort = effort or configured
     base = ["claude", "--model", model or cfg.tier_model("haiku")]
     try:
-        argv, _ = adapters.build(base, kitconfig.COORDINATOR, None, effort=effort, lean=lean,
+        argv, _ = adapters.build(base, kitconfig.COORDINATOR, prompt, effort=effort, lean=lean,
                                  # It waits on agents for long stretches: an hour on every login.
                                  env=["CLAUDE_CODE_PROMPT_CACHE_TTL=1h"])
     except adapters.AdapterError as e:
         raise kitconfig.ConfigError(str(e))
+    if prompt:
+        return argv
     # For the person to type: the bare program name, and no leading `env`.
     argv = ["claude" if x == adapters.claude_path() else x for x in argv]
     return argv[1:] if argv[0] == "env" else argv
@@ -329,6 +333,9 @@ def repoint_mod():
 
 
 def cmd_coordinator(a, cfg):
+    if a.prompt:
+        out({"argv": coordinator_argv(cfg, a.effort, a.prompt)})
+        return 0
     repoint_mod()
     print(" ".join(shlex.quote(x) for x in coordinator_argv(cfg, a.effort)))
     return 0
@@ -1006,7 +1013,8 @@ def fail_task(path, tid, cfg, result, gate=None):
         nxt = tasks.EFFORTS[min(tasks.EFFORTS.index(cur) + 1, len(tasks.EFFORTS) - 1)]
         g = gate or {}
         msg = ("Follow %s/skills/build/SKILL.md. gate: fail. %s exited %s. Output: %s (full log: %s). %s Fix it on the "
-               "same branch, update the handoff, then report again with python3 \"$HSK\" finish %s %s --status done." % (
+               "same branch, update the handoff and the criteria results, then report again with python3 \"$HSK\" finish %s %s "
+               "--status done --criteria <results file> < <handoff file>." % (
                    KIT, (o["gate"] or {}).get("cmd") or "The gate", g.get("exit", "?"), g.get("tail") or g.get("log"),
                    g.get("log"), DEBUG_PROTOCOL, o["tasks"], tid))
         session = t.get("session")
@@ -1431,6 +1439,8 @@ def cmd_finish(a, cfg):
     tf, t = load(a.file, a.id)
     text = stdin_text()
     handoffs = os.path.dirname(tf.handoff_path(t))
+    if a.criteria and not a.status:
+        raise Fail("--criteria goes with --status")
     if a.gate:
         path = os.path.join(handoffs, "%s-gate.md" % t.id)
         write_text(path, ("gate: %s %s" % (a.gate, text.strip())).strip() + "\n")
@@ -1455,6 +1465,10 @@ def cmd_finish(a, cfg):
             raise Fail("the tree is not clean; commit or remove: %s. If you did not make them, leave them: write why "
                        "in the handoff and run finish again with --status blocked, so the person decides."
                        % ", ".join(dirty[:10]))
+    if a.criteria:
+        brief = report.read_text(tf.brief_path(t))
+        results = criteria.load(a.criteria, criteria.parse(brief) if brief is not None else None)
+        write_text(criteria.path(tf, t), criteria.record(t, results, stamp()))
     write_text(tf.handoff_path(t), "\n".join(lines) + "\n")
     # The report: written only after every check passed, so the coordinator never settles on a
     # handoff that finish would refuse.
@@ -2093,6 +2107,7 @@ def parser():
     s = sub.add_parser("coordinator", help="print the shell line that starts your lean coordinator session")
     s.add_argument("--effort", choices=kitconfig.EFFORTS, default=None,
                    help="default [coordinator] effort, else low; use medium if it starts misrouting")
+    s.add_argument("--prompt", help="its first message: prints {\"argv\": [...]} to run, instead of the shell line")
     s.set_defaults(fn=cmd_coordinator)
 
     s = sub.add_parser("cost", help="what a run, or a coordinator session, cost by role")
@@ -2220,6 +2235,9 @@ def parser():
     s.add_argument("id")
     s.add_argument("--status", choices=("done", "blocked"))
     s.add_argument("--gate", choices=("pass", "fail"))
+    s.add_argument("--criteria", metavar="JSON_FILE",
+                   help='with --status: the worker\'s own result per acceptance criterion of its brief, '
+                        '[{"n": 1, "result": "pass|fail|not_checked", "evidence": "..."}]')
     s.set_defaults(fn=cmd_finish)
     s = sub.add_parser("watch", help="poll waiting PRs without tokens; print the first event that needs you")
     s.add_argument("file")

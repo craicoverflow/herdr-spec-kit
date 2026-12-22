@@ -3,7 +3,6 @@
 // `confirm` and `sent` hold where a task action stands.
 
 import { div } from "gpui-kit";
-import { v_flex } from "gpui-base";
 import { exec, hc, run, notify, theme, openOverlay, closeOverlay } from "herdr";
 import { deliver, perform, readerModal, UNFOLLOWED } from "./model.js";
 import { act } from "./kit.js";
@@ -30,7 +29,7 @@ function start(view, action, { machine, tasksFile, coordinator }, cx) {
   view.sent = { pending: true };
   cx.notify();
   cx.spawn(async (cx) => {
-    view.sent = await perform((args) => act(machine, args), action,
+    view.sent = await perform((args, input) => act(machine, args, input), action,
       { tasksFile, tell: coordinator && ((text) => deliver(hc, coordinator, text)) });
     cx.notify();
   });
@@ -60,7 +59,8 @@ function controls(view, title, task) {
   }
   return [
     ...reads,
-    ...task.actions.map((action) => button(`do-${action.kind}`, action.label,
+    // One that needs words is for the control room: here the person types to the agent itself.
+    ...task.actions.filter((action) => !action.ask).map((action) => button(`do-${action.kind}`, action.label,
       `${action.label} ${action.task}`, (_e, cx) => {
         if (!action.confirm) return start(view, action, task, cx);
         view.confirm = action;
@@ -96,25 +96,4 @@ export function openPr(url, cx) {
       notify({ title: "Could not open the PR", body: String(e?.message ?? e), level: "error" });
     }
   });
-}
-
-/** A task with no shell running: what it is for, how it last ended, its attempts and its buttons. */
-export function taskDetail(view, font) {
-  const { detail, overlay } = view.part;
-  const t = theme();
-  const text = (size, color, value) => div().w_full().whitespace_normal().text_size(size)
-    .line_height(`${size * 1.45}px`).text_color(color).child(value);
-  return v_flex().id("detail").size_full().overflow_y_scroll().gap(8).px(16).py(14)
-    .bg(t.background).font_family(font)
-    .child(div().flex().items_start().gap(8)
-      .child(div().flex_1().min_w(0).child(text(14, t.foreground, detail.heading).font_weight(600)))
-      .child(button("close", "✕", "Close (Esc)", () => closeOverlay(overlay))))
-    .child(text(12, t.muted, `${detail.status} · no shell running`))
-    .child(div().flex().flex_wrap().items_center().gap(8).text_size(12)
-      .children(controls(view, detail.heading, detail.task)))
-    .when(detail.summary, (el) => el.child(text(12, t.foreground, detail.summary)))
-    .when(detail.note, (el) => el.child(text(12, t.muted, detail.note)))
-    .children(detail.attempts.map((a) => text(11, t.muted, `${a.text} · ${a.tip}`)))
-    .when(detail.pill?.url, (el) => el.child(div().flex().child(button("pr", `Open ${detail.pill.label}`,
-      detail.pill.url, (_e, cx) => openPr(detail.pill.url, cx)))));
 }

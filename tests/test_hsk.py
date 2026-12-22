@@ -518,6 +518,11 @@ class ToolsAndCache(unittest.TestCase):
         self.assertNotIn("--disable-slash-commands", self.coordinator())
         self.assertNotIn("SLASH_COMMAND_TOOL_CHAR_BUDGET", self.coordinator())
 
+    def test_coordinator_with_a_first_message_is_an_argv_to_run(self):
+        argv = json.loads(self.coordinator("--prompt=/herdr-spec-kit:interview it's $HOME"))["argv"]
+        self.assertEqual((argv[0], argv[-1]), ("env", "/herdr-spec-kit:interview it's $HOME"))
+        self.assertIn("CLAUDE_CODE_PROMPT_CACHE_TTL=1h", argv)
+
     def test_coordinator_model_and_effort_from_config(self):
         self.e.config('[tiers.haiku]\nmodel = "claude-haiku-5-5"\n\n[coordinator]\nmodel = "sonnet"\neffort = "medium"\n')
         self.assertIn("--model sonnet --effort medium ", self.coordinator())

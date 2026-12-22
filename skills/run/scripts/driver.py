@@ -45,14 +45,15 @@ PR_RULE_MESSAGE = ("CI checks on {pr} are already green; do not wait, poll, comm
 RESUME_FRESH_SECONDS = 300
 CI_LOG_LINES = 40
 FIX_MESSAGE = ("Follow {kit}/skills/build/SKILL.md. Fix round {round} of {allowed} on PR {pr}: {what}. Brief: {brief}. "
-               "Handoff: {handoff}. Failure: {tail}.{details} {rules} Update the handoff, then "
-               "report with python3 \"$HSK\" finish {tasks} {tid} --status done < <handoff file>. Task: {tid}. "
+               "Handoff: {handoff}. Failure: {tail}.{details} {rules} Update the handoff and the criteria results, then "
+               "report with python3 \"$HSK\" finish {tasks} {tid} --status done --criteria <results file> "
+               "< <handoff file>. Task: {tid}. "
                "Coordinator: {me}.{custom}{note}")
 REQUEST_MESSAGE = ("Follow {kit}/skills/build/SKILL.md. Change round {round} on PR {pr} (the person's request). "
                    "Brief: {brief}. Handoff: {handoff}. "
                    "The person's request, word for word:\n{request}\n"
-                   "{rules} Update the handoff, then report with "
-                   "python3 \"$HSK\" finish {tasks} {tid} --status done < <handoff file>. "
+                   "{rules} Update the handoff and the criteria results, then report with "
+                   "python3 \"$HSK\" finish {tasks} {tid} --status done --criteria <results file> < <handoff file>. "
                    "Task: {tid}. Coordinator: {me}.{custom}")
 
 # A finding in a review body has no thread to reply on: the round answers it on the PR itself.

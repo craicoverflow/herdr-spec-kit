@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  card, graph, diff, matchRun, others, timeAgo, tabShown, peekable, shellModal, taskModal, MOD,
-  taskActions, taskDocs, taskContext,
+  card, graph, diff, matchRun, timeAgo, tabShown, peekable, shellModal, MOD,
+  taskActions, taskDocs, taskContext, criteriaTally, moves,
 } from "../model.js";
 
 const load = (name) => JSON.parse(readFileSync(new URL(`../fixtures/${name}.json`, import.meta.url)));
@@ -153,14 +153,6 @@ test("matchRun takes no stopped, unfinished run, and nothing for a space on anot
   assert.equal(matchRun({ ...space, machine: "box" }, [run("c")], terminals, panes), null);
 });
 
-test("others lists the live runs not shown, each with its needs-you count", () => {
-  const a = run("a", { title: "Alpha", needs_you: 2 });
-  const b = run("b", { title: null, needs_you: 0 });
-  const done = run("done", { live: false, needs_you: 1 });
-  assert.deepEqual(others([a, b, done], b.tasks_file), [{ id: a.tasks_file, tasks_file: a.tasks_file, label: "Alpha", needs_you: 2 }]);
-  assert.deepEqual(others([a, b], a.tasks_file).map((r) => r.label), ["b"]);
-});
-
 test("timeAgo counts in whole minutes, hours, then days", () => {
   const now = Date.parse("2026-01-05T12:00:00Z");
   const ago = (s) => timeAgo(new Date(now - s * 1000).toISOString(), now);
@@ -213,15 +205,13 @@ test("a task with a PR has a pill, which opens only a web address", () => {
 
 test("a hover card names the task and says what it is for", () => {
   assert.deepEqual(card({ id: "T3", title: "Add the report", summary: "Writes it, so that it shows." }),
-    { heading: "T3 · Add the report", summary: "Writes it, so that it shows.", note: null });
+    { heading: "T3 · Add the report", summary: "Writes it, so that it shows.", note: null, criteria: null });
   assert.deepEqual(card({ id: "T3", title: null }, "no handoff yet"),
-    { heading: "T3", summary: null, note: "no handoff yet" });
+    { heading: "T3", summary: null, note: "no handoff yet", criteria: null });
 });
 
-test("a click on a running task opens its own terminal, typeable, under a title bar", () => {
-  const node = { status: "running 1m2s", chips: [], pill: null,
-    task: { id: "T1", title: "Login", term: "box/t2" } };
-  const spec = taskModal(node, [{ address: "box/t2", state: "live" }]);
+test("a shell modal is the terminal itself, typeable, under a title bar", () => {
+  const spec = shellModal("box/t2", "T1 · Login", true);
   assert.equal(spec.kind, "dialog");
   assert.deepEqual(spec.layout.children.map((c) => c.content), [
     { mod: MOD, props: { bar: { term: "box/t2", title: "T1 · Login", keep: true, task: null } } },
@@ -229,17 +219,7 @@ test("a click on a running task opens its own terminal, typeable, under a title 
   ]);
 });
 
-test("a click on a task with no live terminal opens what is known of it", () => {
-  const node = { status: "done ✓", chips: [{ text: "sonnet ✓" }], pill: null,
-    task: { id: "T1", title: "Login", summary: "Adds login.", term: "t2",
-      last_handoff_line: "merged" } };
-  const spec = taskModal(node, [{ address: "t2", state: "finished" }]);
-  assert.equal(spec.layout, undefined);
-  assert.deepEqual(spec.props.detail, { heading: "T1 · Login", status: "done ✓",
-    summary: "Adds login.", note: "merged", attempts: [{ text: "sonnet ✓" }], pill: null, task: null });
-});
-
-test("the coordinator's shell offers no tab: it has one", () => {
+test("a shell with a tab of its own offers none", () => {
   assert.equal(shellModal("t1", "Coordinator").layout.children[0].content.props.bar.keep, false);
 });
 
@@ -286,4 +266,36 @@ test("a task's actions need no coordinator, only the run's tasks file", () => {
   const alone = taskContext(REPORT, TASK, { terminals: [{ address: "t2" }] });
   assert.equal(alone.tasksFile, "/w/plans/p-tasks.md");
   assert.deepEqual(alone.actions.map((a) => a.kind), ["stop", "escalate"]);
+});
+
+const FULL = { run: { ...REPORT.run, supports: ["merge", "gate", "answer", "request", "amend", "reorder"] } };
+
+test("the tally counts the worker's results; anything unknown was not checked", () => {
+  assert.equal(criteriaTally({}), null); // an older kit
+  assert.equal(criteriaTally({ criteria: null }), null);
+  const tally = criteriaTally({ criteria: [{ result: "pass" }, { result: "fail" }, { result: "not_checked" }, { result: "?" }] });
+  assert.deepEqual([tally.text, tally.short, tally.recorded], ["1 pass, 1 fail, 2 not checked", "1✓ 1✗ 2○", true]);
+  assert.equal(criteriaTally({ criteria: [{ result: "not_checked" }] }).recorded, false);
+});
+
+test("a pending task can be moved past its neighbours, its worker group as one", () => {
+  const t = (id, status, worker = null) => ({ id, status, worker, attempts: [], pr: null });
+  const report = { tasks: [t("T1", "done"), t("T2", "pending", "W1"), t("T3", "pending", "W1"), t("T4", "pending")] };
+  const of = (i) => moves(report, report.tasks[i]);
+  assert.deepEqual(of(1), { earlier: null, later: "T4" });
+  assert.deepEqual(of(2), { earlier: null, later: "T4" });
+  assert.deepEqual(of(3), { earlier: "T3", later: null });
+  assert.deepEqual(of(0), { earlier: null, later: null });
+});
+
+test("merge, gate and answer are offered where the report asks for them; words where they are needed", () => {
+  const report = (kind) => ({ ...FULL, needs_you: [{ kind, task: "T1" }] });
+  const done = { ...TASK, status: "done", term: null, pr: "https://x/pull/1" };
+  assert.deepEqual(kinds(done, report("merge")), ["merge", "request"]);
+  assert.deepEqual(kinds({ ...done, merged: "x" }, FULL), []);
+  assert.deepEqual(kinds({ ...TASK, status: "waiting" }, report("gate")), ["passed", "failed"]);
+  const [answer] = taskActions(report("answer"), { ...TASK, status: "blocked" }, LIVE);
+  assert.equal(answer.kind, "answer");
+  assert.ok(answer.ask);
+  assert.deepEqual(kinds({ ...TASK, status: "pending", attempts: [] }, FULL), ["amend"]);
 });

@@ -193,24 +193,24 @@ to the configured argv as it is.
 
 ## Control room
 
-A near full-screen dialog in Herdr that shows one run live:
+A near full-screen dialog (or a tab) in Herdr, made to be the one place you work from:
 
-- **The graph:** a box per task, left to right by its `needs`, framed by worker group.
-- **The needs-you bar:** what waits on you: a PR to merge, checks to fix, a blocked task's question, a paused
-  run, an agent at a permission dialog.
-- **Shells:** click a task with a live agent to open its terminal and type in it; a header button does the same
-  for the coordinator.
-- **Actions:** retry, stop or escalate a task.
-- **Reading:** a task's brief, handoff and diff, and the run's spec.
-- **Attempt trails:** one chip per attempt (tier and effort, result, cost, triage class); hover for its start
-  time and duration.
+- **The rail:** every run on every machine, and the agents that belong to none.
+- **The graph:** a box per task, left to right by its `needs`, framed by worker group, with a chip per attempt.
+- **The inspector:** the selected task's actions, brief, handoff and diff, and its worker's own result (`pass`,
+  `fail` or `not checked`, with evidence) for each acceptance criterion.
+- **The needs-you bar:** what waits on you: a PR to merge, checks to fix, a blocked task's question, a manual
+  gate, a paused run, an agent at a permission dialog.
+- **Actions:** merge, answer, pass a gate, request a change, retry, stop, escalate, reorder or add to a task; pause
+  or stop the run, or start its coordinator.
+- **New work:** describe it in the line at the bottom to start an interview. The same line talks to the
+  coordinator.
+- **Shells:** open any agent's terminal over the room and type in it.
 - **Ticker:** the run's last events, newest first.
 
 It installs itself when a Claude Code session starts (`hsk mod install` does it by hand). Open it with
 `herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'`, a dialog over your work; a toast tells you
-when a run needs you. Retry, stop, escalate and resume run `hsk` directly, with no coordinator and no tokens.
-Merging, fixing and answering need judgment, so they are one sentence typed into the coordinator's
-terminal. More in [docs/run.md](docs/run.md#control-room).
+when a run needs you. Its buttons run `hsk` directly, with no coordinator and no tokens. More in [docs/run.md](docs/run.md#control-room).
 
 ## Status
 

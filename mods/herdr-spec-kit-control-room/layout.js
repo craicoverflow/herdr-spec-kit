@@ -80,6 +80,37 @@ export function zoomAt(view, point, factor) {
   return { x: point.x - (point.x - view.x) * k, y: point.y - (point.y - view.y) * k, zoom };
 }
 
+/** The box a step from `id` in a direction ("left", "right", "up", "down"), or null. The nearest one that way,
+ *  counting sideways distance double so that a step goes as straight as it can. */
+export function neighbour(boxes, id, direction) {
+  const middle = (b) => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+  const from = middle(boxes[id]);
+  const [axis, other] = ["left", "right"].includes(direction) ? ["x", "y"] : ["y", "x"];
+  const sign = ["right", "down"].includes(direction) ? 1 : -1;
+  let best = null;
+  for (const [key, box] of Object.entries(boxes)) {
+    const at = middle(box);
+    const along = (at[axis] - from[axis]) * sign;
+    const cost = along + 2 * Math.abs(at[other] - from[other]);
+    if (key !== id && along > 1 && (!best || cost < best.cost)) best = { key, cost };
+  }
+  return best?.key ?? null;
+}
+
+/** `view` moved just enough to show world rectangle `box` in `size`. */
+export function reveal(view, box, size) {
+  const shift = (at, length, room) => {
+    if (at < MARGIN) return MARGIN - at;
+    return Math.min(0, room - MARGIN - (at + length));
+  };
+  const z = view.zoom;
+  return {
+    ...view,
+    x: view.x + shift(view.x + box.x * z, box.w * z, size.width),
+    y: view.y + shift(view.y + box.y * z, box.h * z, size.height),
+  };
+}
+
 /** The view that frames `bounds` in the middle of `size` ({width, height}). */
 export function fit(bounds, size) {
   const room = (length) => Math.max(0, length - 2 * MARGIN);
