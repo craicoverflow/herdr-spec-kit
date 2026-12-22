@@ -11,7 +11,7 @@
 //
 // It shows the focused space's run, or the one picked in the rail until focus moves to another space.
 //
-// Props: {bar} and {reader} are the parts of its modals (modal.js, reader.js). {watch: true} is the watcher.
+// Props: {bar}, {reader} and {changes} are the parts of its modals (modal.js, reader.js, changes.js). {watch: true} is the watcher.
 // {tasks_file} starts on that run, as if picked in the rail. {fixture, fixture_prev?, select?} draws a report
 // from a JSON file instead (screenshots), with that task selected. {fps: true} shows the frame monitor and
 // keeps panning, to measure the frame budget.
@@ -42,6 +42,7 @@ import { progress, coordinatorTerm } from "./work.js";
 import { startCoordinator, startWork } from "./start.js";
 import { rail } from "./rail.js";
 import { inspector } from "./inspector.js";
+import { changesModal, initScreen, pollScreen, screenView } from "./changes.js";
 
 const EVERY = 2000;
 const COMMENTS = `${MOD}.comments`; // the unsent comments and dropped findings, kept by Herdr
@@ -113,7 +114,8 @@ export default class ControlRoom extends View {
     // A tab's props come from props(), not from init's argument.
     const given = props() ?? {};
     this.font = fonts().includes("IBM Plex Mono") ? "IBM Plex Mono" : settings().font_family;
-    this.part = given.bar || given.reader ? given : null; // a modal's part
+    this.part = given.bar || given.reader || given.changes ? given : null; // a modal's part
+    if (given.changes) return this.initChanges(given.changes, cx);
     if (this.part) {
       this.confirm = null; // the task action asking to be confirmed
       this.sent = null; // the one sent: {pending} | {at} | {error}
@@ -159,12 +161,7 @@ export default class ControlRoom extends View {
     this.pane = this.emptyPane(); // the document it reads
     this.deed = null; // the task action: {action, asking?, input?, pending?, done?, error?, item?}
     this.runDeed = null; // the run's: {kind, label, asking?, pending?, error?}
-    this.artifacts = {}; // {taskKey: {stamp, pending, result, error}}: `hsk diff --files`
-    this.asked = {}; // {taskKey: {at, n}}: Review asked for
-    this.askError = null; // {key, error}: an ask that did not go
-    this.closing = {}; // {`${taskKey}|${n}`: {pending} | {done} | {error}}: review cards dismissed
-    // The Review dropdown; `pick` null is Default.
-    this.menu = { open: false, pick: null, hi: 0, trigger: cx.focus_handle(), list: cx.focus_handle() };
+    this.initReview(cx);
     this.saying = "coordinator"; // what the line at the bottom does: that, or "work"
     this.said = null; // how its last send went
     this.where = null; // {folder, machine} picked for new work
@@ -191,6 +188,35 @@ export default class ControlRoom extends View {
     this.follow();
     cx.timer.every(EVERY, (cx) => this.poll(cx));
     this.poll(cx);
+  }
+
+  // What a task's artifact and its review need, in the room and on the review screen.
+  initReview(cx) {
+    this.artifacts = {}; // {taskKey: {stamp, pending, result, error}}: `hsk diff --files`
+    this.asked = {}; // {taskKey: {at, n}}: Review asked for
+    this.askError = null; // {key, error}: an ask that did not go
+    this.closing = {}; // {`${taskKey}|${n}`: {pending} | {done} | {error}}: review cards dismissed
+    // The Review dropdown; `pick` null is Default.
+    this.menu = { open: false, pick: null, hi: 0, trigger: cx.focus_handle(), list: cx.focus_handle() };
+  }
+
+  // The review screen's copy (changes.js).
+  initChanges(given, cx) {
+    this.report = null;
+    this.typing = false;
+    this.reading = false;
+    this.keys = cx.focus_handle();
+    this.initReview(cx);
+    initScreen(this, given);
+    if (checking()) return;
+    cx.timer.after(100, () => { if (!this.typing) this.keys.focus(); });
+    cx.timer.every(5000, (cx) => pollScreen(this, cx));
+    // The Review button counts its review's time, and gives up on an ask after two minutes.
+    cx.timer.every(1000, (cx) => {
+      const task = this.selectedTask();
+      if (task && (task.review?.state === "running" || this.asked[this.taskKey(task.id)])) cx.notify();
+    });
+    pollScreen(this, cx);
   }
 
   // ---- reading
@@ -244,6 +270,7 @@ export default class ControlRoom extends View {
   }
 
   poll(cx) {
+    if (this.screen) return pollScreen(this, cx);
     if (this.reading || !this.onScreen()) return;
     this.reading = true;
     cx.spawn(async (cx) => {
@@ -388,7 +415,8 @@ export default class ControlRoom extends View {
   // Herdr's cleanup call: fields and code views hold memory until released.
   close() {
     for (const held of [this.open?.input, this.deed?.input, this.fields?.coordinator, this.fields?.work,
-      this.pane?.code, this.code, this.menu?.trigger, this.menu?.list]) held?.release();
+      this.pane?.code, this.code, this.menu?.trigger, this.menu?.list, this.screen?.editor?.input,
+      this.screen?.pane.code]) held?.release();
   }
 
   // A button's press: Merge, Answer and a gate's check ask first.
@@ -545,10 +573,9 @@ export default class ControlRoom extends View {
     if (result && !result.files.length) openDoc(this.pane, { kind: "handoff", path: task.handoff }, this.machine, cx);
   }
 
-  // The review screen is T9's; until then, the task's Artifact tab.
-  openReview(task, _path, cx) {
-    if (this.selected !== task.id) this.select(task.id, cx);
-    else this.showTab({ kind: "artifact" }, cx);
+  // The review screen over the room, on `path` where given.
+  openReview(task, path) {
+    openOverlay(changesModal(this.report.run.tasks_file, task.id, this.machine, path));
   }
 
   // A list no longer drawn must not keep the keyboard.
@@ -1290,6 +1317,7 @@ export default class ControlRoom extends View {
 
   render(cx) {
     if (this.part?.bar) return shellBar(this);
+    if (this.part?.changes) return screenView(this, this.font);
     if (this.part) return reader(this, this.font);
     if (this.watcher) return div();
     this.takeGoto(cx);

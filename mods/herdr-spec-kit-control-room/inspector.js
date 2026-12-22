@@ -137,7 +137,7 @@ function picker(view, options) {
 }
 
 /** The Review button and its model dropdown, for `task`. */
-function reviewControl(view, task) {
+export function reviewControl(view, task) {
   const entry = view.artifacts[view.taskKey(task.id)];
   const { coordinator } = view.around(task);
   const { label, disabled, tooltip } = reviewButtonState({
