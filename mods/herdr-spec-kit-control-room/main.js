@@ -345,7 +345,9 @@ export default class ControlRoom extends View {
     if (this.selected && !report.tasks.some((t) => t.id === this.selected)) this.unselect();
     const task = this.selectedTask();
     if (!task) return;
-    this.openTab = shownTab(report, task, this.openTab);
+    const tab = shownTab(report, task, this.openTab);
+    if (tab !== this.openTab) this.closeMenu();
+    this.openTab = tab;
     if (task.review?.n !== was) this.resetMenu();
   }
 
@@ -486,6 +488,7 @@ export default class ControlRoom extends View {
   }
 
   showTab(doc, cx) {
+    this.closeMenu();
     this.openTab = doc?.kind ?? "overview";
     if (doc?.kind === "artifact") {
       const entry = this.artifacts[this.taskKey(this.selected)];
@@ -548,6 +551,13 @@ export default class ControlRoom extends View {
     else this.showTab({ kind: "artifact" }, cx);
   }
 
+  // A list no longer drawn must not keep the keyboard.
+  closeMenu() {
+    if (!this.menu?.open) return;
+    this.menu.open = false;
+    this.keys.focus();
+  }
+
   resetMenu() {
     if (this.menu) Object.assign(this.menu, { open: false, pick: null, hi: 0 });
   }
@@ -595,7 +605,10 @@ export default class ControlRoom extends View {
   }
 
   unsentCount(task) {
-    return unsentCount(task, this.commentState(this.taskKey(task.id)));
+    const key = this.taskKey(task.id);
+    // Dismissed, though the report may not say so yet: its findings no longer count.
+    const closed = this.closing[`${key}|${task.review?.n}`]?.done;
+    return unsentCount(closed ? { ...task, review: null } : task, this.commentState(key));
   }
 
   // Closes a review on the run's machine; only then are its findings forgotten.
@@ -739,7 +752,7 @@ export default class ControlRoom extends View {
     }
     const { control, platform, alt } = e.modifiers;
     if (control || platform || alt) return;
-    if (this.menu?.open && this.menuKey(e.key, cx)) return cx.stop_propagation();
+    if (this.menu?.open && this.openTab === "artifact" && this.menuKey(e.key, cx)) return cx.stop_propagation();
     const boxes = this.scene?.placed?.boxes;
     const done = () => cx.stop_propagation();
     if (["left", "right", "up", "down"].includes(e.key) && boxes) {
