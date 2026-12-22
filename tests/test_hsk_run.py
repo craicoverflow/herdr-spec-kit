@@ -1496,6 +1496,56 @@ class PhaseAgents(unittest.TestCase):
         self.assertEqual(self.e.hsk("size", "D1", "D0", "V1", "R0", "N0", "C1")[0], 1)
 
 
+FINDING = {"severity": "blocker", "path": "a.py", "line": 3, "side": "new", "text": "off by one"}
+
+
+class SubmitFindings(unittest.TestCase):
+    """hsk submit --findings: the review a person asked for, as checked JSON."""
+
+    def setUp(self):
+        self.e = Env(self)
+        self.path = os.path.join(self.e.root, "drafts", "review.json")
+        self.marker = os.path.join(self.e.root, "drafts", ".review.json.ok")
+
+    def submit(self, text, *flags):
+        return self.e.hsk("submit", "--out", self.path, *(flags or ["--findings"]), stdin=text)
+
+    def test_a_valid_review_is_written_with_its_marker(self):
+        rows = [FINDING, dict(FINDING, severity="suggestion", side="old", text="naïve — reword"),
+                dict(FINDING, path=None, line=None)]
+        for data in ({"verdict": "fix", "summary": "two", "findings": rows},
+                     {"verdict": "approve", "summary": "", "findings": []}):
+            code, out, err = self.submit(json.dumps(data))
+            self.assertEqual((code, out["ok"], out["path"]), (0, True, self.path), err)
+            with open(self.path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            self.assertTrue(os.path.exists(self.marker))
+
+    def test_a_bad_review_is_refused_and_nothing_is_written(self):
+        good = {"verdict": "fix", "summary": "s", "findings": [FINDING]}
+        bad = [("JSON", "not json"), ("stdin", ""), ("object", "[1]"),
+               ("verdict", {"summary": "s", "findings": []}), ("verdict", dict(good, verdict="maybe")),
+               ("verdict", dict(good, verdict=["fix"])), ("summary", dict(good, summary=1)),
+               ("findings", dict(good, findings={})), ("findings[0]", dict(good, findings=["x"])),
+               ("Unicode", dict(good, summary="\ud800"))]
+        for key, values in (("severity", ["nit", None]), ("side", ["left", None]), ("path", ["", 1]),
+                            ("line", [0, -1, True, "5", 2.0]), ("text", ["", "  \n", None])):
+            bad += [(key, dict(good, findings=[dict(FINDING, **{key: v})])) for v in values]
+            bad.append((key, dict(good, findings=[{k: v for k, v in FINDING.items() if k != key}])))
+        for word, data in bad:
+            code, out, err = self.submit(data if isinstance(data, str) else json.dumps(data))
+            self.assertEqual((code, out, err.count("\n")), (1, None, 1), (data, err))
+            self.assertIn(word, err, data)
+            self.assertFalse(os.path.exists(self.path), data)
+            self.assertFalse(os.path.exists(self.marker), data)
+
+    def test_without_the_flag_any_text_is_taken(self):
+        code, _, err = self.submit("Verdict: approve\n", "--out", self.path)
+        self.assertEqual(code, 0, err)
+        with open(self.path) as f:
+            self.assertEqual(f.read(), "Verdict: approve\n")
+
+
 class NoToml(unittest.TestCase):
     """#11: on Python 3.9 and 3.10 with no tomli, commands inside agents still work."""
 

@@ -1508,9 +1508,55 @@ def write_marker(path, **fields):
     write_text(path, json.dumps(dict(fields, ts=time.time(), time=stamp())))
 
 
+def finding_fault(f):
+    """What is wrong with one finding of a review, or None."""
+    if not isinstance(f, dict):
+        return "must be an object"
+    missing = [k for k in ("severity", "path", "line", "side", "text") if k not in f]
+    if missing:
+        return "has no %s" % missing[0]
+    if f["severity"] not in ("blocker", "suggestion"):
+        return "severity must be \"blocker\" or \"suggestion\""
+    if f["path"] is not None and not (isinstance(f["path"], str) and f["path"]):
+        return "path must be null or a non-empty string"
+    if f["line"] is not None and not (type(f["line"]) is int and f["line"] > 0):  # not a bool
+        return "line must be null or a positive whole number"
+    if f["side"] not in ("new", "old"):
+        return "side must be \"new\" or \"old\""
+    if not (isinstance(f["text"], str) and f["text"].strip()):
+        return "text must be a non-empty string"
+    return None
+
+
+def findings_json(text):
+    """The review on stdin as normalized JSON; Fail with what to fix."""
+    try:
+        data = json.loads(text)
+    except ValueError as e:
+        raise Fail("not JSON: %s" % e)
+    if not isinstance(data, dict):
+        raise Fail("the review must be a JSON object")
+    if data.get("verdict") not in ("approve", "fix"):
+        raise Fail("verdict must be \"approve\" or \"fix\"")
+    if not isinstance(data.get("summary"), str):
+        raise Fail("summary must be a string")
+    if not isinstance(data.get("findings"), list):
+        raise Fail("findings must be a list")
+    for i, f in enumerate(data["findings"]):
+        why = finding_fault(f)
+        if why:
+            raise Fail("findings[%d] %s" % (i, why))
+    out_text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    try:
+        out_text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Fail("the review holds a string that is not valid Unicode")
+    return out_text
+
+
 def cmd_submit(a, cfg):
     text = stdin_text()
-    write_text(a.out, text.rstrip() + "\n")
+    write_text(a.out, findings_json(text) if a.findings else text.rstrip() + "\n")
     write_marker(submit_marker(a.out))
     out({"ok": True, "path": os.path.abspath(a.out), "next": NO_TIMERS})
     return 0
@@ -2229,6 +2275,7 @@ def parser():
     s.set_defaults(fn=cmd_busy)
     s = sub.add_parser("submit", help="write a review or triage result (stdin) to --out")
     s.add_argument("--out", required=True)
+    s.add_argument("--findings", action="store_true", help="refuse anything but a review as JSON (review/code.md)")
     s.set_defaults(fn=cmd_submit)
     s = sub.add_parser("size", help="the sizing card for six scores: D1 S0 V1 R0 N0 C1")
     s.add_argument("factors", nargs=6)
