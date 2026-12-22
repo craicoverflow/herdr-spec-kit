@@ -188,7 +188,7 @@ class Next(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertIn("approved", err)
 
-    def test_ready_lowest_number(self):
+    def test_ready_first_line_not_lowest_number(self):
         body = (
             line(1, "repo . · tier haiku · gate pr · status done", checked=True)
             + line(10, "needs T1 · repo . · tier haiku · gate pr · status pending")
@@ -198,7 +198,7 @@ class Next(unittest.TestCase):
         code, out, _ = self.nxt(body)
         self.assertEqual(code, 0)
         self.assertEqual(out["state"], "ready")
-        self.assertEqual(out["task"]["id"], "T2")
+        self.assertEqual(out["task"]["id"], "T10")
         self.assertEqual(out["pending"], 3)
 
     def test_running_wins(self):
@@ -210,8 +210,8 @@ class Next(unittest.TestCase):
         )
         _, out, _ = self.nxt(body)
         self.assertEqual(out["state"], "running")
-        self.assertEqual(out["task"]["id"], "T3")
-        self.assertEqual(out["running"], ["T3", "T4"])
+        self.assertEqual(out["task"]["id"], "T4")
+        self.assertEqual(out["running"], ["T4", "T3"])
         self.assertEqual(out["blocked"], ["T5"])
 
     def test_blocked_offers_nothing(self):
@@ -2682,6 +2682,174 @@ class Stats(unittest.TestCase):
         self.assertTrue(lines[0].startswith("none  opus:high"))
 
 
+
+class Reorder(unittest.TestCase):
+    """tasks.py reorder: a task's place and needs, refused once its group started, and the person's yes."""
+
+    YES = ("--yes", "--request", "do the docs first")
+    TABLE = "| ID | Title | Needs | Worker | Repo | Size | Tier | Gate |"
+
+    def fixture(self, *rests, status="approved", base=None):
+        """T1.. from their extra segments; no status segment means pending. base: {n: branch it starts from}."""
+        body, heads = "", {}
+        for n, rest in enumerate(rests, 1):
+            worker = re.search(r"worker (W\d+)", rest)
+            heads[n] = heads.setdefault(worker.group(1), n) if worker else n
+            done = "status done" in rest
+            body += line(n, (rest + " · " if rest else "") + "repo . · tier haiku · effort medium"
+                         + ("" if "gate " in rest else " · gate pr · merge ask")
+                         + ("" if "status " in rest else " · status pending"), checked=done)
+        fx = Fixture(self, body, status=status)
+        for n in heads:
+            if isinstance(n, int):
+                fx.write_brief(n, AddAndAmend.BRIEF.format(n=n, branch="x/T%d" % heads[n],
+                                                             card=AddAndAmend.HAIKU_CARD)
+                               .replace("from `main`", "from `%s`" % (base or {}).get(n, "main")))
+        self.env = dict(os.environ, XDG_STATE_HOME=os.path.join(fx.root, "state"))
+        return fx
+
+    def reorder(self, fx, *args):
+        return run("reorder", fx.path, *args, env=self.env)
+
+    def order(self, fx):
+        return re.findall(r"^- \[.\] .*? · (T\d+) · ", fx.text(), re.M)
+
+    def events(self, fx):
+        path = os.path.join(fx.root, "state", "herdr-spec-kit", "runs", "x", "events.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as f:
+            return [json.loads(l) for l in f]
+
+    def refused(self, fx, code, message, *args):
+        before = fx.text()
+        got, _, err = self.reorder(fx, *args)
+        self.assertEqual(got, code, err)
+        self.assertIn(message, err)
+        self.assertEqual(fx.text(), before)
+        self.assertEqual(self.events(fx), [])
+        return err
+
+    def test_a_moved_task_is_the_next_one_and_the_change_is_logged(self):
+        fx = self.fixture("", "", "")
+        self.assertEqual(run("next", fx.path)[1]["task"]["id"], "T1")
+        code, out, err = self.reorder(fx, "T3", "--before", "T1", *self.YES)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out["before"], out["after"]), (["T1", "T2", "T3"], ["T3", "T1", "T2"]))
+        self.assertEqual(out["say"], "Order: T1, T2, T3 -> T3, T1, T2.")
+        self.assertEqual(self.order(fx), ["T3", "T1", "T2"])
+        self.assertEqual(run("next", fx.path)[1]["task"]["id"], "T3")
+        (e,) = self.events(fx)
+        self.assertEqual((e["event"], e["task"], e["why"], e["request"]),
+                         ("reordered", "T3", out["say"], "do the docs first"))
+
+    def test_an_approved_file_needs_the_yes_and_the_words(self):
+        fx = self.fixture("", "")
+        for flags in ((), ("--yes",), ("--request", "swap them"), ("--yes", "--request", " ")):
+            err = self.refused(fx, 4, "needs the person's yes", "T2", "--before", "T1", *flags)
+            self.assertIn("Order: T1, T2 -> T2, T1.", err)
+            self.assertEqual(len(err.splitlines()), 1)
+
+    def test_a_draft_needs_no_yes_and_logs_nothing(self):
+        fx = self.fixture("", "", status="draft")
+        code, _, err = self.reorder(fx, "T1", "--after", "T2")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.order(fx), self.events(fx)), (["T2", "T1"], []))
+
+    def test_order_and_needs_change_in_one_write(self):
+        fx = self.fixture("", "needs T1", "needs T2")
+        code, out, err = self.reorder(fx, "T3", "--before", "T2", "--needs", "T1@merged", *self.YES)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["needs"], {"before": "T2", "after": "T1@merged"})
+        self.assertIn("T3 needs: T2 -> T1@merged.", out["say"])
+        self.assertEqual(self.order(fx), ["T1", "T3", "T2"])
+        code, _, err = self.reorder(fx, "T3", "--needs", "none", *self.YES)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(run("get", fx.path, "T3")[1]["needs"], [])
+        code, _, err = self.reorder(fx, "T3", "--needs", "T1", *self.YES)
+        self.assertEqual(code, 0, err)
+        self.assertIn("· T3 · needs T1 · repo", fx.text())
+        self.assertEqual(run("lint", fx.path, "--plan")[0], 0)
+
+    def test_cycles_and_needs_on_a_later_task_are_refused(self):
+        fx = self.fixture("", "needs T1", "")
+        self.refused(fx, 2, "needs cycle", "T1", "--needs", "T2", *self.YES)
+        self.refused(fx, 2, "T2: needs T3, which comes after it", "T2", "--needs", "T3", *self.YES)
+        self.refused(fx, 2, "T2: needs T1, which comes after it", "T2", "--before", "T1", *self.YES)
+        self.refused(fx, 2, "T2: needs T1, which comes after it", "T1", "--after", "T2", *self.YES)
+        self.refused(fx, 2, "needs T9, which is not a task", "T2", "--needs", "T9", *self.YES)
+
+    def test_a_started_task_is_refused(self):
+        for state, why in (("status running", "is running"), ("status waiting · pr u", "is waiting"),
+                           ("status blocked", "is blocked"), ("status done", "is done"),
+                           ("status pending · pr u", "has a PR"), ("status pending · merge_sha abcdef1", "is merged"),
+                           ("status pending · attempts haiku", "already been attempted")):
+            with self.subTest(state=state):
+                fx = self.fixture("", state, "")
+                self.refused(fx, 4, why, "T2", "--after", "T3", *self.YES)
+                self.refused(fx, 4, why, "T2", "--needs", "T1", *self.YES)
+        # Nothing runs before a started task; after it is fine.
+        fx = self.fixture("status done", "", "")
+        self.refused(fx, 4, "nothing can run before it", "T3", "--before", "T1", *self.YES)
+        self.assertEqual(self.reorder(fx, "T3", "--after", "T1", *self.YES)[0], 0)
+
+    def test_a_task_being_dispatched_is_refused(self):
+        fx = self.fixture("", "")
+        git = ["git", "-C", fx.root, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "base"], check=True)
+        self.assertEqual(run("branch", fx.path, "T1")[0], 0)
+        self.refused(fx, 4, "already has a worktree", "T1", "--after", "T2", *self.YES)
+
+    def test_a_worker_group_moves_as_one_and_is_never_split(self):
+        first = "worker W1 · gate cmd:true"
+        fx = self.fixture(first, "needs T1 · worker W1", "")
+        self.refused(fx, 1, "moves as one", "T2", "--before", "T1", *self.YES)
+        self.refused(fx, 2, "consecutive", "T3", "--after", "T1", *self.YES)
+        code, out, err = self.reorder(fx, "T2", "--after", "T3", *self.YES)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.order(fx), ["T3", "T1", "T2"])
+        self.assertIn("T1, T2 move together (worker W1)", out["say"])
+        fx = self.fixture(first + " · status done", "needs T1 · worker W1", "")
+        self.refused(fx, 4, "T1 is done", "T2", "--after", "T3", *self.YES)
+
+    def test_a_stacked_branch_keeps_its_need(self):
+        fx = self.fixture("", "needs T1", base={2: "x/T1"})
+        self.refused(fx, 2, "must need T1", "T2", "--needs", "none", *self.YES)
+        self.assertEqual(self.reorder(fx, "T2", "--needs", "T1@merged", *self.YES)[0], 0)
+
+    def test_usage_errors(self):
+        fx = self.fixture("", "")
+        self.refused(fx, 1, "give --before, --after or --needs", "T1", *self.YES)
+        self.refused(fx, 1, "nothing to change", "T1", "--before", "T2", *self.YES)
+        self.refused(fx, 1, "next to itself", "T1", "--before", "T1", *self.YES)
+        self.refused(fx, 1, "unknown task T9", "T1", "--after", "T9", *self.YES)
+        self.refused(fx, 1, "bad needs entry", "T2", "--needs", "T1@soon", *self.YES)
+
+    def test_other_lines_stay_and_the_plan_table_follows(self):
+        fx = self.fixture("", "")
+        lines = fx.text().split("\n")
+        i = next(i for i, l in enumerate(lines) if "· T2 ·" in l)
+        lines.insert(i, "A note between tasks.")
+        with open(fx.path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+        plan = os.path.join(fx.plans, "x-plan.md")
+        with open(plan, "w", encoding="utf-8") as f:
+            f.write("# Plan\n\n## Tasks\n%s\n|---|\n| old |\n\n## Coverage\n| C | Task |\n|---|---|\n| a | T1, T2 |\n"
+                    % self.TABLE)
+        code, out, err = self.reorder(fx, "T2", "--before", "T1", *self.YES)
+        self.assertEqual((code, out and out["plan"]), (0, plan), err)
+        after = fx.text().split("\n")
+        self.assertEqual(after[i], "A note between tasks.")
+        self.assertIn("· T2 ·", after[i - 1])
+        self.assertIn("· T1 ·", after[i + 1])
+        with open(plan, encoding="utf-8") as f:
+            text = f.read()
+        table = subprocess.run([sys.executable, SCRIPT, "table", fx.path], capture_output=True, text=True).stdout
+        self.assertEqual(text, "# Plan\n\n## Tasks\n%s\n## Coverage\n| C | Task |\n|---|---|\n| a | T1, T2 |\n"
+                         % table)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -2989,6 +3157,9 @@ class AddAndAmend(unittest.TestCase):
         code, _, err = run("amend", fx.path, "T2", "status=done")
         self.assertEqual(code, 1)
         self.assertIn("tasks.py set", err)
+        code, _, err = run("amend", fx.path, "T2", "needs=")
+        self.assertEqual(code, 1)
+        self.assertIn("reorder", err)
         # Removing merge from a PR task is refused by lint --plan, leaving file untouched.
         before = fx.text()
         code, out, _ = run("amend", fx.path, "T2", "merge=")

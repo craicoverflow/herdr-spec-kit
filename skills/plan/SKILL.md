@@ -95,6 +95,9 @@ plans/<prefix>-handoffs/          (created at a task's start, filled by workers)
      the `verify check:` segment, or replaces it with another card or a `verify cmd:`.
    - A script edited after approval needs `profiles.py checks approve <name>` again. Show the new
      script first. Run it only on a yes that names the card. Until then `verify` refuses that card.
+   After approval, the order of the tasks and their `needs` change only through `run`, on the person's yes
+   (`tasks.py reorder`), and only for tasks that have not started. The approval stands: it does not have to
+   be given again.
 8. **Next step.** Tell the person that the untrusted repos (if any) must be trusted first, and that
    they can run `run` right here (after `/clear` if available), or optionally in a lean Claude
    session started with the line `hsk coordinator` prints (run `hsk coordinator` and include its line

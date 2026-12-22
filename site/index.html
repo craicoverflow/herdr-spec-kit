@@ -2584,7 +2584,7 @@ footer {
   const SKILLS = [
     { name: 'spec', group: 'step1', step: 'Step 1', meta: 'opus:medium · 1h', desc: 'The front door, for a vague ask too. Dispatches one spec agent to interview you at the depth you pick, one question at a time or in rounds, write the spec (including how you will know it worked live), and run up to two review rounds. Approved only on your explicit yes.' },
     { name: 'plan', group: 'step2', step: 'Step 2', meta: 'sonnet:high · 1h', desc: 'Writes a thin plan, linted tasks file, and one stand-alone brief per task (plus optional outside-repo test baseline). Asks who may merge each PR and proposes a check card to verify each one live. Dispatches no task.' },
-    { name: 'run', group: 'step3', step: 'Step 3', meta: 'coordinator', desc: 'Runs in whichever agent and model you are using (warns once if heavy, never blocks). A relay: starts `hsk drive`, which dispatches each task serially as an ephemeral sub-agent, runs gates and the retry/triage ladder, watches PRs, merges, and verifies with no model in the loop, then tells you word for word what needs you.' },
+    { name: 'run', group: 'step3', step: 'Step 3', meta: 'coordinator', desc: 'Runs in whichever agent and model you are using (warns once if heavy, never blocks). A relay: starts `hsk drive`, which dispatches each task serially as an ephemeral sub-agent, runs gates and the retry/triage ladder, watches PRs, merges, and verifies with no model in the loop, then tells you word for word what needs you. Say “Move T5 before T3.” to change the order or a dependency of tasks that have not started.' },
     { name: 'build', group: 'step3', step: 'Step 3', meta: 'worker contract', desc: 'What each task worker follows inside its worktree: thin slices, tests first, clean working tree, and a concise handoff note via hsk finish.' },
     { name: 'review', group: 'any', step: 'Used by spec & plan', meta: 'no edit tools · 5m', desc: 'Not a step you run: the mode the spec agent and the planner use for a fresh-context review of a spec or plan (round 1 of a plan also checks task tier sizing). Blockers and suggestions; never edits.' },
     { name: 'idea-refine', group: 'any', step: 'Any phase', meta: 'MIT · agent-skills', desc: 'Refines a vague idea through divergent and convergent thinking in whatever agent and model you are using (sub-agent relay is opt-in). Adapted from Addy Osmani’s agent-skills.' },
@@ -3217,9 +3217,10 @@ footer {
         'Runs `verify cmd:…` or an approved `verify check:<card> <args>` (sha256-pinned script, `--phase before|after`); only exit 0 verifies.',
         'Lints `## Sizing` cards against the fixed rubric, checks Coverage tables, and skips Round 1 cold plan-review on simple 1–2 task lint-clean plans.',
         'Adds or amends tasks and briefs (`tasks.py add`, `tasks.py amend`), validating with `lint --plan` in memory and refusing on any error.',
+        'Changes the run order or a task’s `needs` after approval (`tasks.py reorder T5 --before T3`), only on your explicit yes and only for tasks that have not started. It refuses cycles and split worker groups, and logs your words.',
         'Creates isolated Herdr git worktrees (`~/.herdr/worktrees/<repo>/<branch>`) and renders the read-only `board`.'
       ],
-      extra: 'Exit codes: 0 ok · 1 usage · 2 grammar/lint · 3 unapproved tasks file · 4 git refused · 5 gate/verify failed',
+      extra: 'Exit codes: 0 ok · 1 usage · 2 grammar/lint · 3 unapproved tasks file · 4 refused (git, or a reorder) · 5 gate/verify failed',
       samples: [
         {
           label: 'lint --plan',

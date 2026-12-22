@@ -491,7 +491,39 @@ The person can act on one task, from the control room or by saying it to the coo
   and refuses with exit 2 and no writes on any error.
 - `tasks.py amend <file> T<n> [--brief <path>] [key=value...] [scope="..."]` amends plan-owned segments on
   a task line (refusing runner keys) and/or updates its brief (`scope="..."` appends an `- Amended` bullet
-  under `## Scope`, preserving `Branch:`), runs `lint --plan` and refuses on any error.
+  under `## Scope`, preserving `Branch:`), runs `lint --plan` and refuses on any error. It does not change
+  `needs`: `reorder` does.
+- `tasks.py reorder <file> T<n> [--before T<m> | --after T<m>] [--needs "<list>"|none] [--yes --request "<words>"]`
+  changes when a task runs, what it needs, or both in one write. See below.
+
+### Order and dependencies
+
+Tasks run one at a time in the order of their lines in the tasks file, each once its `needs` are met. A
+worker group that has begun goes first. The number in `T<n>` is only a name: a brief, a branch and a
+handoff carry it, so a move never renumbers. (Up to 0.43.0 the number was the order, and `add --after` only
+placed the line.)
+
+`tasks.py reorder` moves a task right before or after another. A task in a worker group takes its whole
+group along. `--needs` replaces the whole list. It refuses, and writes nothing, when:
+
+- the task, or any task of its worker group, has started: it is not `pending`, or it has an attempt, a PR,
+  a merge or a worktree (`hsk dispatch` makes the worktree before it records `running`). Its dependents
+  cannot have started either, because they wait for it;
+- it would go right before a task that has started;
+- the result fails `lint --plan`: a `needs` cycle, a `needs` on a task that comes later, a split group;
+- its brief starts the branch from another task's branch and it would no longer need that task;
+- nothing would change.
+
+On an approved file it also needs the person's yes: `--yes` with `--request "<their words>"`. Without both
+it exits 4, writes nothing and prints one line with the order and needs before and after, which the
+coordinator can show. With them it appends a `reordered` event, with the change and the person's words, to
+the run's `events.jsonl` (the control room's ticker shows it). A draft needs no yes.
+
+Approval sets `status: approved` and pins no line of the file, so it stands after a reorder. The Tasks table
+in the plan file is rendered again, so the plan and the run agree. A live `hsk drive` reads the file at each
+step and follows the new order.
+
+### Stopped agents and diffs
 
 A `hsk wait` whose agent was stopped or escalated returns `stale`. `hsk diff <file> T<n>` prints what one
 task changed and changes nothing.

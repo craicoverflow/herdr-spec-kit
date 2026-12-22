@@ -1535,6 +1535,14 @@ class Drive(DriveCase):
         self.assertEqual([e["step"] for e in self.events() if e.get("by") == "tick"],
                          ["dispatch", "settle", "dispatch", "settle"])
 
+    def test_a_reordered_run_runs_in_the_new_order(self):
+        self.tasksfile([PENDING + " · merge ask"] * 3)
+        code, out = self.tasks_py("reorder", self.tasks, "T3", "--before", "T1", "--yes", "--request", "T3 first")
+        self.assertEqual(code, 0, out)
+        self.hc(rules=[self.reports(n, "done") for n in (1, 2, 3)])
+        self.assertEqual(self.drive(), {"event": "finished"})
+        self.assertEqual([e["task"] for e in self.events() if e.get("step") == "dispatch"], ["T3", "T1", "T2"])
+
     def test_a_blocked_worker_ends_it_with_the_inbox_words(self):
         self.tasksfile([PENDING])
         self.hc(rules=[self.reports(1, "blocked")])

@@ -794,7 +794,7 @@ def dispatch(path, tid, cfg, escalate=False, context=None):
         tier, effort, advisor = o["worker_tier"], o["effort"], o["advisor"]
     wt = o["worker_term"]
     if not escalate and wt and hcio.alive(wt):
-        prev = [x for x in tf.group(t) if x.n < t.n and x.get("term") == wt]
+        prev = [x for x in tf.group(t) if x.index < t.index and x.get("term") == wt]
         prev_task = prev[-1] if prev else None
         prev_session = prev_task.get("session") if prev_task else None
         last = tokens(prev_task)[-1] if prev_task and tokens(prev_task) else ("", "", "")
