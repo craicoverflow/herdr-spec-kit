@@ -53,6 +53,13 @@ DEFAULTS = {
     "run": {"stop_task_over_budget": False, "idle_hours": 24, "max_dynamic_tasks": 5, "use_gh_events": False},
 }
 
+# The command of each reviewer CLI the person can pick, unless [review.commands] names another.
+REVIEW_COMMANDS = {
+    "claude": ["claude", "--model", "{model}"],
+    "agy": ["agy", "--model", "{model}", "--prompt-interactive", "{prompt}"],
+    "agent": ["agent", "--model", "{model}"],
+}
+
 # `cost`: one word for the models and efforts of the agents the kit starts. An explicit key beats it; it
 # leaves out workers (the planner sizes each task), the tiers and the coordinator. balanced is DEFAULTS.
 PRESETS = {
@@ -302,6 +309,92 @@ class Config:
         if sum(a.count("{prompt}") for a in argv) > 1:
             raise ConfigError("[workers] argv may hold {prompt} at most once")
         return list(argv)
+
+    def review_table(self, name):
+        """[review.<name>] as written, {} when absent."""
+        review = self.data.get("review", {})
+        if not isinstance(review, dict):
+            raise ConfigError("[review] must be a table")
+        table = review.get(name, {})
+        if not isinstance(table, dict):
+            raise ConfigError("[review.%s] must be a table" % name)
+        return table
+
+    def review_commands(self):
+        """{CLI: command} for the person's reviewers: the built-ins, then [review.commands]."""
+        out = {cli: list(argv) for cli, argv in REVIEW_COMMANDS.items()}
+        for cli, argv in self.review_table("commands").items():
+            if not cli:
+                raise ConfigError("[review.commands] holds an empty CLI name")
+            if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
+                raise ConfigError("[review.commands] %s must be a non-empty list of strings" % cli)
+            if sum(a.count("{prompt}") for a in argv) > 1:
+                raise ConfigError("[review.commands] %s may hold {prompt} at most once" % cli)
+            if "{model}" in argv[0]:
+                raise ConfigError("[review.commands] %s: the program cannot be {model}" % cli)
+            out[cli] = list(argv)
+        return out
+
+    def review_entries(self):
+        """[(row, model, effort)] of [review.models], in config order. Only claude's entries name an
+        effort, as `<model>:<effort>`; any other CLI's entry is its model as written."""
+        commands, out = self.review_commands(), []
+        for cli, entries in self.review_table("models").items():
+            if not cli or "/" in cli:
+                raise ConfigError("[review.models] %r: a CLI name is not empty and holds no /" % cli)
+            if cli not in commands:
+                raise ConfigError("[review.models] %s: unknown CLI; give its command in [review.commands]" % cli)
+            if not isinstance(entries, list) or not all(isinstance(e, str) and e for e in entries):
+                raise ConfigError("[review.models] %s must be a list of non-empty strings" % cli)
+            for i, entry in enumerate(entries):
+                if entry in entries[:i]:
+                    raise ConfigError("[review.models] %s lists %s twice" % (cli, entry))
+                model, effort = entry, None
+                if cli == "claude" and ":" in entry:
+                    model, _, effort = entry.rpartition(":")
+                    if effort not in EFFORTS:
+                        raise ConfigError("[review.models] claude %s: effort must be one of %s"
+                                          % (entry, ", ".join(EFFORTS)))
+                    if not model:
+                        raise ConfigError("[review.models] claude %s names no model" % entry)
+                out.append(({"id": "%s/%s" % (cli, entry), "cli": cli, "label": entry}, model, effort))
+        return out
+
+    def review_models(self):
+        """[{id, cli, label}] the person can pick a reviewer from; [] without [review.models]."""
+        return [row for row, _, _ in self.review_entries()]
+
+    def load_review_models(self):
+        """(review_models(), None), or ([], why) so that a bad list never fails `hsk report`."""
+        try:
+            return self.review_models(), None
+        except ConfigError as e:
+            return [], str(e)
+
+    def resolve_review_model(self, model_id):
+        """The row of `model_id` with its model, effort and argv; {prompt} is left in for the caller.
+        A person picks it, so any effort goes."""
+        for row, model, effort in self.review_entries():
+            if row["id"] == model_id:
+                argv = [a.replace("{model}", model) for a in self.review_commands()[row["cli"]]]
+                if effort:
+                    argv += ["--effort", effort]
+                return dict(row, model=model, effort=effort, argv=argv)
+        raise ConfigError("%s is not in [review.models]" % model_id)
+
+    def default_review_label(self):
+        """`<program> <model>` of [review] argv, or just the program when it names no model."""
+        argv = self.get("review", "argv")
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
+            raise ConfigError("[review] argv must be a non-empty list of strings")
+        model = None
+        for i, a in enumerate(argv):
+            if a == "--model" and i + 1 < len(argv):
+                model = argv[i + 1]
+            elif a.startswith("--model="):
+                model = a[len("--model="):]
+        program = os.path.basename(argv[0])
+        return "%s %s" % (program, model) if model else program
 
     def tier_model(self, tier):
         return self.get("tiers", tier, "model") or tier
