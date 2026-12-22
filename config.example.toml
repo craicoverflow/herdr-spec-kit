@@ -124,6 +124,16 @@ triage = "5m"
 [layout]
 agent_tabs = true
 
+# Folders the control room (and `hsk runs`) search for runs, on this machine. Each one is searched for
+# <name>-tasks.md files inside a plans/ folder, up to 6 levels down, skipping hidden folders and node_modules.
+# A project can also list more folders of its own in a .herdr-spec-kit.toml at its root, committed with the repo:
+#   [runs]
+#   folders = ["docs/runs", "../other-repo/plans-folder"]
+# Relative entries are relative to that file's folder, and each folder is searched the same way. The file is
+# found only under a machine root. Unset means none.
+# [runs]
+# roots = ["~/code"]
+
 # Model and effort for the planner agent that the plan skill starts. Passed as `--model` and `--effort`.
 # effort is one of low, medium, high, xhigh, max. Default when unset: "high"
 # A person can override the model and effort of the planner, idea and spec agents for one workflow,

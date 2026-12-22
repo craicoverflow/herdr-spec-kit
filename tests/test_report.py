@@ -800,6 +800,75 @@ class Runs(ReportCase):
         self.assertEqual(ReadOnly.snapshot(self, tops), before)
         self.assertFalse(os.path.exists(log))
 
+class ScanFolders(Runs):
+    """`[runs] roots` in the machine config, and `[runs] folders` in each project's .herdr-spec-kit.toml: tasks
+    files in a plans/ folder under them are listed like registered runs."""
+
+    def configure(self, *roots):
+        path = os.path.join(self.e.root, "config.toml")
+        write(path, "[runs]\nroots = [%s]\n" % ", ".join('"%s"' % f for f in roots))
+        return {"HSK_CONFIG": path}
+
+    def plan(self, *parts, text=None):
+        path = os.path.join(self.e.root, *parts)
+        write(path, text if text is not None else test_hsk_run.HEADER + "- [ ] [[x]] · T1 · %s\n" % (LINE % "."))
+        return path
+
+    def listed(self, env):
+        return {os.path.realpath(r["tasks_file"]): r for r in self.runs(env=env)}
+
+    def test_tasks_files_in_plans_folders_are_listed_without_a_registration(self):
+        a = self.plan("examples", "one", "plans", "one-tasks.md")
+        b = self.plan("examples", "two", "deep", "plans", "two-tasks.md")
+        self.plan("examples", "one", "specs", "one-spec.md", text="# Spec\n")
+        self.plan("examples", ".hidden", "plans", "hidden-tasks.md")
+        self.plan("examples", "node_modules", "plans", "pkg-tasks.md")
+        self.plan("examples", "one", "plans", "notes.md")
+        self.plan("examples", "one", "plans", "bad-tasks.md", text="- [ ] no id here\n")
+        rows = self.listed(self.configure(os.path.join(self.e.root, "examples")))
+        self.assertEqual(sorted(rows), sorted(os.path.realpath(x) for x in (a, b)))
+        self.assertEqual((rows[os.path.realpath(a)]["key"], rows[os.path.realpath(a)]["repos"]), ("one", []))
+
+    def test_unset_lists_nothing_extra(self):
+        self.plan("examples", "one", "plans", "one-tasks.md")
+        self.assertEqual(self.runs(), [])
+
+    def test_a_project_file_lists_several_folders_outside_the_roots(self):
+        proj = os.path.join(self.e.root, "code", "proj")
+        self.plan("code", "proj", ".herdr-spec-kit.toml", text='[runs]\nfolders = ["../other", "runs", "missing"]\n')
+        one = self.plan("code", "other", "plans", "o-tasks.md")
+        two = self.plan("code", "proj", "runs", "plans", "r-tasks.md")
+        self.plan("code", "proj", "plans", "own-tasks.md")
+        rows = self.listed(self.configure(os.path.join(self.e.root, "code")))
+        self.assertEqual(sorted(rows), sorted(os.path.realpath(x) for x in (one, two, os.path.join(proj, "plans", "own-tasks.md"))))
+
+    def test_a_project_folder_is_walked_once_even_when_two_projects_name_it(self):
+        self.plan("code", "a", ".herdr-spec-kit.toml", text='[runs]\nfolders = ["../shared"]\n')
+        self.plan("code", "b", ".herdr-spec-kit.toml", text='[runs]\nfolders = ["../shared"]\n')
+        one = self.plan("code", "shared", "plans", "s-tasks.md")
+        listed = self.runs(env=self.configure(os.path.join(self.e.root, "code")))
+        self.assertEqual([os.path.realpath(r["tasks_file"]) for r in listed], [os.path.realpath(one)])
+
+    def test_a_registered_run_is_listed_once(self):
+        registered = self.add_run("reg", [LINE % "."], changed=NINE)
+        top = os.path.dirname(os.path.dirname(registered))
+        listed = self.runs(env=self.configure(top))
+        self.assertEqual([os.path.realpath(r["tasks_file"]) for r in listed], [os.path.realpath(registered)])
+        self.assertEqual(listed[0]["repos"], [top])
+
+    def test_a_bad_list_is_a_config_error_that_names_the_file(self):
+        path = os.path.join(self.e.root, "config.toml")
+        write(path, '[runs]\nroots = "~/code"\n')
+        code, out, err = self.e.hsk("runs", env={"HSK_CONFIG": path})
+        self.assertEqual(code, 2)
+        self.assertIn("runs.roots must be a list", err)
+        project = self.plan("code", "p", ".herdr-spec-kit.toml", text='[runs]\nfolders = 3\n')
+        code, out, err = self.e.hsk("runs", env=self.configure(os.path.join(self.e.root, "code")))
+        self.assertEqual(code, 2)
+        self.assertIn("runs.folders in", err)
+        self.assertIn(project, err)
+
+
 class CostCache(ReportCase):
     def priced_run(self):
         self.tasksfile([LINE % "."])

@@ -12,6 +12,7 @@ import re
 import subprocess
 
 import criteria
+import kitconfig
 import ledger
 import tasks
 import watch
@@ -509,16 +510,23 @@ def distinct(values):
 def run_row(key):
     """One run of `hsk runs`, or None when it has no run.json or no readable tasks file."""
     meta = ledger.read_run_meta(key)
-    if not meta or not isinstance(meta.get("tasks_file"), str) or not os.path.isfile(meta["tasks_file"]):
+    if not meta or not isinstance(meta.get("tasks_file"), str):
         return None
-    tf = tasks.TasksFile(meta["tasks_file"])
+    return tasks_row(meta["tasks_file"], meta.get("repos") or [])
+
+
+def tasks_row(path, repos=()):
+    """The `hsk runs` row of the tasks file at `path`, or None when it is not a readable tasks file."""
+    if not os.path.isfile(path):
+        return None
+    tf = tasks.TasksFile(path)
     if tf.errors:
         return None
     events = read_events(tf.prefix)
     ledger.load_cost_cache(tf.prefix)
     try:
         row = run_state(tf, events)
-        row.update(repos=meta.get("repos") or [],
+        row.update(repos=list(repos),
                    worktrees=distinct(tasks.worktree_of(tf, t) for t in group_firsts(tf).values()),
                    terms=distinct(t.get("term") for t in tf.tasks()),
                    needs_you=len(needs_you(tf, events, read_sidecars(tf))))
@@ -527,16 +535,84 @@ def run_row(key):
         ledger.save_cost_cache(tf.prefix)
 
 
+SCAN_DEPTH = 6  # folders below each configured folder that the scan looks into
+SCAN_SKIP = {"node_modules", "__pycache__", "venv"}
+
+
+PROJECT_FILE = ".herdr-spec-kit.toml"  # a project's own settings, committed with its repo
+
+
+def string_list(value, where):
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise kitconfig.ConfigError("%s must be a list of folder paths" % where)
+    return value
+
+
+def machine_roots(cfg):
+    """The absolute folders of the machine's `[runs] roots`: where the scan looks for projects and plans."""
+    value = cfg.get("runs", "roots") if cfg else None
+    return [os.path.realpath(os.path.expanduser(x)) for x in string_list(value, "runs.roots")]
+
+
+def project_folders(project_dir, path):
+    """The absolute folders of a project file's `[runs] folders`, relative to the project's folder."""
+    section = kitconfig.load(path).get("runs", {})
+    if not isinstance(section, dict):
+        raise kitconfig.ConfigError("%s: [runs] must be a table" % path)
+    value = section.get("folders")
+    return [os.path.realpath(os.path.join(project_dir, os.path.expanduser(x)))
+            for x in string_list(value, "runs.folders in %s" % path)]
+
+
+def scan(roots):
+    """Every <name>-tasks.md in a plans/ folder under the roots, and under the folders that each project file
+    (PROJECT_FILE) found there lists. Hidden and SCAN_SKIP folders are left out, and a folder is walked once."""
+    found, queue, walked = [], list(roots), set()
+    while queue:
+        top = queue.pop(0)
+        if top in walked or not os.path.isdir(top):
+            continue
+        walked.add(top)
+        top_depth = top.rstrip(os.sep).count(os.sep)
+        for dirpath, dirnames, filenames in os.walk(top):
+            depth = dirpath.count(os.sep) - top_depth
+            dirnames[:] = [] if depth >= SCAN_DEPTH else sorted(
+                d for d in dirnames if not d.startswith(".") and d not in SCAN_SKIP)
+            if PROJECT_FILE in filenames:
+                queue.extend(project_folders(dirpath, os.path.join(dirpath, PROJECT_FILE)))
+            if os.path.basename(dirpath) != "plans":
+                continue
+            found.extend(os.path.join(dirpath, n) for n in sorted(filenames)
+                         if n.endswith("-tasks.md") and not n.startswith("."))
+    return found
+
+
 def runs(cfg):
-    """Every known run, the latest changed first. A run that cannot be read is left out."""
+    """Every known run, the latest changed first, then the tasks files found under `[runs] roots` and the
+    projects' folders.
+    A run that cannot be read is left out."""
     try:
         keys = os.listdir(os.path.join(ledger.state_dir(), "runs"))
     except OSError:
         keys = []
-    rows = []
+    rows, seen = [], set()
     for key in sorted(keys):
         try:
             row = run_row(key)
+        except (OSError, ValueError, tasks.Usage):
+            continue
+        if row:
+            rows.append(row)
+            seen.add(os.path.realpath(row["tasks_file"]))
+    for path in scan(machine_roots(cfg)):
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        try:
+            row = tasks_row(path)
         except (OSError, ValueError, tasks.Usage):
             continue
         if row:
