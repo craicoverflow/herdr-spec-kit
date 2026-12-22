@@ -278,13 +278,14 @@ def send(term, text, raw=False):
     return before
 
 
-def wait_report(term, deadline, since_turn, report, nudge=None, check=None, busy_key=None):
+def wait_report(term, deadline, since_turn, report, nudge=None, check=None, busy_key=None, allow_dialog=False):
     """Wait until report() gives a result, or an event that needs the caller.
 
     report(): None, or the report (a dict) once its file is in place.
     nudge: text sent once on a silent turn end; a second silent end is a failure.
     check(): None, or an event dict raised while waiting (the live budget check).
     busy_key: the agent's busy marker key (its start session id), or None.
+    allow_dialog: wait through a permission dialog for the person to answer it, up to the deadline.
     Returns a dict with "event": the report's, or dialog, exited, silent, timeout."""
     nudged = False
     seen_file_at = None
@@ -295,7 +296,7 @@ def wait_report(term, deadline, since_turn, report, nudge=None, check=None, busy
             # The agent ended its turn to wait on its own background command: not silent. A turn end
             # counts again only after the marker is gone and a new turn has ended.
             since_turn = max(since_turn, turn)
-            if s == "blocked":
+            if s == "blocked" and not allow_dialog:
                 return {"event": "dialog", "kind": kind, "msg": msg, "screen": screen(term)}
             if time.time() >= deadline:
                 return {"event": "timeout"}
@@ -311,7 +312,7 @@ def wait_report(term, deadline, since_turn, report, nudge=None, check=None, busy
                 return r
         if not live:
             return {"event": "exited"}
-        if s == "blocked":
+        if s == "blocked" and not allow_dialog:
             return {"event": "dialog", "kind": kind, "msg": msg, "screen": screen(term)}
         if s in ("done", "idle") and turn > since_turn and r is None:
             # The report may have landed between report() and state(): look once more.
@@ -334,7 +335,7 @@ def wait_report(term, deadline, since_turn, report, nudge=None, check=None, busy
         left = deadline - time.time()
         if left <= 0:
             return {"event": "timeout"}
-        if s in ("idle", "done") or s is None:
+        if s in ("idle", "done", "blocked") or s is None:  # blocked: only with allow_dialog
             # Startup idle returns at once (probe 3), as does a finished turn not yet advanced.
             time.sleep(min(poll(), left))
             continue
