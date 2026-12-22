@@ -115,10 +115,25 @@ Use it when the gate fails or the coordinator sends a retry message.
 1. Run the full tests, linters and build one last time. Everything committed, tree clean.
 2. If the gate is `pr`: push your branch and open the PR. Don't wait for its checks.
 3. **Write your handoff** to the path the brief gives (format below).
-4. **Report** once, then end your turn. With a coordinator, run
-   `python3 "$HSK" finish <tasks file> T<n> --status done < <handoff path>` (or `--status blocked`
-   with why in the handoff). It checks the handoff and the clean tree; fix what it names and run it
-   again. Without a coordinator (`$HSK` unset), say "done" in your final message.
+4. **Record a result for each acceptance criterion** in `T<n>-results.json`, beside the handoff (never in
+   the repo). `n` counts the brief's `## Acceptance criteria` from 1:
+
+   ```json
+   [{"n": 1, "result": "pass", "evidence": "tests/test_report.py::test_old_brief passes"},
+    {"n": 2, "result": "not_checked", "evidence": "needs the live app"}]
+   ```
+
+   - `pass` or `fail` only for what you checked on the final code, each with its evidence: a command and
+     its outcome, a test name or what you saw. One short line, at most 500 characters.
+   - `not_checked` for anything else, with why. Never `pass` because it should work: the person reads
+     these before a merge, to know what is left for them to check.
+   - Do it again for every report, a gate retry or a fix round too: a new attempt starts with no results.
+   - No such section in the brief: leave out the file and `--criteria`.
+5. **Report** once, then end your turn. With a coordinator, run
+   `python3 "$HSK" finish <tasks file> T<n> --status done --criteria <results file> < <handoff path>` (or
+   `--status blocked` with why in the handoff). It checks the handoff, the results and the clean tree; fix
+   what it names and run it again. Without a coordinator (`$HSK` unset), say "done" in your final message,
+   with the results.
    - Answer a `pr.md` gate rule from your coordinator **only** with
      `echo "<why>" | python3 "$HSK" finish <tasks file> T<n> --gate pass|fail`, never on your own.
 
@@ -154,6 +169,7 @@ fix them as new commits and update the handoff.
 The protocol's, and:
 
 - Skipping or deleting a failing test to get to green.
+- A criterion marked `pass` that you did not check, or with no evidence.
 - Saying "done" with failing checks, a dirty tree, or no handoff file.
 - Merging, or pushing anything other than your task branch.
 - Waiting on CI, watching checks, resolving a human's review thread, or commenting on the PR outside a review-feedback fix round.

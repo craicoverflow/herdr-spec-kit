@@ -21,15 +21,15 @@ async function load(doc, machine) {
   return diff.truncated ? `${diff.text}\n… (diff truncated)` : diff.text;
 }
 
-/** Reads `doc` into the view: `code` once read, else `error` says why not. */
-export function openDoc(view, doc, cx) {
+/** Reads `doc` of `machine` into `view`: `code` once read, else `error` says why not. */
+export function openDoc(view, doc, machine, cx) {
   view.code?.release();
   view.code = null;
   view.error = null;
   view.doc = doc;
   cx.spawn(async (cx) => {
     try {
-      const value = await load(doc, view.part.reader.machine);
+      const value = await load(doc, machine);
       if (view.doc !== doc) return; // another was opened meanwhile
       const t = theme();
       view.code = EditorState.new({
@@ -38,6 +38,7 @@ export function openDoc(view, doc, cx) {
         value: value.slice(0, LONGEST),
         syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, heading: t.ansi4, code: t.ansi3, link: t.ansi6 },
       });
+      view.opened?.(view.code);
     } catch (e) {
       if (view.doc !== doc) return;
       view.error = String(e?.message ?? e);
@@ -47,8 +48,16 @@ export function openDoc(view, doc, cx) {
   cx.notify();
 }
 
+/** What openDoc() read into `view`. */
+export function docBody(view) {
+  return view.code
+    ? Editor.new(view.code).font_family(settings().font_family).text_size(settings().font_size)
+      .flex_1().min_h(0)
+    : div().p(16).text_size(12).text_color(theme().muted).child(view.error ?? "Reading…");
+}
+
 export function reader(view, font) {
-  const { reader: { title, docs }, overlay } = view.part;
+  const { reader: { title, docs, machine }, overlay } = view.part;
   const t = theme();
   const open = view.doc?.kind;
   return v_flex().size_full().min_h(0).bg(t.background).font_family(font)
@@ -57,10 +66,7 @@ export function reader(view, font) {
       .child(div().min_w(0).truncate().font_weight(600).text_color(t.foreground).child(title))
       .child(div().flex_1())
       .children(docs.map((doc) => button(`tab-${doc.kind}`, doc.kind === open ? `● ${doc.label}` : doc.label,
-        null, (_e, cx) => openDoc(view, doc, cx))))
+        null, (_e, cx) => openDoc(view, doc, machine, cx))))
       .child(button("close", "✕", "Close (Esc)", () => closeOverlay(overlay))))
-    .child(view.code
-      ? Editor.new(view.code).font_family(settings().font_family).text_size(settings().font_size)
-        .flex_1().min_h(0)
-      : div().p(16).text_size(12).text_color(t.muted).child(view.error ?? "Reading…"));
+    .child(docBody(view));
 }

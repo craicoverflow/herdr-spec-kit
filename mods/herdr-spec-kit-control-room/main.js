@@ -1,42 +1,47 @@
 // The control room: one herdr-spec-kit run as a dependency graph, in a near full-screen dialog (or a
-// Herdr tab). It reads through `hsk runs` and `hsk report` on every connected machine. Retry, Stop, Escalate and
-// Resume run `hsk` on the run's machine; Merge, Fix and Answer, which need judgment, type one fixed sentence into
-// the coordinator's terminal. A click on a task opens its agent's shell in a modal (else
-// what is known of the task), and the header opens the coordinator's, so the selected tab never
-// changes. `hsk mod install` links this folder into Herdr. Opening it also starts
-// the watcher (watcher.js), which toasts what needs you while it is closed.
+// Herdr tab), made to be the one place to work a run from. It reads through `hsk runs` and `hsk report` on every
+// connected machine, and its buttons run the kit's commands on the run's machine. `hsk mod install` links this
+// folder into Herdr. Opening it also starts the watcher (watcher.js), which toasts what needs you while it is
+// closed.
 //
-// Along the bottom, a ticker lists the run's last events.
+// Around the graph: the rail (rail.js) with every run and the agents that belong to none; the inspector
+// (inspector.js) with the selected task, its actions, criteria and files; the needs-you bar; a ticker of the
+// run's last events; and a line that talks to the coordinator or starts new work (start.js). An agent's shell
+// opens in a modal over it, so the selected tab never changes.
 //
-// It shows the focused space's run. The header switches to another live run, until focus moves to
-// another space.
+// It shows the focused space's run, or the one picked in the rail until focus moves to another space.
 //
-// Props: {bar}, {detail} and {reader} are the parts of its modals (modal.js, reader.js). {watch: true} is the watcher.
-// {tasks_file} starts on that run, as if chosen in the header. {fixture, fixture_prev?} draws a
-// report from a JSON file instead (screenshots). {fps: true} shows the frame monitor and keeps
-// panning, to measure the frame budget.
+// Props: {bar} and {reader} are the parts of its modals (modal.js, reader.js). {watch: true} is the watcher.
+// {tasks_file} starts on that run, as if picked in the rail. {fixture, fixture_prev?, select?} draws a report
+// from a JSON file instead (screenshots), with that task selected. {fps: true} shows the frame monitor and
+// keeps panning, to measure the frame budget.
 
 import { View, div, PathBuilder } from "gpui-kit";
 import { v_flex, InputState, Input } from "gpui-base";
 import { fps_monitor } from "gpui-fps";
 import {
   hc, readTextFile, window as appWindow, checking, theme, settings, fonts, panes, focused,
-  spaces, terminals, props, shared, setShared, openOverlay, closeOverlay,
+  spaces, terminals, props, shared, setShared, openOverlay, closeOverlay, pickFolder, notify, run as command,
 } from "herdr";
 import {
-  MOD, graph, diff, matchRun, others, timeAgo, tabShown, hold, heldFlags, recount, costsAt, crossfade,
+  MOD, graph, diff, matchRun, timeAgo, tabShown, hold, heldFlags, recount, costsAt, crossfade,
   FLAG_MS, needsRows, rowKey, pruneSent, sentence, deliver, perform, peekable, ticker, localReport, card,
-  isLive, shellModal, taskModal, taskContext, specDocs, readerModal, UNFOLLOWED,
+  isLive, shellModal, taskContext, taskDocs, specDocs, readerModal, can, UNFOLLOWED,
 } from "./model.js";
-import { layout, BOX, CHIP, fit, zoomAt } from "./layout.js";
+import { layout, BOX, CHIP, fit, zoomAt, neighbour, reveal } from "./layout.js";
 import { edgePath, strokePoints, dashPhase, DASH, PILL } from "./edges.js";
 import { act, ask, listRuns } from "./kit.js";
 import { startWatcher, watch, GOTO } from "./watcher.js";
-import { shellBar, taskDetail, focusShell, openPr } from "./modal.js";
+import { shellBar, focusShell, openPr, button } from "./modal.js";
 import { openDoc, reader } from "./reader.js";
+import { progress, coordinatorTerm } from "./work.js";
+import { startCoordinator, startWork } from "./start.js";
+import { rail } from "./rail.js";
+import { inspector } from "./inspector.js";
 
 const EVERY = 2000;
-const NO_RUN = "No herdr-spec-kit run here.";
+const NO_RUN = "No herdr-spec-kit run in this space. Pick one on the left, or start new work below.";
+const WIDE = 1000; // the width from which the rail shows by itself
 const CARD = 340; // a hover card's width
 const FRAME = 33; // moving dashes and counts, about 30 fps
 const EASE = 300; // a box's change of colour
@@ -102,13 +107,13 @@ export default class ControlRoom extends View {
   init(_props, cx) {
     // A tab's props come from props(), not from init's argument.
     const given = props() ?? {};
-    this.part = given.bar || given.detail || given.reader ? given : null; // a modal's part
+    this.part = given.bar || given.reader ? given : null; // a modal's part
     if (this.part) {
       this.confirm = null; // the task action asking to be confirmed
       this.sent = null; // the one sent: {pending} | {at} | {error}
       if (checking()) return;
       if (given.bar) focusShell(given.bar, cx);
-      if (given.reader) openDoc(this, given.reader.open, cx);
+      if (given.reader) openDoc(this, given.reader.open, given.reader.machine, cx);
       return;
     }
     this.watcher = Boolean(given.watch);
@@ -140,8 +145,29 @@ export default class ControlRoom extends View {
     this.reading = false;
     this.retargeting = false;
     this.flow = cx.new(Flow);
+    this.keys = cx.focus_handle(); // the keyboard, while no field has it
+    this.typing = false;
+    this.width = 0; // the whole room's
+    this.railOpen = null; // shown or hidden by the person; null: by the width
+    this.selected = null; // the id of the task in the inspector
+    this.openTab = "overview"; // the inspector's tab, else a document's kind
+    this.pane = this.emptyPane(); // the document it reads
+    this.deed = null; // the task action: {action, asking?, input?, pending?, done?, error?, item?}
+    this.runDeed = null; // the run's: {kind, label, asking?, pending?, error?}
+    this.saying = "coordinator"; // what the line at the bottom does: that, or "work"
+    this.said = null; // how its last send went
+    this.where = null; // {folder, machine} picked for new work
+    this.fields = null; // its two inputs
+    this.starting = false;
     if (checking()) return;
-    if (this.overlay) setShared(GOTO, null);
+    this.fields = {
+      coordinator: this.field("Tell the coordinator…", (cx) => this.say(cx)),
+      work: this.field("Describe the new work…", (cx) => this.say(cx)),
+    };
+    if (this.overlay) {
+      setShared(GOTO, null);
+      cx.timer.after(100, () => { if (!this.typing) this.keys.focus(); });
+    }
     if (!given.fixture) startWatcher();
     const tab = focused()?.tab;
     this.tab = panes().some((p) => p.mod === MOD && p.tab === tab) ? tab : null;
@@ -177,7 +203,10 @@ export default class ControlRoom extends View {
 
   // Drops the last run's report, so it never shows as this one's.
   switchTo(file) {
-    this.close();
+    this.closeRow();
+    this.unselect();
+    this.runDeed = null;
+    this.said = null;
     this.file = file;
     this.report = null;
     this.message = file ? null : NO_RUN;
@@ -263,6 +292,8 @@ export default class ControlRoom extends View {
       this.message = String(e?.message ?? e);
     }
     this.refresh(cx);
+    const { select } = props() ?? {};
+    if (select) this.select(select, cx);
   }
 
   forget() {
@@ -298,7 +329,8 @@ export default class ControlRoom extends View {
     this.slide = this.entering.size > 0;
     this.sent = pruneSent(this.sent, this.file, report.needs_you);
     const listed = report.needs_you.map((item) => rowKey(this.file, item));
-    if (this.open && !listed.includes(this.open.key)) this.close();
+    if (this.open && !listed.includes(this.open.key)) this.closeRow();
+    if (this.selected && !report.tasks.some((t) => t.id === this.selected)) this.unselect();
   }
 
   // ---- needs you
@@ -307,58 +339,84 @@ export default class ControlRoom extends View {
     return needsRows(this.report, { terminals: terminals(), sent: this.sent, file: this.file });
   }
 
-  // Also Herdr's cleanup call when a modal goes: the reader's code view holds memory until released.
-  close() {
-    this.open?.input?.release();
+  closeRow() {
+    this.release(this.open?.input);
     this.open = null;
-    this.code?.release();
-    this.code = null;
   }
 
-  // A button's press: Merge and Answer ask first.
+  // While `state` has the keyboard, it is not for the shortcuts.
+  heed(state) {
+    state.on("focus", () => { this.typing = state; });
+    state.on("blur", () => { if (this.typing === state) this.typing = false; });
+  }
+
+  // A one-line field.
+  field(placeholder, onSubmit, value = "") {
+    const input = InputState.new({ placeholder, value });
+    this.heed(input);
+    input.on("submit", (_e, cx) => onSubmit(cx));
+    return input;
+  }
+
+  release(input) {
+    if (!input) return;
+    if (this.typing === input) {
+      this.typing = false;
+      this.keys.focus();
+    }
+    input.release();
+  }
+
+  // Herdr's cleanup call: fields and code views hold memory until released.
+  close() {
+    for (const held of [this.open?.input, this.deed?.input, this.fields?.coordinator, this.fields?.work,
+      this.pane?.code, this.code]) held?.release();
+  }
+
+  // A button's press: Merge, Answer and a gate's check ask first.
   press(row, cx) {
     if (row.kind === "show") {
       const task = this.report.tasks.find((t) => t.id === row.task);
       return openOverlay(shellModal(row.term, row.text, true, task && this.around(task)));
     }
-    if (row.kind !== "merge" && row.kind !== "answer") return this.send(row.key, cx);
-    this.close();
+    if (!["merge", "answer", "gate"].includes(row.kind)) return this.send(row.key, cx);
+    this.closeRow();
     this.open = { key: row.key };
     if (row.kind === "answer") {
       // A failed send's words come back to try again.
-      const input = InputState.new(
-        { placeholder: `Answer for ${row.task}`, value: row.sent?.draft ?? "" });
-      input.on("submit", (_e, cx) => this.send(row.key, cx));
+      const input = this.field(`Answer for ${row.task}`, (cx) => this.send(row.key, cx), row.sent?.draft);
       input.focus();
       this.open.input = input;
     }
     cx.notify();
   }
 
-  // Does what the row's button says, if the row still allows it: its hsk command, else its sentence typed
-  // into the coordinator's terminal.
-  send(key, cx) {
+  // Does what the row's button says, if the row still allows it: its command, else (an older kit) its
+  // sentence typed into the coordinator's terminal. `kind` is "passed" or "failed" for a gate.
+  send(key, cx, kind) {
     const { live, rows } = this.needs();
     const row = rows.find((r) => r.key === key);
     if (!row || row.disabled) return;
     const term = this.report.run.coordinator?.term;
     const tell = live ? (text) => deliver(hc, term, text) : null;
+    const draft = this.open?.key === key ? this.open.input?.value() : undefined;
     if (row.direct) {
-      const { machine } = this;
-      const tasksFile = this.report.run.tasks_file;
-      this.close();
+      if (row.kind === "answer" && !draft?.trim()) return;
+      const doing = this.doer();
+      this.closeRow();
       this.sent[key] = { pending: true };
       cx.notify();
       cx.spawn(async (cx) => {
-        this.sent[key] = await perform((args) => act(machine, args), row, { tasksFile, tell });
+        const result = await doing({ kind: kind ?? row.kind, task: row.task, words: draft });
+        this.sent[key] = result.error ? { ...result, draft } : result;
         cx.notify();
+        this.poll(cx);
       });
       return;
     }
-    const draft = this.open?.key === key ? this.open.input?.value() : undefined;
     const text = sentence(row, draft);
     if (text == null) return;
-    this.close();
+    this.closeRow();
     this.sent[key] = { pending: true };
     cx.notify();
     cx.spawn(async (cx) => {
@@ -368,9 +426,206 @@ export default class ControlRoom extends View {
     });
   }
 
+  // Runs actions on the run shown now, even if another is by the time they end.
+  doer() {
+    const { machine } = this;
+    const { tasks_file: tasksFile } = this.report.run;
+    const { live } = this.needs();
+    const { term } = this.report.run.coordinator ?? {};
+    return (item) => perform((args, input) => act(machine, args, input), item,
+      { tasksFile, tell: live ? (text) => deliver(hc, term, text) : null });
+  }
+
+  // ---- the selected task
+
+  emptyPane() {
+    return { code: null, doc: null, error: null, opened: (code) => this.heed(code) };
+  }
+
+  unselect() {
+    this.release(this.deed?.input);
+    this.deed = null;
+    this.selected = null;
+    this.openTab = "overview";
+    this.release(this.pane.code);
+    this.pane = this.emptyPane();
+  }
+
+  // Shows task `id` (null: none) in the inspector, on the same tab as the last one where it has it.
+  select(id, cx) {
+    if (id === this.selected) return;
+    const kind = this.openTab;
+    this.unselect();
+    this.selected = id;
+    const task = id && this.report.tasks.find((t) => t.id === id);
+    const doc = task && kind !== "overview" && taskDocs(this.report, task).find((d) => d.kind === kind);
+    if (doc) this.showTab(doc, cx);
+    const box = id && this.scene?.placed?.boxes[id];
+    if (box && this.manual) this.manual = reveal(this.manual, box, this.size);
+    this.redraw(cx);
+  }
+
+  showTab(doc, cx) {
+    this.openTab = doc?.kind ?? "overview";
+    if (doc) openDoc(this.pane, doc, this.machine, cx);
+    cx.notify();
+  }
+
+  startDeed(action, cx) {
+    const last = this.deed?.error && this.deed.action.kind === action.kind ? this.deed.item.words : "";
+    this.release(this.deed?.input);
+    this.deed = { action, asking: Boolean(action.confirm || action.ask) };
+    if (action.ask) { // a failed one's words come back to try again
+      this.deed.input = this.field(action.ask, (cx) => this.doDeed({}, cx), last);
+      this.deed.input.focus();
+    }
+    if (!this.deed.asking) this.doDeed({}, cx);
+    cx.notify();
+  }
+
+  endDeed(cx) {
+    this.release(this.deed?.input);
+    this.deed = null;
+    cx.notify();
+  }
+
+  // Runs the action: with the words typed, or again with the person's yes (`more`).
+  doDeed(more, cx) {
+    const { action, input, item: last } = this.deed ?? {};
+    if (!action || this.deed.pending) return;
+    const words = input ? input.value() : last?.words;
+    if (action.ask && !words?.trim()) return;
+    const item = { kind: action.kind, task: action.task, anchor: action.anchor, words, ...more };
+    this.release(input);
+    const deed = { action, item, pending: true };
+    this.deed = deed;
+    cx.notify();
+    const doing = this.doer();
+    cx.spawn(async (cx) => {
+      const { error, unfollowed } = await doing(item);
+      deed.pending = false;
+      deed.error = error;
+      if (!error) deed.done = `${action.label}: done${unfollowed ? `, ${UNFOLLOWED}` : ""}`;
+      // Another task is in the inspector by now.
+      else if (this.deed !== deed) notify({ title: `${action.label} ${action.task} failed`, body: error, level: "error" });
+      cx.notify();
+      this.poll(cx);
+    });
+  }
+
+  // ---- the run
+
+  runAction(kind, label, confirm, cx) {
+    if (this.runDeed?.pending) return;
+    if (confirm && !this.runDeed?.asking) {
+      this.runDeed = { kind, label, asking: true };
+      return cx.notify();
+    }
+    const deed = { kind, label, pending: true };
+    this.runDeed = deed;
+    cx.notify();
+    const doing = this.doer();
+    cx.spawn(async (cx) => {
+      const { error } = await doing({ kind });
+      if (this.runDeed === deed) this.runDeed = error ? { ...deed, pending: false, error } : null;
+      cx.notify();
+      this.poll(cx);
+    });
+  }
+
+  startCoordinator(cx) {
+    if (this.starting) return;
+    this.starting = true;
+    cx.notify();
+    const { run } = this.report;
+    const { machine } = this;
+    cx.spawn(async (cx) => {
+      await startCoordinator(run, machine);
+      this.starting = false;
+      cx.notify();
+    });
+  }
+
+  // The coordinator's terminal on this run, or null.
+  coordinator() {
+    return this.report?.v === 1 ? coordinatorTerm(this.report, terminals(), this.machine) : null;
+  }
+
+  // Where new work starts: the folder picked, else the focused pane's or its space's.
+  place() {
+    if (this.where) return this.where;
+    const space = spaces().find((s) => s.id === this.space);
+    const folder = focused()?.cwd || space?.folder || null;
+    return folder ? { folder, machine: space?.machine ?? null } : null;
+  }
+
+  // The line at the bottom: words to the coordinator, or new work.
+  say(cx) {
+    const { saying } = this;
+    const input = this.fields[saying];
+    const words = input.value().trim();
+    const to = saying === "work" ? this.place() : this.coordinator();
+    if (!words || !to || this.said?.pending) return;
+    this.said = { pending: true };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const result = saying === "work"
+        ? await startWork(words, to.folder, to.machine) : await deliver(hc, to, words);
+      this.said = result.error ? { error: result.error } : { ok: saying === "work" ? "started" : "sent" };
+      if (!result.error && input.value().trim() === words) input.set_value("");
+      cx.notify();
+    });
+  }
+
+  // ---- keys: arrows walk the graph, Enter opens the agent, Esc closes the inspector
+
+  key(e, cx) {
+    if (this.typing) {
+      if (e.key !== "escape") return;
+      this.typing.blur(); // Esc leaves the field, not the room
+      this.keys.focus();
+      return cx.stop_propagation();
+    }
+    const { control, platform, alt } = e.modifiers;
+    if (control || platform || alt) return;
+    const boxes = this.scene?.placed?.boxes;
+    const done = () => cx.stop_propagation();
+    if (["left", "right", "up", "down"].includes(e.key) && boxes) {
+      const next = this.selected ? neighbour(boxes, this.selected, e.key) : Object.keys(boxes)[0];
+      if (next) this.select(next, cx);
+      return done();
+    }
+    const task = this.selected && this.report?.tasks.find((t) => t.id === this.selected);
+    if (e.key === "enter" && task) {
+      this.openShell(task);
+      return done();
+    }
+    if (e.key === "escape" && this.selected) {
+      if (this.deed?.asking) this.endDeed(cx);
+      else this.select(null, cx);
+      return done();
+    }
+    if (e.key === "f") {
+      this.manual = null;
+      this.redraw(cx);
+      return done();
+    }
+    if (e.key === "/" || e.key === "n") {
+      this.saying = e.key === "n" ? "work" : "coordinator";
+      this.fields?.[this.saying].focus();
+      cx.notify();
+      return done();
+    }
+  }
+
   // ---- jumps: agents open in a modal over the control room, never by changing tab
 
-  // What a task's modal can do and read.
+  openShell(task) {
+    if (!isLive(task.term, terminals())) return;
+    openOverlay(shellModal(task.term, card(task).heading, true, this.around(task)));
+  }
+
+  // What can be done to a task, and read of it.
   around(task) {
     return taskContext(this.report, task, { terminals: terminals(), machine: this.machine });
   }
@@ -553,7 +808,7 @@ export default class ControlRoom extends View {
         .on_click((_e, cx) => { cx.stop_propagation(); openPr(url, cx); }));
   }
 
-  box(node, at, view, live) {
+  box(node, at, view) {
     const z = view.zoom;
     const t = theme();
     const dark = settings().dark !== false;
@@ -565,10 +820,17 @@ export default class ControlRoom extends View {
     const [border, fill, width] = STATUS[tint.base];
     const [overBorder, overFill, overWidth] = STATUS[tint.over];
     const inset = overWidth * z;
+    // The worker's own results, once it gave any, in place of the cost, which the attempts show too: a PR's
+    // pill needs the rest of the line.
+    const last = node.tally?.recorded ? `worker: ${node.tally.short}` : node.cost;
     const fading = (el, part) =>
       el.id(`${id}-${part}`).opacity(tint.top ? 1 : 0).transition("opacity", EASE);
     return block(view.x + at.x * z, view.y + at.y * z, at.w * z, at.h * z).id(id)
-      .cursor_pointer().on_click(() => { if (!this.panned) openOverlay(taskModal(node, live, this.around(node.task))); })
+      .cursor_pointer().on_click((_e, cx) => {
+        if (this.panned) return;
+        if (this.selected === node.id) this.openShell(node.task); // a second click
+        else this.select(node.id, cx);
+      })
       .on_hover((over, cx) => {
         if (over) this.hover = node.id;
         else if (this.hover === node.id) this.hover = null;
@@ -583,7 +845,9 @@ export default class ControlRoom extends View {
       .child(v_flex().relative().w_full().h(BOX.h * z).justify_center().px(12 * z)
         .child(line(node.heading, 12.5, fg, z).font_weight(600))
         .child(line(node.status, 11, dim, z))
-        .when(node.cost, (el) => el.child(line(node.cost, 11, dim, z))))
+        .when(last, (el) => el.child(line(last, 11, dim, z))))
+      .when(this.selected === node.id, (el) => el.child(block(-4 * z, -4 * z, (at.w + 8) * z, (at.h + 8) * z)
+        .rounded(13 * z).border(Math.max(1, 2 * z)).border_color(t.accent)))
       .when(node.task.status === "running", (el) => el.child(div().absolute()
         .top(8 * z).right(10 * z).text_size(12 * z).line_height(`${16 * z}px`)
         .text_color(SITE.sky).frames(SPIN, 90)))
@@ -604,7 +868,7 @@ export default class ControlRoom extends View {
     const bottom = view.y + (at.y + at.h) * z;
     const below = (top + bottom) / 2 < height / 2;
     const left = Math.max(8, Math.min(view.x + at.x * z, (this.size?.width ?? CARD) - CARD - 8));
-    const { heading, summary, note } = card(node.task, peekable(node.task, live).tip);
+    const { heading, summary, note, criteria } = card(node.task, peekable(node.task, live).tip);
     const text = (size, color, value) => div().w_full().whitespace_normal().text_size(size)
       .line_height(`${size * 1.45}px`).text_color(color).child(value);
     return v_flex().absolute().left(left).w(CARD).gap(6).px(12).py(10).rounded(8)
@@ -613,6 +877,7 @@ export default class ControlRoom extends View {
       .when(!below, (el) => el.bottom(height - top + 8))
       .child(text(13, t.foreground, heading).font_weight(600))
       .when(summary, (el) => el.child(text(12, t.foreground, summary)))
+      .when(criteria, (el) => el.child(text(11, t.muted, criteria)))
       .when(note, (el) => el.child(text(11, t.muted, note)));
   }
 
@@ -622,47 +887,101 @@ export default class ControlRoom extends View {
     return this.message ?? (g ? null : "Loading…");
   }
 
-  // The run's title, whether its coordinator listens, and the other live runs, each a chip to show
-  // it, with what it needs of the person.
-  header(live) {
+  // The run's title and progress, and what can be done to the whole of it.
+  header() {
     const t = theme();
-    const { finished } = this.scene ?? {};
-    const rest = others(this.runs ?? [], this.file);
-    const deaf = this.report?.v === 1 && !live;
-    const term = this.report?.run?.coordinator?.term;
-    const coordinator = isLive(term, terminals()) ? term : null;
-    const spec = specDocs(this.report);
-    if (!finished && !rest.length && !deaf && !coordinator && !spec.length && !this.overlay) return null;
-    return div().flex().flex_wrap().items_center().gap(8).w_full().px(12).py(6)
+    const report = this.report?.v === 1 ? this.report : null;
+    const run = report?.run;
+    const finished = run?.finished_at;
+    const term = this.coordinator();
+    const spec = specDocs(report);
+    const deed = this.runDeed;
+    const docked = panes().some((p) => p.terminal === term);
+    const ask = (kind, label, tooltip, confirm) =>
+      button(kind, label, tooltip, (_e, cx) => this.runAction(kind, label, confirm, cx), Boolean(deed?.pending));
+    const controls = () => {
+      if (deed?.asking) {
+        return [
+          div().text_color(t.muted).child("End every agent of this run?"),
+          ask(deed.kind, `Confirm ${deed.label.toLowerCase()}`, null, true),
+          button("run-cancel", "Cancel", null, (_e, cx) => { this.runDeed = null; cx.notify(); }),
+        ];
+      }
+      if (finished || !can(report, "pause")) return [];
+      return [
+        ...(run.paused ? [] : [ask("pause", "Pause", "Start nothing new; live agents go on", false)]),
+        ask("stoprun", "Stop run", "Pause, and end every agent of this run", true),
+      ];
+    };
+    return div().flex().flex_none().flex_wrap().items_center().gap(8).w_full().px(12).py(6)
       .border_b(1).border_color(t.border).text_size(12)
-      .when(this.report?.run, (el) => el.child(div().font_weight(600).text_color(t.foreground)
-        .child(this.report.run.title || this.report.run.key)))
+      .child(button("rail-toggle", "☰", "Show or hide the runs",
+        (_e, cx) => { this.railOpen = !this.railShown(); cx.notify(); }))
+      .when(run, (el) => el
+        .child(div().font_weight(600).text_color(t.foreground).child(run.title || run.key))
+        .child(div().text_color(t.muted).child(progress(report)))
+        .when(run.paused, (x) => x.child(div().text_color(STATUS.amber[0]).child("paused"))))
       .when(finished, (el) => el.child(div().text_color(t.muted)
         .child(`finished ${timeAgo(finished, Date.now())}`)))
-      .when(deaf, (el) => el.child(div().px(8).py(2).rounded(6).bg(STATUS.amber[0])
-        .text_color(SITE.box).font_weight(600).child("coordinator not running")))
-      .when(coordinator, (el) => el.child(this.button("coordinator", "Coordinator shell", false,
-        "Talk to the run's coordinator", () => openOverlay(shellModal(coordinator, "Coordinator")))))
-      .when(spec.length, (el) => el.child(this.button("spec", "Spec", false, "Read the run's spec",
+      .when(term, (el) => el.child(button("coordinator", "Coordinator shell", "Talk to the run's coordinator",
+        () => openOverlay(shellModal(term, "Coordinator", !docked)))))
+      .when(run && !term && !finished && can(report, "coordinator"), (el) => el.child(button("start",
+        this.starting ? "Starting…" : "Start coordinator", "No coordinator is running: nothing moves this run on",
+        (_e, cx) => this.startCoordinator(cx), this.starting)))
+      .when(spec.length, (el) => el.child(button("spec", "Spec", "Read the run's spec",
         () => openOverlay(readerModal("Spec", spec, spec[0], this.machine)))))
-      .child(div().ml_auto().text_color(t.muted).child(rest.length ? "Other runs" : ""))
-      .children(rest.map((run) => div().id(`run-${run.id}`).flex().items_center().gap(6)
-        .px(8).py(2).rounded(6).bg(t.surface).border(1).border_color(t.border).cursor_pointer()
-        .text_color(t.foreground).child(run.label)
-        .when(run.needs_you > 0, (el) => el.child(div().px(5).rounded(8).bg(STATUS.amber[0])
-          .text_color(SITE.box).font_weight(600).child(String(run.needs_you))))
-        .on_click((_e, cx) => this.choose(run.id, cx))))
-      .when(this.overlay, (el) => el.child(this.button("close", "✕", false, "Close (Esc)",
-        () => closeOverlay(this.overlay))));
+      .children(run ? controls() : [])
+      .when(deed?.pending, (el) => el.child(div().text_color(t.dim).child("working…")))
+      .when(deed?.error, (el) => el.child(div().text_color(STATUS.red[0]).child(`Failed: ${deed.error}`)))
+      .child(div().flex_1())
+      .when(this.overlay, (el) => el
+        .child(button("as-tab", "Open as tab", "Keep the control room in a tab of its own", () => {
+          closeOverlay(this.overlay);
+          command("tab.new", { name: "Control room", mod: MOD, props: this.chosen ? { tasks_file: this.chosen } : {} });
+        }))
+        .child(button("close", "✕", "Close (Esc)", () => closeOverlay(this.overlay))));
   }
 
-  button(id, label, off, tooltip, onClick) {
+  railShown() {
+    return this.railOpen ?? this.width >= WIDE;
+  }
+
+  // The line that talks to the coordinator, or starts new work.
+  sayBar() {
+    if (!this.fields) return null;
     const t = theme();
-    const button = div().id(id).px(10).py(3).rounded(6).bg(t.surface).border(1)
-      .border_color(t.border).text_color(off ? t.dim : t.foreground).disabled(off).child(label)
-      .when(!off, (el) => el.cursor_pointer().on_click(onClick));
-    // The tooltip sits on a wrapper, so a disabled button cannot swallow the hover.
-    return div().flex_none().when(tooltip, (el) => el.tooltip(tooltip)).child(button);
+    const { saying, said } = this;
+    const work = saying === "work";
+    const to = work ? this.place() : this.coordinator();
+    const mode = (kind, label, tooltip) => button(`say-${kind}`, saying === kind ? `● ${label}` : label, tooltip,
+      (_e, cx) => {
+        this.saying = kind;
+        this.said = null;
+        this.fields[kind].focus();
+        cx.notify();
+      });
+    return div().flex().flex_none().items_center().gap(8).w_full().px(12).py(6).text_size(12)
+      .border_t(1).border_color(t.border)
+      .child(mode("coordinator", "Coordinator", "Talk to the run's coordinator ( / )"))
+      .child(mode("work", "New work", "Start an interview, then a spec, for something new ( n )"))
+      .child(Input.new(this.fields[saying]).flex_1().min_w(0).px(8).py(4).rounded(6).border(1)
+        .border_color(t.border).bg(t.background).text_color(t.foreground))
+      .when(work, (el) => el.child(button("where", to ? to.folder.split("/").at(-1) || "/" : "Pick a folder",
+        to ? `Starts in ${to.machine ? `${to.machine}: ` : ""}${to.folder}. Click for another folder.` : null,
+        (_e, cx) => this.pick(cx))))
+      .when(!work && !to, (el) => el.child(div().flex_none().text_color(t.dim).child("no coordinator running")))
+      .when(said?.pending, (el) => el.child(div().flex_none().text_color(t.dim).child("sending…")))
+      .when(said?.ok, (el) => el.child(div().flex_none().text_color(t.dim).child(said.ok)))
+      .when(said?.error, (el) => el.child(div().max_w(360).truncate().text_color(STATUS.red[0]).child(said.error)))
+      .child(button("say", work ? "Start" : "Send", null, (_e, cx) => this.say(cx), !to || Boolean(said?.pending)));
+  }
+
+  pick(cx) {
+    cx.spawn(async (cx) => {
+      const folder = await pickFolder({ prompt: "Start here" });
+      if (folder) this.where = { folder, machine: null };
+      cx.notify();
+    });
   }
 
   // One row of the needs-you bar, with its confirm or answer line under it when open.
@@ -674,27 +993,31 @@ export default class ControlRoom extends View {
       : sent?.at ? `${row.direct ? "done" : "sent"} ${new Date(sent.at).toTimeString().slice(0, 5)}`
         + (sent.unfollowed ? `: ${UNFOLLOWED}` : "") : null;
     const line = () => div().flex().items_center().gap(8).w_full();
-    const cancel = () => this.button(`cancel-${key}`, "Cancel", false, null,
-      (_e, cx) => { this.close(); cx.notify(); });
-    const go = (label) => this.button(`go-${key}`, label, false, null,
-      (_e, cx) => this.send(key, cx));
+    const cancel = () => button(`cancel-${key}`, "Cancel", null,
+      (_e, cx) => { this.closeRow(); cx.notify(); });
+    const go = (label, kind) => button(`go-${key}-${kind}`, label, null,
+      (_e, cx) => this.send(key, cx, kind));
+    const asks = row.direct ? (row.kind === "gate" ? "Did it pass?" : `Merge PR #${row.pr_number}?`)
+      : `Send "${sentence(row)}"?`;
     return v_flex().w_full().gap(4).py(3)
       .child(line()
-        .child(div().flex_1().min_w(0).truncate()
-          .text_color(sent?.at ? t.dim : t.foreground).child(row.text))
+        .child(div().id(`text-${key}`).flex_1().min_w(0).truncate()
+          .text_color(sent?.at ? t.dim : t.foreground).child(row.text)
+          .when(row.task, (el) => el.cursor_pointer().tooltip(row.text)
+            .on_click((_e, cx) => this.select(row.task, cx))))
         .when(note, (el) => el.child(div().flex_none().text_color(t.dim).child(note)))
-        .child(this.button(`need-${key}`, row.button, row.disabled, row.tooltip,
-          (_e, cx) => this.press(row, cx))))
+        .child(button(`need-${key}`, row.button, row.tooltip, (_e, cx) => this.press(row, cx), row.disabled)))
       .when(sent?.error, (el) => el.child(div().w_full().text_color(STATUS.red[0])
         .child(`${row.direct ? "Failed" : "Not sent"}: ${sent.error}`)))
       .when(open && !open.input, (el) => el.child(line().justify_end()
-        .child(div().text_color(t.muted).child(`Send "${sentence(row)}"?`))
+        .child(div().min_w(0).truncate().text_color(t.muted).child([row.note, asks].filter(Boolean).join(" · ")))
         .child(cancel())
-        .child(go("Confirm merge"))))
+        .children(row.kind === "gate" ? [go("Failed", "failed"), go("Passed", "passed")]
+          : [go("Confirm merge")])))
       .when(open?.input, (el) => el.child(line()
         .on_key_down((e, cx) => {
           if (e.key !== "escape") return;
-          this.close();
+          this.closeRow();
           cx.notify();
           cx.stop_propagation();
         })
@@ -753,20 +1076,30 @@ export default class ControlRoom extends View {
 
   render(cx) {
     if (this.part?.bar) return shellBar(this);
-    if (this.part?.detail) return taskDetail(this, this.font);
     if (this.part) return reader(this, this.font);
     if (this.watcher) return div();
     this.takeGoto(cx);
     this.watchSpace(cx);
-    const { live, rows } = this.needs();
-    const header = this.header(live);
+    const { rows } = this.needs();
     const bar = this.needsBar(rows);
     const events = this.tickerBar();
-    return v_flex().size_full().bg(theme().background).font_family(this.font)
-      .when(header, (el) => el.child(header))
-      .when(bar, (el) => el.child(bar))
-      .child(div().flex_1().w_full().min_h(0).child(this.canvas()))
-      .when(events, (el) => el.child(events));
+    const say = this.sayBar();
+    const node = this.selected && this.scene?.g?.nodes.find((n) => n.id === this.selected);
+    return v_flex().id("room").size_full().bg(theme().background).font_family(this.font)
+      .track_focus(this.keys).on_key_down((e, cx) => this.key(e, cx))
+      .on_size_change((size, cx) => {
+        this.width = unzoom({ x: size.width, y: 0 }).x;
+        cx.notify();
+      })
+      .child(this.header())
+      .child(div().flex().flex_1().w_full().min_h(0)
+        .when(this.railShown(), (el) => el.child(rail(this)))
+        .child(v_flex().flex_1().h_full().min_w(0).min_h(0)
+          .when(bar, (el) => el.child(bar))
+          .child(div().flex_1().w_full().min_h(0).child(this.canvas()))
+          .when(events, (el) => el.child(events)))
+        .when(node, (el) => el.child(inspector(this, node, terminals()))))
+      .when(say, (el) => el.child(say));
   }
 
   canvas() {
@@ -783,6 +1116,8 @@ export default class ControlRoom extends View {
       })
       .on_mouse_down("left", (e) => {
         this.panned = false;
+        if (!this.typing) this.keys.focus();
+        else this.typing.blur();
         const from = unzoom(e.position);
         const start = this.view();
         if (start) this.drag = { from, view: start };
@@ -797,7 +1132,7 @@ export default class ControlRoom extends View {
         .children(paths.filter(([edge]) => !edge.animated)
           .map(([edge, path]) => this.edge(edge, path, view)))
         .child(div().absolute().left(0).top(0).size_full().child(this.flow))
-        .children(g.nodes.map((node) => this.box(node, placed.boxes[node.id], view, live)))
+        .children(g.nodes.map((node) => this.box(node, placed.boxes[node.id], view)))
         .children(paths.filter(([edge]) => edge.dashed)
           .map(([edge, path]) => this.pill(edge, path, view))))
       .when(placed && view && this.hover, (el) => el.child(this.hoverCard(g, placed, view, live)))

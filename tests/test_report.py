@@ -6,6 +6,7 @@ Run from the repo root: python3 -m unittest discover -s tests -v
 import hashlib
 import json
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -139,7 +140,7 @@ RUN_KEYS = {"supports", "key", "title", "tasks_file", "spec", "paused", "pause_w
 GROUP_KEYS = {"worker", "worktree", "branch", "pr", "pr_number", "pr_state"}
 TASK_KEYS = {"brief", "handoff", "id", "title", "summary", "tier", "effort", "status", "worker", "needs", "pr", "pr_number", "pr_state", "merge",
              "merged", "verified", "term", "started", "ctx_pct", "cost", "waiting_on", "triage", "attempts",
-             "last_handoff_line"}
+             "last_handoff_line", "criteria"}
 ATTEMPT_KEYS = {"tier", "effort", "result", "cost", "started", "ended", "triage"}
 SESSION = "99999999-2222-3333-4444-555555555555"
 
@@ -551,6 +552,21 @@ class NeedsYou(StateCase):
         self.assertIsNone(out["run"]["finished_at"])
         self.task_lines("status done · pr " + PR)  # here next_state needs the pr.toml
         self.assertIsNone(self.report()["run"]["finished_at"])
+
+
+    def test_a_manual_gate_asks_whether_it_passed(self):
+        self.task_lines("status waiting")
+        text = open(self.tasks, encoding="utf-8").read()
+        write(self.tasks, re.sub(r"gate [^·]+·", "gate manual ·", text))
+        self.assertEqual(self.kinds(), [("gate", "T1")])
+        self.assertIn("did it pass", self.items()[0]["question"])
+
+    def test_a_pr_gate_with_no_pr_asks_what_to_do(self):
+        self.task_lines("status waiting")
+        self.assertEqual(self.kinds(), [("answer", "T1")])
+        self.assertIn("names no PR", self.items()[0]["question"])
+        self.task_lines("status waiting · pr " + PR)
+        self.assertEqual(self.kinds(), [])
 
 
 class RunState(StateCase):

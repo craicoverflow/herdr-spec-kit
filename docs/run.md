@@ -523,6 +523,23 @@ Approval sets `status: approved` and pins no line of the file, so it stands afte
 in the plan file is rendered again, so the plan and the run agree. A live `hsk drive` reads the file at each
 step and follows the new order.
 
+### Acceptance criteria
+
+A worker hands in its own result for each item of its brief's `## Acceptance criteria`:
+`hsk finish <file> T<n> --status done --criteria <results.json> < <handoff>`, with
+`[{"n": 1, "result": "pass", "evidence": "..."}]` and `pass`, `fail` or `not_checked`. A number the brief does
+not have, another result or evidence over 500 characters is refused, and then nothing is recorded. They are
+kept in `plans/<prefix>-handoffs/.T<n>.criteria.json`, and `hsk report` gives each task
+`criteria: [{text, result, evidence}]`.
+
+**These are the worker's word, not a check.** No gate, review, merge or `verify` reads them, and `--status done`
+with a `fail` is accepted: it only shows. In the report:
+
+- the text comes from the brief, and a criterion with no result is `not_checked`, never `pass`;
+- a new attempt (a gate retry, an escalation, a fix round) or an edited criterion starts at `not_checked`;
+- a brief with no such section gives `criteria: null`;
+- `--criteria` is optional, so an older worker finishes as before.
+
 ### Stopped agents and diffs
 
 A `hsk wait` whose agent was stopped or escalated returns `stale`. `hsk diff <file> T<n>` prints what one
@@ -536,7 +553,7 @@ once on "still running"). Only agents the kit started are ended.
 ## Control room
 
 `mods/herdr-spec-kit-control-room/` is a Herdr mod: one run in a near full-screen dialog, the focused
-space's run first, with a chip per other live run.
+space's run first, with every other run in the rail. It is made to be the one place to work from.
 
 Install: nothing to do on a machine with the Herdr app. The plugin's `SessionStart` hook
 (`hooks/hooks.json`) runs `hsk mod sync` when a Claude Code session starts, which links the folder into
@@ -552,18 +569,27 @@ It shows:
 - the graph: tasks left to right by `needs`, framed by worker group, with a PR pill that opens the PR;
 - the needs-you bar: the report's `needs_you` rows, and any worker Herdr sees at a permission dialog;
 - hover card: a task's title and the opening paragraph of its brief;
-- task actions: `Retry`, `Stop` and `Escalate` in a task's dialog (the last two ask first), each an `hsk`
-  command that needs no coordinator;
-- reading: a task's brief, handoff and diff, and the run's spec, in a read-only viewer;
-- shell: a click on a task with a live agent (or `Show agent`) opens that agent's own terminal in a dialog,
-  to watch or type in. ✕ closes it and leaves the agent running (Esc goes to the terminal); `Keep as tab`
+- the rail: every run on every machine (needs you, running, stopped, finished), and the agents that belong to
+  no run: those started here, and any other that waits on you. ☰ shows or hides it;
+- the inspector: a click on a task (or the arrow keys) selects it. It shows its state, actions, the worker's
+  result and evidence per acceptance criterion, what it needs and what needs it, attempts and last handoff
+  line, with its brief, handoff and diff and the run's spec as tabs. The results are labelled as the worker's
+  own; a tally of them is on the task's box and beside the question before a merge or a manual gate;
+- task actions, in the inspector: see the table below. Each is a command of the kit that needs no coordinator;
+- the run: `Pause`, `Stop run` (asks first) and, when none runs, `Start coordinator`, which starts one on the run
+  (`hsk coordinator`'s lean session with `/herdr-spec-kit:run <file>`) and opens its shell;
+- the line at the bottom: words to the coordinator, or `New work`, which starts a session with
+  `/herdr-spec-kit:interview <your words>` in the folder it names;
+- shell: a second click on a task with a live agent (or `Enter`, `Open shell`, `Show agent`) opens that agent's
+  own terminal in a dialog, to watch or type in. ✕ closes it and leaves the agent running (Esc goes to the terminal); `Keep as tab`
   gives the agent its own pane;
-- task details: a click on a task with no live agent opens its status, summary, last handoff line, attempts
-  and PR;
 - coordinator shell: a header button opens the coordinator's terminal the same way, to talk to it from here;
 - attempt trails: one chip per attempt (`tier:effort`, result, cost, triage class), start and duration on hover;
 - the ticker: the report's last 50 events, newest first. The tick's step record is hidden beside the line it
   repeats.
+
+Keys: arrows walk the graph, `Enter` opens the agent's shell, `Esc` closes the inspector, `f` fits the graph,
+`/` goes to the coordinator's line and `n` to new work. `Open as tab` moves the room from the dialog to a tab.
 
 Opening it starts a watcher (`watcher.js`): a copy of the mod in an empty window that Herdr keeps across
 restarts. Every 10 seconds it reads the live runs and posts a toast for each new needs-you row; a click
@@ -574,18 +600,24 @@ herdr-core. Nothing is installed on that machine beyond the plugin.
 
 It only reads `hsk runs` and `hsk report`, every 2 seconds while shown, and `hsk diff` and a task's files
 when you open them. What you type in a shell it opens goes to that agent, as
-in any pane. A button that needs no judgment runs `hsk` on the run's machine, with no coordinator and no
-tokens; any other types a sentence into the coordinator's terminal with `hc send`, which acts on it as your word:
+in any pane. A button runs the kit on the run's machine, with no coordinator and no tokens:
 
 | Button | What it does |
 |---|---|
 | Resume | `hsk resume <file>` |
 | Retry | `hsk resume <file> T3` |
+| Pause, Stop run (asks first) | `hsk pause <file>`, `hsk stop <file>` |
 | Stop (asks first) | `hsk stop <file> T3` |
 | Escalate (asks first) | `hsk escalate <file> T3` |
-| Merge (asks first) | types `Merge T3's PR #12.` |
-| Fix | types `T3: send the code-review findings back to the worker and fix them.` |
-| Answer | types `Answer for T3: <your words>` |
+| Merge (asks first) | `hsk merge <file> T3 --yes` |
+| Fix | `hsk fix <file> T3 --yes` |
+| Answer | `hsk answer <file> T3`, your words on stdin |
+| Gate passed, Gate failed (a manual gate; asks first) | `hsk settle <file> T3 --gate-result pass` or `fail` |
+| Request change (an open PR) | `hsk fix <file> T3 --request "<your words>"`; `--yes` only once you confirm that it may clear an approval |
+| Add to scope (not started) | `tasks.py amend <file> T3 scope="<your words>"` |
+| Run earlier, Run later (not started) | `tasks.py reorder <file> T3 --before T2 --yes` or `--after T4` |
 
-After Resume, Retry or Escalate it also tells a listening coordinator `Continue the run.` With no coordinator
-running, Merge, Fix and Answer are off. A refusal or a failed start shows on the button's row.
+When there is work to go on with, it also tells a listening coordinator `Continue the run.` With none, the button
+says so: start one from the header. A refusal or a failed start shows beside the button. A run on a machine whose
+kit is older (its report's `supports` lacks the action) keeps the old way for Merge, Fix and Answer: one
+sentence typed into its coordinator's terminal.

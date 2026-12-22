@@ -2,13 +2,13 @@
 
 The control room is a Herdr mod that draws one herdr-spec-kit run as a dependency graph in a dialog over
 your work.
-You act on the run from it: with its buttons, or in the coordinator's or an agent's shell.
+It is made to be the one place you work from: start work, watch it, answer, check, merge and talk to any agent.
 
 ## What you need
 
 - Herdr with `herdr-app` and `hc` on your PATH.
 - `python3` 3.9 or newer.
-- A herdr-spec-kit run, with its coordinator running if you want Merge, Fix and Answer to work.
+- A herdr-spec-kit run, or a folder to start new work in.
 
 ## Install
 
@@ -38,38 +38,43 @@ Open it once after installing: that also starts the watcher behind the toasts.
 ## What it shows
 
 - **Graph:** one box per task, with its status and dependencies.
-- **Needs you:** a task waiting on you gets a button. Resume runs `hsk` itself; Merge, Fix and Answer type one
-  fixed sentence into the coordinator's terminal.
+- **Rail:** every run on every machine, and the agents that belong to none. ☰ shows or hides it.
+- **Inspector:** click a task, or walk the graph with the arrow keys. Its actions, its worker's result for each
+  acceptance criterion, what it needs, its attempts, and its brief, handoff and diff.
+- **Needs you:** a task waiting on you gets a button: Merge, Fix, Answer, Check (a manual gate) or Resume.
+- **Run controls:** Pause, Stop run, and Start coordinator when none is running.
+- **The line at the bottom:** talk to the coordinator (`/`), or describe new work (`n`) to start an interview.
 - **Toasts:** when a run starts needing you while the control room is closed, a toast shows bottom
   right. Click it to open the control room on that run.
 - **Other machines:** runs on every machine Herdr is connected to, where the plugin is installed. A
   space shows its own machine's run.
 - **Hover:** a task's title and what it is meant to deliver, from its brief.
-- **Shells:** click a task with a live agent to open that agent's terminal in a dialog, and type in it.
-  **Coordinator shell** in the header does the same for the coordinator. Close with ✕; Esc goes to the
-  terminal. The selected tab does not change.
-- **Actions:** `Retry`, `Stop` and `Escalate` in a task's dialog; the last two ask first. They run `hsk` on the run's
-  machine and need no coordinator.
-- **Reading:** a task's brief, handoff and diff, and the run's spec.
-- **Task details:** click a task with no live agent for its status, summary, last handoff line, attempts
-  and PR.
+- **Shells:** click a selected task with a live agent again (or press Enter) to open that agent's terminal in a
+  dialog, and type in it. **Coordinator shell** in the header does the same for the coordinator. Close with ✕;
+  Esc goes to the terminal. The selected tab does not change.
+- **Actions:** in the inspector, only those the task can take now: Merge, Gate passed or failed, Answer, Retry,
+  Request change, Add to scope, Run earlier or later, Stop, Escalate. What cannot be taken back asks first.
 - **Attempt trails:** one chip per attempt, with its tier and effort, result, cost and triage class.
   Hover a chip for its start time and duration.
 - **Ticker:** the run's last events, newest first.
 
-The header switches to another live run. It follows the focused space's run until focus moves to another space.
+It follows the focused space's run until focus moves to another space.
 
 ## Limits
 
-- Merge, Fix and Answer need judgment, so they go through the coordinator. With none running they are off.
+- Criteria results are what the worker says it checked, not a verification.
+- Something must run the tasks: with no coordinator, an action is done but the run does not go on until you start
+  one (the header's button).
+- Start coordinator and New work start Claude Code, as `hsk coordinator` does.
+- On a machine with an older kit, Merge, Fix and Answer still go through its coordinator.
 
 ## For developers
 
-- Source: `mods/herdr-spec-kit-control-room/` (`main.js` for the view, `modal.js` and `reader.js` for the dialogs,
-  `model.js` for the data, `layout.js`
-  and `edges.js` for drawing).
+- Source: `mods/herdr-spec-kit-control-room/` (`main.js` for the view, `rail.js`,
+  `inspector.js`, `modal.js` and `reader.js` for its parts, `start.js` to start agents, `kit.js` to run `hsk`,
+  `model.js` and `work.js` for the data, `layout.js` and `edges.js` for drawing).
 - Tests: `node --test mods/herdr-spec-kit-control-room/test/`.
-- Props: `{tasks_file}` opens on that run. `{fixture, fixture_prev?}` draws a saved report instead of a live
-  one, for screenshots. `{fps: true}` shows the frame monitor.
+- Props: `{tasks_file}` opens on that run. `{fixture, fixture_prev?, select?}` draws a saved report instead
+  of a live one, for screenshots (`fixtures/control-room.json`), with a task selected. `{fps: true}` shows the frame monitor.
 
 More on the run itself is in [run.md](run.md#control-room).

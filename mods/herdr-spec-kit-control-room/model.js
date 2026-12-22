@@ -14,6 +14,25 @@ const unmet = (task) => task.needs.some((n) => !n.met);
 const edgeId = (need, task) => `${need.id}>${task.id}`;
 
 const EFFORT = { medium: "med" };
+const MARKS = { pass: "✓", fail: "✗", not_checked: "○" };
+
+/** The worker's own results for a task's acceptance criteria: {pass, fail, not_checked, recorded, text, short},
+ *  or null for a brief with none (or a report from an older kit). They are its word, not a check. */
+export function criteriaTally(task) {
+  const list = task.criteria ?? [];
+  if (!list.length) return null;
+  const count = (result) => list.filter((c) => c.result === result).length;
+  const n = { pass: count("pass"), fail: count("fail") };
+  n.not_checked = list.length - n.pass - n.fail; // anything unknown was not checked
+  const kinds = Object.keys(MARKS).filter((k) => n[k]);
+  return {
+    ...n,
+    recorded: n.pass + n.fail > 0,
+    text: kinds.map((k) => `${n[k]} ${k.replace("_", " ")}`).join(", "),
+    short: kinds.map((k) => `${n[k]}${MARKS[k]}`).join(" "),
+  };
+}
+
 const MARK = { pass: "✓", fail: "✗", timeout: "◷", exit: "⎋" };
 
 /** A task's trail, oldest first: [{text, tip, result, running}]. A running chip has no mark: the view
@@ -62,6 +81,7 @@ function node(task, now, unlocked) {
     cost: cost && !status.includes(cost) ? cost : null,
     color: color(task),
     worker: task.worker,
+    tally: criteriaTally(task),
     chips: chips(task, now),
     pill: prPill(task),
     task,
@@ -71,7 +91,9 @@ function node(task, now, unlocked) {
 /** What a task's hover card says. `tip` is peekable()'s, for a task with no live agent. A report
  *  from an older kit has no summary. */
 export function card(task, tip = null) {
+  const tally = criteriaTally(task);
   return {
+    criteria: tally?.recorded ? `Worker reports: ${tally.text}` : null,
     heading: [task.id, task.title].filter(Boolean).join(" · "),
     summary: task.summary ?? null,
     note: tip,
@@ -119,26 +141,12 @@ export function shellModal(term, title, keep = false, task = null) {
   };
 }
 
-/** What a click on a graph node opens: its worker's shell while that runs, else what is known of it. */
-export function taskModal(node, terminals, task = null) {
-  const { heading, summary, note } = card(node.task, peekable(node.task, terminals).tip);
-  if (isLive(node.task.term, terminals)) return shellModal(node.task.term, heading, true, task);
-  const { status, chips: attempts, pill } = node;
-  return {
-    mod: MOD,
-    kind: "dialog",
-    width: 560,
-    height: 420,
-    props: { detail: { heading, status, summary, note, attempts, pill, task } },
-  };
-}
-
 /** The dialog that reads `docs` (taskDocs() or specDocs()), showing `open` first. */
 export function readerModal(title, docs, open, machine = null) {
   return { mod: MOD, kind: "dialog", width: 0.8, height: 0.9, props: { reader: { title, docs, open, machine } } };
 }
 
-const can = (report, what) => Boolean(report.run.supports?.includes(what));
+export const can = (report, what) => Boolean(report.run.supports?.includes(what));
 
 /** The run's spec, as a list for readerModal(). */
 export const specDocs = (report) =>
@@ -156,27 +164,72 @@ export function taskDocs(report, task) {
   ];
 }
 
-const ACTIONS = { retry: "Retry", stop: "Stop", escalate: "Escalate" };
+// Each task action: its button, what it asks for in words (`ask`) or whether it only asks to confirm, and
+// what a kit must say it supports.
+const ACTIONS = {
+  merge: { label: "Merge", confirm: true },
+  passed: { label: "Gate passed", confirm: true, needs: "gate" },
+  failed: { label: "Gate failed", confirm: true, needs: "gate" },
+  answer: { label: "Answer", ask: "Your answer, sent to the worker word for word" },
+  retry: { label: "Retry" },
+  request: { label: "Request change", ask: "What to change on the open PR" },
+  amend: { label: "Add to scope", ask: "What to add to this task's brief" },
+  earlier: { label: "Run earlier", needs: "reorder" },
+  later: { label: "Run later", needs: "reorder" },
+  stop: { label: "Stop", confirm: true },
+  escalate: { label: "Escalate", confirm: true },
+};
 
-/** What can be done to a task now, each an hsk command. Retry unblocks a task with no agent left, Stop
- *  ends an agent, Escalate moves a task with no PR up a tier. Stop and Escalate ask first. */
+const unstarted = (task) => task.status === "pending" && !task.attempts?.length && !task.pr;
+
+/** The tasks a pending one can be moved before and after: {earlier, later} ids, null for none. A worker
+ *  group moves as one, so its own members are stepped over. */
+export function moves(report, task) {
+  const order = report.tasks ?? [];
+  const own = (t) => t.id === task.id || (task.worker != null && t.worker === task.worker);
+  if (!unstarted(task) || order.some((t) => own(t) && !unstarted(t))) return { earlier: null, later: null };
+  const first = order.findIndex(own);
+  const last = order.findLastIndex(own);
+  const before = order[first - 1];
+  return {
+    earlier: before && unstarted(before) ? before.id : null,
+    later: order[last + 1]?.id ?? null,
+  };
+}
+
+/** What can be done to a task now, each a command of the kit. Retry unblocks a task with no agent left, Stop
+ *  ends an agent, Escalate moves a task with no PR up a tier. What cannot be taken back asks first. */
 export function taskActions(report, task, terminals) {
   const { status } = task;
   const live = isLive(task.term, terminals);
   const paused = Boolean(report.run.paused);
   const tier = task.attempts?.length ? task.attempts.at(-1).tier ?? task.tier : null;
+  const asked = (kind) => report.needs_you?.some((item) => item.kind === kind && item.task === task.id);
+  const move = moves(report, task);
   const allowed = {
+    merge: asked("merge"),
+    passed: asked("gate"),
+    failed: asked("gate"),
+    answer: asked("answer"),
+    request: Boolean(task.pr) && !task.merged && ["waiting", "blocked", "done"].includes(status),
+    amend: unstarted(task),
+    earlier: Boolean(move.earlier),
+    later: Boolean(move.later),
     retry: status === "blocked" && !live && !paused,
     stop: status === "running" || (status === "blocked" && live),
     escalate: (status === "running" || status === "blocked") && !task.pr && !paused
       && Boolean(tier) && tier !== "opus",
   };
-  return Object.keys(ACTIONS).filter((kind) => allowed[kind] && can(report, kind)).map((kind) => ({
-    kind,
-    task: task.id,
-    label: ACTIONS[kind],
-    confirm: kind !== "retry",
-  }));
+  return Object.entries(ACTIONS)
+    .filter(([kind, { needs = kind }]) => allowed[kind] && can(report, needs))
+    .map(([kind, { label, confirm = false, ask }]) => ({
+      kind,
+      task: task.id,
+      label,
+      confirm,
+      ...(ask ? { ask } : {}),
+      ...(move[kind] ? { anchor: move[kind] } : {}),
+    }));
 }
 
 /** What a task's dialog can do and read. `coordinator` is null while none listens. */
@@ -377,12 +430,6 @@ export function matchRun(space, runs, terminals, panes) {
   return null;
 }
 
-/** The switcher's entries: the live runs other than the one shown. */
-export function others(runs, shown) {
-  return runs.filter((r) => r.live && (r.id ?? r.tasks_file) !== shown)
-    .map((r) => ({ id: r.id ?? r.tasks_file, tasks_file: r.tasks_file, label: r.title || r.key, needs_you: r.needs_you }));
-}
-
 /** "2h ago", for an ISO time and `now` in ms. */
 export function timeAgo(iso, now) {
   const minutes = Math.floor((now - Date.parse(iso)) / 60000);
@@ -440,42 +487,77 @@ export function ticker(events = []) {
     .filter(Boolean).slice(0, 50);
 }
 
-// ---- needs you: what waits on the person, and what each button does about it. An action that needs no
-// judgment runs `hsk` on the run's machine; any other is one sentence typed to the coordinator.
+// ---- needs you: what waits on the person, and what each button does about it. Each is a command of the kit,
+// run on the run's machine with no coordinator and no tokens. A kit too old for one (its report's `supports`
+// says) gets one sentence typed to its coordinator instead.
 
 export const NOT_RUNNING = "Start the coordinator to act on this run.";
 export const GO_ON = "Continue the run.";
 export const UNFOLLOWED = "start the coordinator to go on with the run";
 
-/** The hsk command that does `item`, or null for one the coordinator must judge. */
-export function command({ kind, task }, tasksFile) {
-  if (kind === "resume") return ["resume", tasksFile];
-  if (kind === "retry") return ["resume", tasksFile, task];
-  if (kind === "stop" || kind === "escalate") return [kind, tasksFile, task];
-  return null;
+const oneLine = (text) => text.trim().split(/\s+/).join(" ");
+
+/** The command that does `item`, or null for none: hsk's arguments, or tasks.py's after "tasks". `item.words`
+ *  is what the person typed, `force` their yes to what hsk would not do without one. */
+export function command({ kind, task, words: said, anchor, force }, tasksFile) {
+  const words = said?.trim();
+  const yes = force ? ["--yes"] : [];
+  switch (kind) {
+    case "resume": return ["resume", tasksFile];
+    case "retry": return ["resume", tasksFile, task];
+    case "pause": return ["pause", tasksFile];
+    case "stoprun": return ["stop", tasksFile];
+    case "stop":
+    case "escalate": return [kind, tasksFile, task];
+    case "merge": return ["merge", tasksFile, task, "--yes"];
+    case "fix": return ["fix", tasksFile, task, "--yes", ...(words ? [`--note=${words}`] : [])];
+    case "answer": return ["answer", tasksFile, task]; // the words go on stdin
+    case "passed": return ["settle", tasksFile, task, "--gate-result", "pass"];
+    case "failed": return ["settle", tasksFile, task, "--gate-result", "fail"];
+    case "request": return words ? ["fix", tasksFile, task, `--request=${words}`, ...yes] : null;
+    case "amend": return words ? ["tasks", "amend", tasksFile, task, `scope=${oneLine(words)}`] : null;
+    case "earlier": return ["tasks", "reorder", tasksFile, task, "--before", anchor, "--yes",
+      "--request", `Control room: run ${task} before ${anchor}`];
+    case "later": return ["tasks", "reorder", tasksFile, task, "--after", anchor, "--yes",
+      "--request", `Control room: run ${task} after ${anchor}`];
+    default: return null;
+  }
 }
 
+// The needs-you kinds every kit takes as a command; the others only when its report says so.
+const ALWAYS = ["resume", "retry"];
+const isDirect = (report, kind) =>
+  ALWAYS.includes(kind) || (["merge", "fix", "answer", "gate"].includes(kind) && can(report, kind));
+
+// After these there is nothing for a coordinator to go on with.
+const QUIET = ["stop", "stoprun", "pause", "amend", "earlier", "later"];
+
+/** Whether `error` is hsk asking for the person's yes, which `force` then gives. */
+export const wantsYes = (item, error) =>
+  item.kind === "request" && !item.force && /--yes only on the person's yes/.test(error ?? "");
+
 /** Does `item` with hsk: {at} when it went (and `unfollowed` when no coordinator goes on from it), else {error}. `run` takes a command and gives its JSON (null
- *  where the kit is not installed). After anything but a stop there is work to follow, so `tell` types
+ *  where the kit is not installed) and what goes on its stdin. When work follows, `tell` types
  *  GO_ON to the coordinator; it is null while none listens. */
 export async function perform(run, item, { tasksFile, tell = null }, now = Date.now) {
+  const follows = !QUIET.includes(item.kind);
   try {
-    const out = await run(command(item, tasksFile));
+    const out = await run(command(item, tasksFile), item.kind === "answer" ? item.words : undefined);
     if (!out) return { error: "herdr-spec-kit is not installed on that machine." };
     if (["blocked", "trust", "dialog"].includes(out.event)) {
       return { error: String(out.say ?? out.why ?? out.msg ?? out.event).split("\n")[0] };
     }
-    if (item.kind !== "stop" && tell) {
+    if (follows && tell) {
       const told = await tell(GO_ON);
       if (told.error) return { error: `the coordinator was not told to go on: ${told.error}` };
     }
-    return { at: now(), ...(item.kind !== "stop" && !tell ? { unfollowed: true } : {}) };
+    return { at: now(), ...(follows && !tell ? { unfollowed: true } : {}) };
   } catch (e) {
     return { error: String(e?.message ?? e) };
   }
 }
 
-const BUTTONS = { merge: "Merge", fix: "Fix", answer: "Answer", resume: "Resume", show: "Show agent" };
+const BUTTONS = { merge: "Merge", fix: "Fix", answer: "Answer", resume: "Resume", show: "Show agent", gate: "Check" };
 
 /** What `item` types to the coordinator, or null for nothing. `text` is the person's answer. */
 export function sentence(item, text) {
@@ -502,6 +584,7 @@ function described(item, report) {
   const { kind, task, question, pr_number } = item;
   if (kind === "merge") return `${task} · PR #${pr_number} is ready to merge`;
   if (kind === "fix") return `${task} · the PR still fails its checks`;
+  if (kind === "gate") return `${task} · ${question}`;
   if (kind === "answer") return question ? `${task} asks: ${question}` : `${task} is blocked`;
   if (kind === "show") return `${task} waits at a permission dialog`;
   return "The run is paused";
@@ -538,7 +621,8 @@ export function needsRows(report, { terminals, sent = {}, file }) {
       const item = { ...found, pr_number: tasks.get(found.task)?.pr_number ?? null };
       const key = rowKey(file, item);
       const acts = item.kind !== "show";
-      const direct = command(item, null) != null;
+      const direct = isDirect(report, item.kind);
+      const tally = tasks.has(item.task) ? criteriaTally(tasks.get(item.task)) : null;
       const deaf = acts && !direct && !live;
       const was = acts ? sent[key] : undefined;
       return {
@@ -546,6 +630,8 @@ export function needsRows(report, { terminals, sent = {}, file }) {
         key,
         button: BUTTONS[item.kind],
         text: described(item, report),
+        // What the worker says it checked, for the person about to decide.
+        note: ["merge", "gate"].includes(item.kind) && tally ? `Worker reports: ${tally.text}` : null,
         sent: was ?? null,
         direct,
         disabled: deaf || Boolean(was?.pending || was?.at),

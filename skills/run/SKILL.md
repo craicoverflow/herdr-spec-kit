@@ -79,7 +79,8 @@ it. If they want it changed instead, use `hsk fix --request` (below). An answer 
 ## Task sentences
 
 The person says these, or the control room types them for its buttons. They are the person's word, so act on
-them without asking again. The control room retries, stops, escalates and resumes with `hsk` itself.
+them without asking again. The control room runs most of these commands itself (merge, fix, answer, a manual
+gate, retry, stop, escalate, pause and resume), so a task may have moved on without a word to you.
 `T<n>` is a task of this run.
 
 | They say | Do |

@@ -1,0 +1,300 @@
+{
+ "v": 1,
+ "run": {
+  "key": "demo",
+  "title": "Demo run",
+  "tasks_file": "/tmp/example/demo/plans/demo-tasks.md",
+  "spec": "/tmp/example/demo/specs/demo-spec.md",
+  "paused": false,
+  "pause_why": null,
+  "cost": 0.5,
+  "coordinator": {
+   "term": "t1",
+   "window_open": true
+  },
+  "live": true,
+  "changed_at": "2026-01-05T10:18:00Z",
+  "finished_at": null,
+  "supports": [
+   "retry",
+   "stop",
+   "escalate",
+   "diff",
+   "merge",
+   "fix",
+   "answer",
+   "gate",
+   "request",
+   "amend",
+   "reorder",
+   "pause",
+   "coordinator"
+  ]
+ },
+ "groups": [
+  {
+   "worker": "W1",
+   "worktree": "/tmp/example/worktrees/demo-W1",
+   "branch": "demo/T1",
+   "pr": "https://github.com/example/repo/pull/87",
+   "pr_number": 87,
+   "pr_state": "merged"
+  }
+ ],
+ "tasks": [
+  {
+   "id": "T1",
+   "title": "Example task 1",
+   "summary": "Adds the example change for task 1, so that the longer description has to wrap over several lines inside the hover card.",
+   "tier": "haiku",
+   "effort": "low",
+   "status": "done",
+   "worker": "W1",
+   "needs": [],
+   "pr": null,
+   "pr_number": null,
+   "pr_state": null,
+   "merge": "never",
+   "merged": null,
+   "verified": null,
+   "term": null,
+   "started": "2026-01-05T10:01:00Z",
+   "ctx_pct": null,
+   "cost": 0.02,
+   "waiting_on": null,
+   "triage": null,
+   "attempts": [
+    {
+     "tier": "haiku",
+     "effort": "low",
+     "result": "pass",
+     "cost": 0.02,
+     "started": "2026-01-05T10:01:00Z",
+     "ended": "2026-01-05T10:04:00Z",
+     "triage": null
+    }
+   ],
+   "last_handoff_line": null,
+   "criteria": [
+    {
+     "text": "An older brief still reports",
+     "result": "pass",
+     "evidence": "tests/test_report.py::test_old_brief passes"
+    },
+    {
+     "text": "Bad input is refused with a reason",
+     "result": "pass",
+     "evidence": "ran the command with a bad file: exit 1"
+    }
+   ]
+  },
+  {
+   "id": "T2",
+   "title": "Example task 2",
+   "summary": "Adds the example change for task 2, so that the longer description has to wrap over several lines inside the hover card.",
+   "tier": "sonnet",
+   "effort": "medium",
+   "status": "done",
+   "worker": "W1",
+   "needs": [],
+   "pr": "https://github.com/example/repo/pull/87",
+   "pr_number": 87,
+   "pr_state": "merged",
+   "merge": "never",
+   "merged": "2026-01-05T10:15:00Z",
+   "verified": "2026-01-05T10:18:00Z",
+   "term": null,
+   "started": "2026-01-05T10:01:00Z",
+   "ctx_pct": null,
+   "cost": 0.11,
+   "waiting_on": null,
+   "triage": null,
+   "attempts": [
+    {
+     "tier": "sonnet",
+     "effort": "medium",
+     "result": "pass",
+     "cost": 0.11,
+     "started": "2026-01-05T10:01:00Z",
+     "ended": "2026-01-05T10:04:00Z",
+     "triage": null
+    }
+   ],
+   "last_handoff_line": null,
+   "criteria": [
+    {
+     "text": "The PR carries the change",
+     "result": "pass",
+     "evidence": "PR #87"
+    },
+    {
+     "text": "The list loads in under a second",
+     "result": "fail",
+     "evidence": "took 1.4 s on the example data"
+    },
+    {
+     "text": "The pane shows the verdicts",
+     "result": "not_checked",
+     "evidence": "needs the live app"
+    }
+   ]
+  },
+  {
+   "id": "T3",
+   "title": "Example task 3",
+   "summary": "Adds the example change for task 3, so that the longer description has to wrap over several lines inside the hover card.",
+   "tier": "haiku",
+   "effort": "low",
+   "status": "done",
+   "worker": null,
+   "needs": [
+    {
+     "id": "T1",
+     "at": null,
+     "met": true
+    }
+   ],
+   "pr": null,
+   "pr_number": null,
+   "pr_state": null,
+   "merge": "never",
+   "merged": null,
+   "verified": null,
+   "term": null,
+   "started": "2026-01-05T10:01:00Z",
+   "ctx_pct": null,
+   "cost": 0.03,
+   "waiting_on": null,
+   "triage": null,
+   "attempts": [
+    {
+     "tier": "haiku",
+     "effort": "low",
+     "result": "pass",
+     "cost": 0.03,
+     "started": "2026-01-05T10:01:00Z",
+     "ended": "2026-01-05T10:04:00Z",
+     "triage": null
+    }
+   ],
+   "last_handoff_line": null,
+   "criteria": [
+    {
+     "text": "Example condition for task 3",
+     "result": "not_checked",
+     "evidence": null
+    }
+   ]
+  },
+  {
+   "id": "T4",
+   "title": "Example task 4",
+   "summary": "Adds the example change for task 4, so that the longer description has to wrap over several lines inside the hover card.",
+   "tier": "sonnet",
+   "effort": "high",
+   "status": "pending",
+   "worker": null,
+   "needs": [
+    {
+     "id": "T2",
+     "at": "verified",
+     "met": true
+    },
+    {
+     "id": "T3",
+     "at": null,
+     "met": true
+    }
+   ],
+   "pr": null,
+   "pr_number": null,
+   "pr_state": null,
+   "merge": "never",
+   "merged": null,
+   "verified": null,
+   "term": null,
+   "started": null,
+   "ctx_pct": null,
+   "cost": null,
+   "waiting_on": null,
+   "triage": null,
+   "attempts": [],
+   "last_handoff_line": null,
+   "criteria": [
+    {
+     "text": "Example condition for task 4",
+     "result": "not_checked",
+     "evidence": null
+    }
+   ]
+  },
+  {
+   "id": "T5",
+   "title": "Example task 5",
+   "summary": "Adds the example change for task 4, so that the longer description has to wrap over several lines inside the hover card.",
+   "tier": "sonnet",
+   "effort": "high",
+   "status": "done",
+   "worker": null,
+   "needs": [
+    {
+     "id": "T1",
+     "at": null,
+     "met": true
+    }
+   ],
+   "pr": "https://github.com/example/repo/pull/90",
+   "pr_number": 90,
+   "pr_state": "done",
+   "merge": "ask",
+   "merged": null,
+   "verified": null,
+   "term": null,
+   "started": null,
+   "ctx_pct": null,
+   "cost": 0.05,
+   "waiting_on": null,
+   "triage": null,
+   "attempts": [
+    {
+     "tier": "haiku",
+     "effort": "low",
+     "result": "pass",
+     "cost": 0.05,
+     "started": "2026-01-05T10:05:00Z",
+     "ended": "2026-01-05T10:09:00Z",
+     "triage": null
+    }
+   ],
+   "last_handoff_line": "Ready for review.",
+   "criteria": [
+    {
+     "text": "The export button works",
+     "result": "pass",
+     "evidence": "test_export passes"
+    },
+    {
+     "text": "It looks right in a dark theme",
+     "result": "not_checked",
+     "evidence": "needs a person to look"
+    }
+   ]
+  }
+ ],
+ "needs_you": [
+  {
+   "kind": "merge",
+   "task": "T5",
+   "pr": "https://github.com/example/repo/pull/90",
+   "question": null,
+   "since": "2026-01-05T10:10:00Z"
+  }
+ ],
+ "events": [
+  {
+   "time": "2026-01-05T10:18:00Z",
+   "event": "verified",
+   "task": "T2"
+  }
+ ]
+}

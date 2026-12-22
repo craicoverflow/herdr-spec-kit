@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  sentence, needsRows, rowKey, pruneSent, deliver, command, perform, GO_ON, NOT_RUNNING,
+  sentence, needsRows, rowKey, pruneSent, deliver, command, perform, GO_ON, NOT_RUNNING, wantsYes,
 } from "../model.js";
 
 const load = (name) => JSON.parse(readFileSync(new URL(`../fixtures/${name}.json`, import.meta.url)));
@@ -161,13 +161,59 @@ test("deliver returns the error of a non-zero exit or a rejected send", async ()
   assert.deepEqual(await deliver(reject, "t1", "x"), { error: "timed out" });
 });
 
-test("retry, stop, escalate and resume are hsk commands; the rest need the coordinator", () => {
+test("each action's command", () => {
   const of = (kind, id = "T3") => command({ kind, task: id }, FILE);
   assert.deepEqual(of("resume", null), ["resume", FILE]);
   assert.deepEqual(of("retry"), ["resume", FILE, "T3"]);
   assert.deepEqual(of("stop"), ["stop", FILE, "T3"]);
   assert.deepEqual(of("escalate"), ["escalate", FILE, "T3"]);
-  for (const kind of ["merge", "fix", "answer", "show"]) assert.equal(of(kind), null);
+  assert.deepEqual(of("merge"), ["merge", FILE, "T3", "--yes"]);
+  assert.deepEqual(of("fix"), ["fix", FILE, "T3", "--yes"]);
+  assert.deepEqual(of("answer"), ["answer", FILE, "T3"]);
+  assert.deepEqual(of("passed"), ["settle", FILE, "T3", "--gate-result", "pass"]);
+  assert.deepEqual(of("failed"), ["settle", FILE, "T3", "--gate-result", "fail"]);
+  assert.deepEqual(of("pause", null), ["pause", FILE]);
+  assert.deepEqual(of("stoprun", null), ["stop", FILE]); // every agent: no task
+  for (const kind of ["show", "gate", "request", "amend"]) assert.equal(of(kind), null);
+});
+
+test("words typed are one argument, whatever they start with", () => {
+  const of = (kind, words, more) => command({ kind, task: "T3", words, ...more }, FILE);
+  assert.deepEqual(of("request", " --yes please "), ["fix", FILE, "T3", "--request=--yes please"]);
+  assert.deepEqual(of("request", "x", { force: true }), ["fix", FILE, "T3", "--request=x", "--yes"]);
+  assert.deepEqual(of("fix", "mind the $PATH"), ["fix", FILE, "T3", "--yes", "--note=mind the $PATH"]);
+  assert.deepEqual(of("amend", "two\n lines"), ["tasks", "amend", FILE, "T3", "scope=two lines"]);
+  assert.equal(of("amend", "  "), null);
+  assert.deepEqual(of("earlier", undefined, { anchor: "T2" }).slice(0, 7),
+    ["tasks", "reorder", FILE, "T3", "--before", "T2", "--yes"]);
+});
+
+test("a kit that supports them does merge, fix, answer and gate with no coordinator", () => {
+  const supports = ["merge", "fix", "answer", "gate"];
+  const r = report({ run: { coordinator: null, supports }, needs_you: supports.map((kind, i) =>
+    need(kind, "T1", at(10 + i), { question: "did it pass?" })) });
+  const { live, rows: out } = rows(r, { terminals: [] });
+  assert.equal(live, false);
+  assert.deepEqual(out.map((x) => [x.kind, x.direct, x.disabled]), supports.map((kind) => [kind, true, false]));
+  assert.equal(out[3].text, "T1 · did it pass?");
+});
+
+test("a merge and a gate show what the worker reports, as its word", () => {
+  const criteria = [{ result: "pass" }, { result: "not_checked" }, { result: "pass" }];
+  const r = report({ tasks: [task("T1", { criteria })], needs_you: [need("merge", "T1", at(10)), need("fix", "T1", at(11))] });
+  assert.deepEqual(rows(r).rows.map((x) => x.note), ["Worker reports: 2 pass, 1 not checked", null]);
+});
+
+test("only an answer's words go on stdin, and a refusal that wants a yes is known", async () => {
+  const inputs = [];
+  const run = async (_args, input) => { inputs.push(input); return { ok: true }; };
+  await perform(run, { kind: "answer", task: "T3", words: "yes\n$HOME" }, { tasksFile: FILE });
+  await perform(run, { kind: "request", task: "T3", words: "x" }, { tasksFile: FILE });
+  assert.deepEqual(inputs, ["yes\n$HOME", undefined]);
+  const no = "hsk: u is approved and a push clears the approval; run hsk fix T3 --yes only on the person's yes";
+  assert.equal(wantsYes({ kind: "request" }, no), true);
+  assert.equal(wantsYes({ kind: "request", force: true }, no), false);
+  assert.equal(wantsYes({ kind: "request" }, "hsk: T3 has no pr"), false);
 });
 
 const doing = async (kind, reply, more = {}) => {

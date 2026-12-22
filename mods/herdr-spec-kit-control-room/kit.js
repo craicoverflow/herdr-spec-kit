@@ -26,11 +26,19 @@ async function kitOn(machine) {
 
 const ACT_MS = 600000; // Herdr's longest: an escalation waits for the new agent to start
 
-async function hsk(machine, args, timeout) {
+// exec has no stdin, so a shell pipes `input` in; both it and the command are arguments, never shell text.
+const PIPE = 'input=$1; shift; printf "%s" "$input" | "$@"';
+
+async function hsk(machine, args, timeout, input) {
   const kit = await kitOn(machine);
   if (!kit) return null;
   const options = { ...(machine ? { on: machine } : {}), ...(timeout ? { timeout } : {}) };
-  const r = await exec(kit.python, [kit.hsk, ...args], options);
+  // ["tasks", ...] is tasks.py, beside hsk.py.
+  const argv = args[0] === "tasks"
+    ? [kit.python, kit.hsk.replace(/hsk\.py$/, "tasks.py"), ...args.slice(1)] : [kit.python, kit.hsk, ...args];
+  const r = input == null
+    ? await exec(argv[0], argv.slice(1), options)
+    : await exec("sh", ["-c", PIPE, "sh", input, ...argv], options);
   if (r.code !== 0) {
     delete found[machine]; // a plugin update may have moved it
     throw new Error(r.stderr.trim().split("\n").at(-1) || `hsk ${args[0]} exited ${r.code}`);
@@ -41,8 +49,8 @@ async function hsk(machine, args, timeout) {
 /** `hsk <args>` on `machine` (null: here) as parsed JSON, or null where the kit is not installed. */
 export const ask = (machine, ...args) => hsk(machine, args);
 
-/** The same for a command that changes the run, which may take minutes. */
-export const act = (machine, args) => hsk(machine, args, ACT_MS);
+/** The same for a command that changes the run, which may take minutes. `input` goes on its stdin. */
+export const act = (machine, args, input) => hsk(machine, args, ACT_MS, input);
 
 /** {runs, failed}: every machine's runs, latest changed first, and {machine: why} for those that
  *  could not be read (the key of this computer is ""). `old` marks an answer of another schema. */
