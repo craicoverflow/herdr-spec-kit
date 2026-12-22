@@ -14,6 +14,8 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk mod sync                                    the same, silently and only where the app is (a hook)
     hsk stop <tasks-file> [T<n>]                    stop the run, or one task's agent
     hsk escalate <tasks-file> T<n>                  end a task's agent and dispatch it one tier up
+    hsk review task <tasks-file> T<n> [--with <id>]  a fresh code reviewer on one task, waited for
+    hsk review close <tasks-file> T<n> <k>          mark that review as read
     hsk diff <tasks-file> T<n>                      what one task changed; read-only
     hsk diff <tasks-file> T<n> --files              every file it, or its PR, changes, with line counts
     hsk diff <tasks-file> T<n> --path <p> --base <sha> --head <sha>  the patch of one of those files
@@ -31,12 +33,14 @@ Exit codes: 0 ok, 1 usage or a refused step, 2 bad config, 3 the agent or gate f
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import io
 import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -2022,6 +2026,243 @@ def cmd_review_round(a, cfg):
     return 0
 
 
+# ---------------------------------------------------------------- a review of one task, asked for by the person
+
+def reviews_dir(key):
+    return os.path.join(ledger.run_dir(key), "reviews")
+
+
+def review_record(folder, tid, k):
+    return os.path.join(folder, "%s-%d.json" % (tid, k))
+
+
+def task_reviews(folder, tid):
+    """{k: record} of the task's reviews; {} for one that cannot be read."""
+    try:
+        names = os.listdir(folder)
+    except FileNotFoundError:
+        return {}
+    out = {}
+    for name in names:
+        m = re.match(r"^%s-(\d+)\.json$" % re.escape(tid), name)
+        if m:
+            r = tasks.read_json(os.path.join(folder, name))
+            out[int(m.group(1))] = r if isinstance(r, dict) else {}
+    return out
+
+
+def review_pid_alive(pid):
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, OverflowError):
+        return False
+    return True
+
+
+def review_running(r):
+    return r.get("state") == "running" and review_pid_alive(r.get("pid"))
+
+
+def reviewer_choice(cfg, with_id):
+    """(argv, effort, label) of the listed model `with_id`, else of [review] argv as written."""
+    if with_id is not None:
+        if with_id not in [m["id"] for m in cfg.review_models()]:
+            raise Fail("%s is not in [review.models]" % with_id)
+        r = cfg.resolve_review_model(with_id)
+        return r["argv"], r["effort"], r["label"]
+    argv = cfg.get("review", "argv")
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
+        raise kitconfig.ConfigError("[review] argv must be a non-empty list of strings")
+    if any("{prompt}" in a for a in argv):
+        raise kitconfig.ConfigError("[review] argv cannot hold {prompt}")
+    return list(argv), None, cfg.default_review_label()
+
+
+def review_prompt(tasks_file, tid, base, head, findings):
+    hsk = 'python3 "$HSK"'
+    diff = "%s diff %s %s" % (hsk, shlex.quote(tasks_file), tid)
+    return " ".join([
+        "Follow %s/skills/review/code.md, its section for a review requested by the person, on task %s."
+        % (KIT, tid),
+        "base: %s. head: %s." % (base, head),
+        "Read the change with `%s --files` and, for one file, `%s --path <path> --base %s --head %s`."
+        % (diff, diff, base, head),
+        "Read-only: never edit, push or post anything.",
+        "Hand in with `%s submit --findings --out %s` (the JSON on stdin), then end your turn. Message nobody."
+        % (hsk, shlex.quote(findings))])
+
+
+def quote_findings(data, repo, base, head, files):
+    """Give each finding the line it points at, from the commit its side names, or None."""
+    old_paths = {f["path"]: f["old_path"] for f in files if f["old_path"]}
+    for f in data["findings"]:
+        f["quote"] = None
+        if f["path"] is None or f["line"] is None:
+            continue
+        old = f["side"] == "old"
+        path = old_paths.get(f["path"], f["path"]) if old else f["path"]
+        try:
+            text = report.run_git(repo, "cat-file", "blob", "%s:%s" % (base if old else head, path))
+        except ValueError:  # a NUL in the path
+            continue
+        if text:
+            lines = (text[:-1] if text.endswith("\n") else text).split("\n")
+            if f["line"] <= len(lines):
+                f["quote"] = lines[f["line"] - 1].rstrip("\r")
+
+
+class Stopped(BaseException):
+    """The command was told to stop: not an Exception, so nothing on the way swallows it."""
+
+
+@contextlib.contextmanager
+def stop_signals():
+    """While inside, the first SIGTERM, SIGHUP or SIGINT raises Stopped, so that `finally` runs. Set
+    "hold" where that must not cut a step short; "stopped" then says whether one came."""
+    state = {"hold": False, "stopped": False}
+
+    def stop(signum, frame):
+        state["stopped"] = True
+        if not state["hold"]:
+            state["hold"] = True  # one is enough: the cleanup must not be cut short
+            raise Stopped()
+
+    before = {s: signal.signal(s, stop) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+    try:
+        yield state
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)
+
+
+def counted(n, word):
+    return "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+
+def span(seconds):
+    """A timeout in words: whole minutes, else seconds."""
+    if seconds >= 60 and seconds % 60 == 0:
+        return counted(seconds // 60, "minute")
+    return counted(seconds, "second")
+
+
+def cmd_review_task(a, cfg):
+    tf, t = load(a.file, a.id)
+    if t.get("status") not in ("done", "accepted") and not t.get("pr"):
+        raise Fail("%s has nothing to review: it is not done and has no PR" % a.id)
+    key = run_key(tf)
+    folder = reviews_dir(key)
+    os.makedirs(folder, exist_ok=True)
+    argv, effort, label = reviewer_choice(cfg, a.with_id)
+    program = adapters.program_of(argv)
+    ad = adapters.adapter(program)
+    diff = report.diff_files(tf, a.id)
+    if not diff["files"]:
+        raise Fail(diff["why"] or "no code changes to review")
+    base, head = diff["base"], diff["head"]
+
+    # One at a time from the check to the record, so two starts cannot take the same number.
+    with open(os.path.join(folder, ".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        earlier = task_reviews(folder, a.id)
+        for k, r in sorted(earlier.items()):
+            if review_running(r):
+                raise Fail("review %d of %s is still running" % (k, a.id))
+            if r.get("state") == "done" and not r.get("closed"):
+                raise Fail("review %d of %s is not closed: hsk review close %s %s %d" % (k, a.id, a.file, a.id, k))
+        n = max(earlier, default=0) + 1
+        record_path = review_record(folder, a.id, n)
+        findings = os.path.join(folder, "%s-%d.findings.json" % (a.id, n))
+        marker = submit_marker(findings)
+        for path in (findings, marker):  # a leftover would read as this reviewer's result
+            if os.path.exists(path):
+                os.unlink(path)
+        session = str(uuid.uuid4()) if ad["session_id"] else None
+        try:
+            command, info = adapters.build(
+                argv, "code-review", review_prompt(os.path.abspath(a.file), a.id, base, head, findings),
+                session=session, effort=effort if program == "claude" else None,
+                lean=cfg.lean("code-review") if ad["lean"] else None,
+                env=kit_env("code-review", key, cfg=cfg, program=program))
+        except adapters.AdapterError as e:
+            raise kitconfig.ConfigError(str(e))
+        record = {"task": a.id, "n": n, "id": a.with_id, "label": label, "program": program, "base": base,
+                  "head": head, "state": "running", "pid": os.getpid(), "term": None, "started": stamp(),
+                  "ended": None, "why": None, "closed": False}
+        write_text(record_path, json.dumps(record))
+
+    def submitted():
+        return {"event": "review"} if os.path.exists(marker) and os.path.exists(findings) else None
+    term, why, data = None, None, None
+    with stop_signals() as signals:
+        try:
+            try:
+                ledger.open_window(key)
+                ledger.register(key, "code-review", session, program=program, model=info.get("model"),
+                                effort=effort, task=a.id, label=label)
+                worktree = tasks.task_worktree(tf, t)
+                cwd = worktree if worktree and os.path.isdir(worktree) else tf.repo_abs(t.get("repo")) or tf.dir
+                signals["hold"] = True  # or an agent could start with no address to end it by
+                term = hcio.start(command, agent_name("rv-%s" % a.id.lower(), tf), cwd, mode="hc", notify=False,
+                                  keep=True, label=run_label(tf))["term"]
+                signals["hold"] = False
+                if signals["stopped"]:
+                    raise Stopped()
+                record["term"] = term
+                write_text(record_path, json.dumps(record))
+                if session:
+                    ledger.update(key, session, term=term)
+                event = hcio.wait_report(term, time.time() + a.timeout, 0, submitted, None,
+                                         allow_dialog=True)["event"]
+                if event != "review" and not submitted():  # it may have landed just before an exit
+                    why = {"timeout": "timed out after %s" % span(a.timeout),
+                           "exited": "the reviewer exited without a result",
+                           "silent": "the reviewer stopped without a result"}.get(event, event)
+            finally:
+                # Before the findings are read, so a late resubmit cannot replace the quoted file.
+                signals["hold"] = True
+                if term:
+                    hcio.end(term)
+            if why is None:
+                data = json.loads(findings_json(read_text(findings)))
+                quote_findings(data, tasks.work_git_repo(tf, t), base, head, diff["files"])
+                write_text(findings, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        except Stopped:
+            why = "the review was stopped"
+        except Exception as e:  # whatever it is, the record must not stay running
+            why = " ".join(str(e).split()) or type(e).__name__
+        finally:
+            if os.path.exists(marker):
+                os.unlink(marker)
+        record.update(state="failed" if why else "done", ended=stamp(), why=why)
+        write_text(record_path, json.dumps(record))
+    if why:
+        say = "%s · review by %s failed: %s" % (a.id, label, why)
+    else:
+        found = [f["severity"] for f in data["findings"]]
+        say = "%s · review by %s: %s, %s" % (a.id, label, counted(found.count("blocker"), "blocker"),
+                                             counted(found.count("suggestion"), "suggestion"))
+    out({"event": "failed" if why else "review", "task": a.id, "kind": "notice", "say": say})
+    return 0
+
+
+def cmd_review_close(a, cfg):
+    tf, _ = load(a.file, a.id)
+    path = review_record(reviews_dir(run_key(tf)), a.id, a.k)
+    record = tasks.read_json(path)
+    if not isinstance(record, dict):
+        raise Fail("%s has no review %d" % (a.id, a.k))
+    if review_running(record):
+        raise Fail("review %d of %s is still running" % (a.k, a.id))
+    write_text(path, json.dumps(dict(record, closed=True)))
+    out({"ok": True, "task": a.id, "n": a.k, "closed": True})
+    return 0
+
+
 def cmd_review_finish(a, cfg):
     key, drafts = agent_drafts(a)
     n = 2 if a.check else a.round
@@ -2247,7 +2488,7 @@ def parser():
         if name == "done":
             s.add_argument("--blocked", action="store_true")
         s.set_defaults(fn=fn)
-    rv = sub.add_parser("review", help="a review round of the spec or plan, and its triage")
+    rv = sub.add_parser("review", help="a review round of the spec or plan and its triage, or of one task")
     rsub = rv.add_subparsers(dest="review_cmd")
     s = rsub.add_parser("round", help="start a fresh reviewer, wait, close it; prints the review")
     s.add_argument("round", type=int)
@@ -2265,6 +2506,17 @@ def parser():
     s.add_argument("--check", action="store_true")
     s.add_argument("--drafts")
     s.set_defaults(fn=cmd_review_finish)
+    s = rsub.add_parser("task", help="a fresh read-only code review of one task, on the person's word")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.add_argument("--with", dest="with_id", help="an ID of [review.models]; else [review] argv")
+    s.add_argument("--timeout", type=int, default=1200)
+    s.set_defaults(fn=cmd_review_task)
+    s = rsub.add_parser("close", help="mark a task's review as read, so a new one may start")
+    s.add_argument("file")
+    s.add_argument("id")
+    s.add_argument("k", type=int)
+    s.set_defaults(fn=cmd_review_close)
     s = sub.add_parser("bundle", help="every input of a spec or plan review in one read (text)")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--spec")
