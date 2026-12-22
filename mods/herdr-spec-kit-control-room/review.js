@@ -150,10 +150,10 @@ export function commentableReason(task, foreignBranch = false) {
 
 export const isCommentable = (task, foreignBranch = false) => commentableReason(task, foreignBranch) === null;
 
-/** The Review dropdown, from the report's `review_models`: {groups: [{cli, items: [{id, label}]}],
- *  defaultOnly, error}. The first group is Default, with no cli. */
+/** The Review dropdown, from the report's `review_models`: {groups, defaultOnly, error}. `groups` is the
+ *  Default entry {id: null, label, cli: null}, then one {cli, items: [{id, label}]} per CLI. */
 export function modelOptions(reviewModels, reviewModelsError) {
-  const groups = [{ cli: null, items: [{ id: null, label: "Default" }] }];
+  const groups = [{ id: null, label: "Default", cli: null }];
   if (!reviewModelsError && Array.isArray(reviewModels)) {
     for (const { id, label, cli } of reviewModels) {
       let group = groups.find((g) => g.cli === cli);

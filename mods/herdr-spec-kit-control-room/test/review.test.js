@@ -235,7 +235,7 @@ test("modelOptions puts Default first, then the list grouped by CLI", () => {
   ];
   assert.deepEqual(modelOptions(models, null), {
     groups: [
-      { cli: null, items: [{ id: null, label: "Default" }] },
+      { id: null, label: "Default", cli: null },
       { cli: "claude", items: [{ id: "claude/sonnet:low", label: "sonnet:low" },
         { id: "claude/opus:medium", label: "opus:medium" }] },
       { cli: "agy", items: [{ id: "agy/gemini", label: "gemini" }] },
@@ -246,7 +246,7 @@ test("modelOptions puts Default first, then the list grouped by CLI", () => {
 });
 
 test("modelOptions gives Default alone for an empty, missing or bad list", () => {
-  const only = [{ cli: null, items: [{ id: null, label: "Default" }] }];
+  const only = [{ id: null, label: "Default", cli: null }];
   for (const models of [[], undefined, null, "x"]) {
     assert.deepEqual(modelOptions(models, null), { groups: only, defaultOnly: true, error: null });
   }
