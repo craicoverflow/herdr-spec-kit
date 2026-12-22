@@ -66,9 +66,9 @@ After you change the skills, reinstall the plugin or bump its version first.
 | 2 | `plan` | Writes a thin plan (task index and spec coverage), the tasks file (repo, tier, gate, needs per task) and one stand-alone brief per task that carries the detail. Lints the tasks file with `tasks.py lint --plan`, has a fresh reviewer check the plan when `review_required` is `true` (skipping the cold reviewer on simple 1–2 task single-repo `D<=1, R<=1` lint-clean plans) and sets `status: approved` only on your explicit yes. The result you approve ends with each task's effective merge policy and the projected spend. One yes can cover a small spec (one repo, at most three acceptance criteria) and its one-task plan. Dispatches one planner agent in its own Herdr tab, which reads the code read-only (and, when gates need a build, records a test baseline built outside the repo), writes the files and starts the reviewer when needed; the coordinator relays the result and gets your approval. Before writing the tasks file, the planner asks you once who may merge each PR. Takes a [per-workflow override](#per-workflow-overrides), such as `/herdr-spec-kit:plan planner=sonnet:low`. Dispatches no task. |
 | 3 | `run` | The coordinator, a relay: it starts `hsk drive`, tells you word for word what that reports, and carries your answer back. `hsk drive` repeats `hsk tick`, which decides every step in code with no model. It runs each task as an ephemeral sub-agent of the coordinator (recorded as the task's owner) and checks its gate. On a failed gate it resumes the same agent's session one effort level up (`claude --resume --effort`), then has a read-only triage agent classify the failure; only a `capability` failure moves up a tier (at most 3 worker attempts). Reads and writes the tasks file only through `skills/run/scripts/tasks.py`, and checks each repo is trusted by Claude Code before the first dispatch. |
 | 3 | `build` | What each worker follows: thin slices, tests first, handoff note. |
-| in 1, 2 | `review` | Not a step you run: the mode the spec agent and the planner use for a fresh-context review of the spec or the plan (round 1 of a plan also checks each task's tier is right sized), and a worker for a code review when its brief asks. Blockers and suggestions; never edits. |
+| in 1, 2 | `review` | Not a step you run: the mode the spec agent and the planner use for a fresh-context review of the spec or the plan (round 1 of a plan also checks each task's tier is right sized), a worker for a code review when its brief asks, and the control room's [Review button](#control-room). Blockers and suggestions; never edits. |
 | any | `idea-refine` | Refines a vague idea through divergent and convergent thinking. Copied from [Addy Osmani's agent-skills](https://github.com/addyosmani/agent-skills) (MIT; see `skills/idea-refine/LICENSE`). |
-| any | `config` | Edits your local `config.toml`: models (tiers, planner, spec), the reviewer command, timeouts. Run it with no arguments for a guided session, or with `key = value` to set one key. In Claude Code, invoke it as `/herdr-spec-kit:config`, because `/config` is Claude Code's own command. |
+| any | `config` | Edits your local `config.toml`: models (tiers, planner, spec), the reviewer command, timeouts (the [review model list](#reviewer) you edit by hand). Run it with no arguments for a guided session, or with `key = value` to set one key. In Claude Code, invoke it as `/herdr-spec-kit:config`, because `/config` is Claude Code's own command. |
 
 Tasks that ship as one PR share a worker: one agent runs them in order, each with its own gate and
 commit. A finished task is `done`, and `accepted` once you sign it off.
@@ -169,6 +169,11 @@ To change the order of an approved plan, or what a task depends on, tell the coo
 
 - `hsk report <tasks-file>`: the whole run as one JSON line, read-only (apart from its cost cache).
 - `hsk runs`: every known run as one JSON line, the latest changed first.
+- `hsk diff <file> T<n>`: what one task changed. `--files` lists the changed files, and
+  `--path <path> --base <sha> --head <sha>` prints one file's patch.
+- `hsk review task <file> T<n> [--with <id>]`: a fresh read-only code review of one task, waited for.
+  `hsk review close <file> T<n> <k>` marks review `<k>` as handled.
+- `hsk submit --findings --out <path>`: how that reviewer hands in its findings, as checked JSON.
 
 | Commands | Used by |
 |---|---|
@@ -178,6 +183,7 @@ To change the order of an approved plan, or what a task depends on, tell the coo
 | `dispatch`, `wait`, `settle`, `triage`, `watch`, `pr-rule`, `end` | the steps `tick` takes: start a task (fresh or hand-over), run the gate and the failure ladder, follow a PR and run its `pr.md` rule. Also there to run by hand |
 | `agent start\|wait\|reply\|end`, `approve` | the `spec`, `plan` and idea-refine coordinators |
 | `ask`, `done`, `review round\|finish`, `bundle`, `size`, `baseline` | the spec agent and the planner |
+| `review task\|close` | the `run` coordinator when you ask for a review; the control room closes it |
 | `finish`, `submit` | workers, triage and reviewers, to report by file |
 | `argv`, `cost`, `link` | building an agent's command, the cost ledger |
 | `coordinator` | you: the line that starts your lean `run` session |
@@ -197,8 +203,17 @@ A near full-screen dialog (or a tab) in Herdr, made to be the one place you work
 
 - **The rail:** every run on every machine, and the agents that belong to none.
 - **The graph:** a box per task, left to right by its `needs`, framed by worker group, with a chip per attempt.
-- **The inspector:** the selected task's actions, brief, handoff and diff, and its worker's own result (`pass`,
+- **The inspector:** the selected task's actions, brief and handoff, and its worker's own result (`pass`,
   `fail` or `not checked`, with evidence) for each acceptance criterion.
+- **Artifact:** a finished task, or one with a PR, opens on what it produced: totals and the changed files, or
+  its handoff if it changed no code. It replaces that task's Diff tab.
+- **Review screen:** the changes file by file, as a unified diff with line numbers. A file's diff is cut only
+  past 5,000 lines. New commits show `New changes` with a Reload button.
+- **Line comments:** on an open PR, click a line to comment. `Send to worker` sends every comment as one change
+  request (`hsk fix --request`); nothing is posted to GitHub. Otherwise the screen is read only and says why.
+- **Review:** a button with a model dropdown ([`[review.models]`](#reviewer)). Unlike the other buttons, it
+  types a sentence to the coordinator, and **the coordinator starts the reviewer**. Its findings show on their
+  lines, for you to edit, drop or send with your comments. A review never blocks a merge.
 - **The needs-you bar:** what waits on you: a PR to merge, checks to fix, a blocked task's question, a manual
   gate, a paused run, an agent at a permission dialog.
 - **Actions:** merge, answer, pass a gate, request a change, retry, stop, escalate, reorder or add to a task; pause
@@ -210,7 +225,7 @@ A near full-screen dialog (or a tab) in Herdr, made to be the one place you work
 
 It installs itself when a Claude Code session starts (`hsk mod install` does it by hand). Open it with
 `herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'`, a dialog over your work; a toast tells you
-when a run needs you. Its buttons run `hsk` directly, with no coordinator and no tokens. More in [docs/run.md](docs/run.md#control-room).
+when a run needs you. Its buttons run `hsk` directly, with no coordinator and no tokens, except `Review`. More in [docs/run.md](docs/run.md#control-room).
 
 ## Status
 
@@ -221,7 +236,8 @@ Run live in [docs/e2e-review-report.md](docs/e2e-review-report.md) (2026-12-07, 
 no `herdr-app`): a 5.5 minute wait, the retry ladder (effort raise, triage, a tier-up with an advisor setting), the `pr`
 gate with a stub `gh`, a spec review with two `review.rounds`, and `verify`. Not tested live: a wait longer than the
 1 hour prompt cache, a natural `capability` triage and an advisor call, the `pr` gate against a real PR and CI (or
-a rule that runs for an hour), `/clear` recovery, a non-Claude reviewer, and anything that needs `herdr-app` (the
+a rule that runs for an hour), `/clear` recovery, a non-Claude reviewer (running `agy` in `hsk review task` without permission prompts is
+not yet tested live), and anything that needs `herdr-app` (the
 spec agent's `pane.split` reviewers and tabs). That live run predates the `hsk` commands. A second one (2026-12-09,
 version 0.17.0, a toy repo, `agent_tabs = false`) used them end to end: a Haiku coordinator at low effort relayed the
 spec agent's interview through `hsk ask` (3 questions), then the spec, the plan and 3 Haiku tasks with `cmd` gates.
@@ -378,6 +394,26 @@ prompts. Codex needs `--no-daemon`, or its commands run outside `hc`. A reviewer
 this fails its round, after up to 20 minutes. A CLI that does not report its status to `hc` takes
 the full 20 minutes to fail, because its dialogs are not detected; its review is accepted once the
 file has stayed in place for a few polls.
+
+### Reviews you ask for
+
+The control room's `Review` button, or telling the coordinator `Review T<n>.` or `Review T<n> with <id>.`,
+runs `hsk review task`. `Default` uses `[review] argv` as written. To pick another model for one review, list
+them per CLI:
+
+```toml
+[review.models]
+claude = ["sonnet:low", "sonnet:medium", "opus:medium"]
+agy = ["gemini-4-carbon-high", "gemini-4-neon-medium"]
+
+[review.commands]   # only for a CLI with no built-in command, or to replace one
+codex = ["codex", "--no-daemon", "--model", "{model}", "{prompt}"]
+```
+
+An entry's ID is `<cli>/<entry>` (`claude/sonnet:low`). A `claude` entry may end in `:<effort>`, any effort;
+any other CLI's entry is its model ID as written. `claude`, `agy` and `agent` have built-in commands.
+`{prompt}` is optional: without it the prompt is last. The reviewer is read-only, has 20 minutes, and must run
+`python3 "$HSK" diff` and `submit --findings` without stopping to ask.
 
 ### How spec review rounds work
 

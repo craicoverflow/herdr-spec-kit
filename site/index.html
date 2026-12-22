@@ -2113,9 +2113,13 @@ footer {
   <!-- MOD RECIPE -->
   <section class="wrap section-divider" id="mod" aria-labelledby="mod-heading">
     <h2 id="mod-heading">Mod recipe: the control room.<br>See a run as a graph, and act on it.</h2>
-    <p>The control room is a Herdr mod made to be the one place you work from: a run as a dependency graph, every other run beside it, and buttons that run <code>hsk</code> directly, with no coordinator and no tokens.</p>
+    <p>The control room is a Herdr mod made to be the one place you work from: a run as a dependency graph, every other run beside it, and buttons that run <code>hsk</code> directly, with no coordinator and no tokens (Review is the one exception).</p>
     <ul>
-      <li><strong>Inspect:</strong> select a task for its brief, handoff, diff and attempts, and its worker's own result and evidence for each acceptance criterion: pass, fail or not checked.</li>
+      <li><strong>Inspect:</strong> select a task for its brief, handoff and attempts, and its worker's own result and evidence for each acceptance criterion: pass, fail or not checked.</li>
+      <li><strong>Artifact:</strong> a finished task, or one with a PR, opens on what it produced: the changed files and line totals, or its handoff if no code changed.</li>
+      <li><strong>Review screen:</strong> read the changes file by file as a unified diff with line numbers. New commits wait behind a Reload button.</li>
+      <li><strong>Line comments:</strong> on an open PR, comment on lines and send them to the worker as one change request. Nothing is posted to GitHub.</li>
+      <li><strong>Review on demand:</strong> press Review and pick a model. The coordinator starts a read-only reviewer, and its findings land on their lines for you to edit, drop or send. It never blocks a merge.</li>
       <li><strong>Act:</strong> merge, answer, pass a manual gate, request a change, retry, stop, escalate, reorder or add to a task; pause or stop the run.</li>
       <li><strong>Start:</strong> describe new work to start an interview, or start a run's coordinator, without leaving the room.</li>
       <li><strong>Shells:</strong> open any agent's terminal over the room and type in it.</li>
@@ -2585,11 +2589,11 @@ footer {
   const SKILLS = [
     { name: 'spec', group: 'step1', step: 'Step 1', meta: 'opus:medium · 1h', desc: 'The front door, for a vague ask too. Dispatches one spec agent to interview you at the depth you pick, one question at a time or in rounds, write the spec (including how you will know it worked live), and run up to two review rounds. Approved only on your explicit yes.' },
     { name: 'plan', group: 'step2', step: 'Step 2', meta: 'sonnet:high · 1h', desc: 'Writes a thin plan, linted tasks file, and one stand-alone brief per task (plus optional outside-repo test baseline). Asks who may merge each PR and proposes a check card to verify each one live. Dispatches no task.' },
-    { name: 'run', group: 'step3', step: 'Step 3', meta: 'coordinator', desc: 'Runs in whichever agent and model you are using (warns once if heavy, never blocks). A relay: starts `hsk drive`, which dispatches each task serially as an ephemeral sub-agent, runs gates and the retry/triage ladder, watches PRs, merges, and verifies with no model in the loop, then tells you word for word what needs you. Say “Move T5 before T3.” to change the order or a dependency of tasks that have not started.' },
+    { name: 'run', group: 'step3', step: 'Step 3', meta: 'coordinator', desc: 'Runs in whichever agent and model you are using (warns once if heavy, never blocks). A relay: starts `hsk drive`, which dispatches each task serially as an ephemeral sub-agent, runs gates and the retry/triage ladder, watches PRs, merges, and verifies with no model in the loop, then tells you word for word what needs you. Say “Move T5 before T3.” to change the order or a dependency of tasks that have not started, or “Review T2.” for a code review.' },
     { name: 'build', group: 'step3', step: 'Step 3', meta: 'worker contract', desc: 'What each task worker follows inside its worktree: thin slices, tests first, clean working tree, then a concise handoff note and a result with evidence for each acceptance criterion, via hsk finish.' },
-    { name: 'review', group: 'any', step: 'Used by spec & plan', meta: 'no edit tools · 5m', desc: 'Not a step you run: the mode the spec agent and the planner use for a fresh-context review of a spec or plan (round 1 of a plan also checks task tier sizing). Blockers and suggestions; never edits.' },
+    { name: 'review', group: 'any', step: 'Used by spec & plan', meta: 'no edit tools · 5m', desc: 'Not a step you run: the mode the spec agent and the planner use for a fresh-context review of a spec or plan (round 1 of a plan also checks task tier sizing), and for a code review a worker or you ask for. Blockers and suggestions; never edits.' },
     { name: 'idea-refine', group: 'any', step: 'Any phase', meta: 'MIT · agent-skills', desc: 'Refines a vague idea through divergent and convergent thinking in whatever agent and model you are using (sub-agent relay is opt-in). Adapted from Addy Osmani’s agent-skills.' },
-    { name: 'config', group: 'any', step: 'Any phase', meta: 'config.toml', desc: 'Edits local ~/.config/herdr-spec-kit/config.toml: one cost preset (lean, balanced, quality), tier models, coordinator/planner/spec model and effort, reviewer argv, lean flags, check-card KB, and timeouts — guided or key = value.' }
+    { name: 'config', group: 'any', step: 'Any phase', meta: 'config.toml', desc: 'Edits local ~/.config/herdr-spec-kit/config.toml: one cost preset (lean, balanced, quality), tier models, coordinator/planner/spec model and effort, reviewer argv and review model list, lean flags, check-card KB, and timeouts — guided or key = value.' }
   ];
 
   const skillsGrid = $('#skills-grid');
@@ -3192,7 +3196,7 @@ footer {
         'Handles fresh worker starts, warm worker-group hand-overs (<55% ctx), and claude --resume --effort raises.',
         'Exit codes: 0 ok, 1 usage/refused step, 2 bad config, 3 agent or gate failure (with compact JSON on stdout).'
       ],
-      extra: 'Subcommands: dispatch · wait · settle · triage · answer · watch · on-ready · pr-rule · fix · merge · tick · drive · pause · stop · escalate · resume · report · runs · diff · agent · approve · size · cost · coordinator · mod',
+      extra: 'Subcommands: dispatch · wait · settle · triage · answer · watch · on-ready · pr-rule · fix · merge · tick · drive · pause · stop · escalate · resume · report · runs · diff (--files, --path) · review task · review close · submit --findings · agent · approve · size · cost · coordinator · mod',
       samples: [
         {
           label: 'dispatch',
