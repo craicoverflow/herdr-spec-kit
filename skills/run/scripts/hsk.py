@@ -29,6 +29,7 @@ Exit codes: 0 ok, 1 usage or a refused step, 2 bad config, 3 the agent or gate f
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -427,6 +428,17 @@ def run_key(tf):
     return tf.prefix
 
 
+def agent_name(what, tf):
+    """The hc name of a task's agent. A task ID is only unique in its own plan, so the name carries the
+    plan's too. `what` leads, so it survives the 32-character limit; a cut name ends in a hash of the
+    plan, so long plan names with the same start still differ."""
+    key = run_key(tf)
+    name = hcio.norm_name("%s-%s" % (what, key))
+    if len(what) + 1 + len(key) <= 32:
+        return name
+    return "%s-%s" % (name[:27].rstrip("-."), hashlib.sha256(key.encode()).hexdigest()[:4])
+
+
 def state_file(tf, t):
     return os.path.join(os.path.dirname(tf.handoff_path(t)), ".%s.wait.json" % t.id)
 
@@ -658,7 +670,7 @@ def launch(path, tf, t, o, cfg, tier, effort, advisor, message, resume=None, cod
         start, start_ts = stamp(), time.time()
         r = make_argv(cfg, "worker", key, message, model=cfg.tier_model(tier), effort=effort, task=t.id,
                       settings=worker_settings(advisor), resume=resume, code_mode=code_mode)
-        s = hcio.start(r["argv"], "t%d-%s" % (t.n, t.id), cwd, mode="hc", notify=False,
+        s = hcio.start(r["argv"], agent_name("t%d" % t.n, tf), cwd, mode="hc", notify=False,
                        keep=True, outlive=True, label=run_label(tf))
         term = s["term"]
         if r["session"]:
@@ -1081,7 +1093,7 @@ def triage(path, tid, cfg, result, gate=None):
                   " Worker terminal: %s." % o["term"] if result in ("timeout", "exit") and o["term"] else "",
                   out_path))
     r = make_argv(cfg, "triage", run_key(tf), prompt, task=tid)
-    started = hcio.start(r["argv"], "triage-%s" % tid.lower(), cwd, notify=False, keep=True,
+    started = hcio.start(r["argv"], agent_name("triage-%s" % tid, tf), cwd, notify=False, keep=True,
                          label=run_label(tf))
     term = started["term"]
     ledger.update(run_key(tf), r["session"], term=term)

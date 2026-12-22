@@ -15,7 +15,8 @@ counts a turn end as a silent finish.
 ```sh
 sh=$(python3 "$HSK" argv --role code-review --run "$HSK_RUN" --task T<n> --effort <low|medium> \
     --prompt-file <request file> --print sh) &&
-  eval "hc run --bg --json --keep --no-notify --cwd <repo> --name review-t<n> --parent $HC_TERMINAL_ID -- $sh"
+  name=$(printf 'review-t<n>-%s' "$HSK_RUN" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_.-' '-' | cut -c1-32 | sed 's/[-.]*$//') &&
+  eval "hc run --bg --json --keep --no-notify --cwd <repo> --name $name --parent $HC_TERMINAL_ID -- $sh"
 ```
 
 `hsk argv` reads `[review] argv` from the config and applies the effort the reviewer CLI's way (the

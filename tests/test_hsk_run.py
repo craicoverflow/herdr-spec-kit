@@ -328,7 +328,7 @@ class Run(unittest.TestCase):
         argv = self.state()["terminals"]["f2"]["argv"]
         self.assertEqual(argv[argv.index("--resume") + 1], session)
         # The same tool list and cache lifetime as the start, or the cached prefix is lost.
-        first = [a for a in self.runs("t1-t1") if "--resume" not in a][0]
+        first = [a for a in self.runs("t1-p") if "--resume" not in a][0]
         self.assertEqual(argv[argv.index("--tools") + 1], first[first.index("--tools") + 1])
         self.assertEqual(argv[argv.index("--tools") + 1], "Bash,Read,Edit,Write,Glob,Grep,ToolSearch")
         self.assertIn("CLAUDE_CODE_PROMPT_CACHE_TTL=5m", first)
@@ -351,7 +351,7 @@ class Run(unittest.TestCase):
         new = self.state()["terminals"][out["term"]]["argv"]
         self.assertEqual(json.loads(new[new.index("--settings") + 1])["advisorModel"], "opus")
         self.assertIn("Retry after triage (capability)", new[-1])
-        tri = self.runs("triage-t1")[0]
+        tri = self.runs("triage-t1-p")[0]
         self.assertIn("--no-notify", tri)
         self.assertIn("--disable-slash-commands", tri)
         self.assertEqual(tri[tri.index("--model") + 1], "haiku")
@@ -519,11 +519,23 @@ class Run(unittest.TestCase):
         out = self.hsk("dispatch", self.tasks, "T2")
         self.assertEqual((out["event"], out["term"], out["handover"]), ("started", "f1", True))
 
+    def test_agents_of_t1_in_two_plans_have_different_names(self):
+        self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
+        other = os.path.join(self.plans, "q-tasks.md")
+        with open(self.tasks) as f:
+            write(other, f.read().replace("p-", "q-"))
+        write(os.path.join(self.plans, "q-briefs", "T1.md"), BRIEF.format(n=1, first=1).replace("p/", "q/"))
+        self.rules([{"on": "run", "name": "^t1-", "status": "working"}])
+        first = self.hsk("dispatch", self.tasks, "T1")["term"]
+        second = self.hsk("dispatch", other, "T1")["term"]
+        terms = self.state()["terminals"]
+        self.assertEqual((terms[first]["name"], terms[second]["name"]), ("t1-p", "t1-q"))
+
     def test_workers_start_without_exit_notes(self):
         self.tasksfile(["repo . · tier haiku · effort low · gate cmd:true · status pending"])
         self.rules([{"on": "run", "name": "^t1-", "status": "working"}])
         self.hsk("dispatch", self.tasks, "T1")
-        self.assertIn("--no-notify", self.runs("t1-t1")[0])
+        self.assertIn("--no-notify", self.runs("t1-p")[0])
 
     def test_worker_argv_dispatch_wait_settle_on_another_cli(self):
         self.e.config('[workers]\nargv = ["agy", "--model", "gemini-4-carbon-high", "--prompt-interactive", "{prompt}"]\n'
