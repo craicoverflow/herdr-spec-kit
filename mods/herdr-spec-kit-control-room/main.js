@@ -107,6 +107,7 @@ export default class ControlRoom extends View {
   init(_props, cx) {
     // A tab's props come from props(), not from init's argument.
     const given = props() ?? {};
+    this.font = fonts().includes("IBM Plex Mono") ? "IBM Plex Mono" : settings().font_family;
     this.part = given.bar || given.reader ? given : null; // a modal's part
     if (this.part) {
       this.confirm = null; // the task action asking to be confirmed
@@ -137,7 +138,6 @@ export default class ControlRoom extends View {
     this.size = null;
     this.drag = null;
     this.panned = false; // the press now down has moved the view, so it is no click
-    this.font = fonts().includes("IBM Plex Mono") ? "IBM Plex Mono" : settings().font_family;
     this.runs = null; // `hsk runs`, once read
     this.space = undefined; // the focused space's id
     this.chosen = given.tasks_file ?? (this.overlay && shared(GOTO)) ?? null; // picked over the space's run
