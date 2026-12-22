@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parsePatch, lineMaps } from "../review.js";
+import {
+  parsePatch, lineMaps, commentKey, placeComments, placeFindings, formatRequest,
+} from "../review.js";
 
-// The patches below are real `git diff` output for these base and head texts.
+// The patches below are as `git diff` writes them for these base and head texts.
 const BASE = ["a", "b", "-- old comment", "d", "e", "f", "g", "h", "i", "j", "k", "l", "last"];
 const HEAD = ["a", "B", "++ new", "d", "e", "f", "g", "h", "i", "j", "k", "l", "last!"];
 const PATCH = `diff --git a/f.sql b/f.sql
@@ -90,4 +92,132 @@ test("lineMaps gives each side's text by line number", () => {
   assert.equal(oldLines.get(4), "d");
   assert.equal(newLines.get(4), "d");
   assert.equal(newLines.get(7), undefined);
+});
+
+const OLD_HEAD = "1a2b3c4d5e6f", NEW_HEAD = "9f8e7d6c5b4a";
+const FILES = {
+  "a.py": {
+    oldLines: new Map([[5, "gone"]]),
+    newLines: new Map([[1, "x"], [8, "return total"], [10, "moved"], [12, "return total"], [20, ""]]),
+  },
+};
+const comment = (over) => ({
+  id: "c", path: "a.py", side: "new", line: 1, quote: "x", text: "t", head: NEW_HEAD, from: null, ...over,
+});
+const where = (list) => list.map((c) => [c.id, c.line, c.older]);
+
+test("commentKey is scoped by machine, tasks file and task", () => {
+  assert.equal(commentKey(undefined, "/p/tasks.md", "T1"), commentKey("", "/p/tasks.md", "T1"));
+  const keys = [["", "/p/a", "T1"], ["box", "/p/a", "T1"], ["", "/p/b", "T1"], ["", "/p/a", "T2"]];
+  assert.equal(new Set(keys.map((k) => commentKey(...k))).size, 4);
+});
+
+test("a comment stays on its line at the same head", () => {
+  const { placed, unanchored } = placeComments(
+    [comment({ id: "a" }), comment({ id: "b", side: "old", line: 5, quote: "gone" })], FILES, NEW_HEAD);
+  assert.deepEqual(where(placed), [["a", 1, false], ["b", 5, false]]);
+  assert.deepEqual(unanchored, []);
+});
+
+test("after the head moves, a comment follows its text to the nearest line, the smaller on a tie", () => {
+  const input = [
+    comment({ id: "near", line: 11, quote: "return total", head: OLD_HEAD }),
+    comment({ id: "tie", line: 10, quote: "return total", head: OLD_HEAD }),
+    comment({ id: "blank", line: 3, quote: "", head: OLD_HEAD }),
+  ];
+  const { placed } = placeComments(input, FILES, NEW_HEAD);
+  assert.deepEqual(where(placed), [["near", 12, false], ["tie", 8, false], ["blank", 20, false]]);
+  assert.equal(input[0].line, 11); // the stored comment is not changed
+});
+
+test("a comment whose text is gone goes above the files, on an older version", () => {
+  const { placed, unanchored } = placeComments([
+    comment({ id: "gone", line: 1, quote: "removed text", head: OLD_HEAD }),
+    comment({ id: "side", side: "old", line: 1, quote: "x", head: OLD_HEAD }),
+    comment({ id: "file", path: "b.py", head: OLD_HEAD }),
+    comment({ id: "noLine", line: null, quote: null, head: OLD_HEAD }),
+    comment({ id: "general", path: null, line: null, quote: null, head: OLD_HEAD }),
+  ], FILES, NEW_HEAD);
+  assert.deepEqual(placed, []);
+  assert.deepEqual(where(unanchored), [
+    ["gone", 1, true], ["side", 1, true], ["file", 1, true], ["noLine", null, false], ["general", null, false],
+  ]);
+});
+
+const finding = (over) => ({
+  severity: "blocker", path: "a.py", line: 1, side: "new", text: "f", quote: "x", ...over,
+});
+
+test("findings are placed as comments that name their review", () => {
+  const review = { n: 2, label: "opus:medium", head: NEW_HEAD, findings: [
+    finding(),
+    finding({ severity: "suggestion" }),
+    finding({ line: 99, quote: "return total" }), // outside the diff, though its text is in it
+    finding({ line: 4, quote: null }),
+    finding({ path: null, line: null, quote: null }),
+  ] };
+  const { placed, unanchored } = placeFindings(review, FILES, NEW_HEAD, [{ review: 2, finding: 1 }]);
+  assert.deepEqual(placed, [{
+    id: "r2f0", path: "a.py", side: "new", line: 1, quote: "x", text: "f", head: NEW_HEAD, older: false,
+    from: { review: 2, finding: 0, severity: "blocker", label: "opus:medium" },
+  }]);
+  assert.deepEqual(unanchored.map((c) => [c.from.finding, c.path, c.line, c.older]),
+    [[2, "a.py", 99, false], [3, "a.py", null, false], [4, null, null, false]]);
+});
+
+test("a finding follows its text after the head moves, and a review with no findings has none", () => {
+  const review = { n: 1, label: "l", head: OLD_HEAD, findings: [finding({ line: 9, quote: "moved" })] };
+  assert.deepEqual(where(placeFindings(review, FILES, NEW_HEAD).placed), [["r1f0", 10, false]]);
+  // Another review's dropped finding does not drop this one.
+  assert.equal(placeFindings(review, FILES, NEW_HEAD, [{ review: 2, finding: 0 }]).placed.length, 1);
+  assert.deepEqual(placeFindings({ n: 1, head: NEW_HEAD }, FILES, NEW_HEAD), { placed: [], unanchored: [] });
+});
+
+test("formatRequest writes every item form, by path then line, removed first, then oldest", () => {
+  const c = (path, line, quote, text, over) => ({ path, line, quote, text, side: "new", head: NEW_HEAD, ...over });
+  const older = { older: true, head: OLD_HEAD };
+  const text = formatRequest("https://github.com/o/r/pull/7", "9f8e7d6c5b4a3210", [
+    c(null, null, null, "The README still names the old flag."),
+    c("src/app.py", 80, "return total", "Round this to two places.", older),
+    c("src/app.py", 57, "check(total)", "new side, same line"),
+    c("src/app.py", 57, "check(total)", "Why was this check dropped?", { side: "old" }),
+    c("src/app.py", 42, "total = a + b", "Use Decimal here, this is money."),
+    c("src/app.py", 80, "log(total)", "Was this meant to go?", { ...older, side: "old" }),
+    c("src/app.py", 42, undefined, "Second on 42.\n  Indented.\n\nLast."),
+    c("src/app.py", null, null, "This file has no tests."),
+    c("src/Z.py", 9, "", "blank line"),
+    c("src/app.py", 100, "end", "a tenth item"),
+  ]);
+  assert.equal(text, `Review comments on https://github.com/o/r/pull/7 at 9f8e7d6. Address each one.
+
+1. src/Z.py:9
+   > 
+   blank line
+2. src/app.py
+   This file has no tests.
+3. src/app.py:42
+   > total = a + b
+   Use Decimal here, this is money.
+4. src/app.py:42
+   Second on 42.
+     Indented.
+   
+   Last.
+5. src/app.py:57 (removed line)
+   > check(total)
+   Why was this check dropped?
+6. src/app.py:57
+   > check(total)
+   new side, same line
+7. src/app.py:80 (removed line at 1a2b3c4, since changed)
+   > log(total)
+   Was this meant to go?
+8. src/app.py:80 (line at 1a2b3c4, since changed)
+   > return total
+   Round this to two places.
+9. src/app.py:100
+   > end
+   a tenth item
+10. General
+   The README still names the old flag.`);
 });
