@@ -101,6 +101,14 @@ gate's optional rule runs once after the checks are green. It is not
 shipped: you write it in `~/.config/herdr-spec-kit/gates/pr.md`, which is your own definition of done
 for a PR (see [docs/extending-gates.md](docs/extending-gates.md); a GitHub example to copy is [examples/gates/pr.md](examples/gates/pr.md)).
 
+### Finding runs in more folders
+
+The control room lists the runs this machine has started. To list more, set `[runs] roots` in your
+config to the folders to search (for example `roots = ["~/code"]`). Each is searched for `<name>-tasks.md`
+files in a `plans/` folder, up to six levels down. A project can also list its own extra folders in a
+`.herdr-spec-kit.toml` at its root (`[runs] folders = [...]`, relative to that file). See
+[config.example.toml](config.example.toml). The demos in [examples/demos](examples/demos/) show runs this way.
+
 ### Per-workflow overrides
 
 You can set the effort, and the model, of the spec, planner and idea agents for one workflow without editing
