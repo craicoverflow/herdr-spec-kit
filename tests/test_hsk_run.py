@@ -209,6 +209,13 @@ class Run(unittest.TestCase):
         _, out = self.hand_over(record={"model": "Sonnet 5.5", "context_pct": 36, "context_tokens": 20000})
         self.assertEqual((out["cleared"], out["clear_why"]), (True, "context 36% >= 35%"))
         self.assertEqual(self.raw_sends(), ["/clear"])
+        # A value of 55 keeps 54% warm, above the default of 40.
+        sys.path.insert(0, SCRIPTS)
+        import kitconfig
+        self.assertEqual(kitconfig.DEFAULTS["workers"]["carry_max_pct"], 40)
+        self.e.config("[workers]\ncarry_max_pct = 55\n")
+        _, out = self.hand_over(record={"model": "Sonnet 5.5", "context_pct": 54, "context_tokens": 20000})
+        self.assertFalse(out["cleared"])
         # Raising carry_max_pct keeps 60% warm.
         self.e.config("[workers]\ncarry_max_pct = 75\n")
         _, out = self.hand_over(record={"model": "Sonnet 5.5", "context_pct": 60, "context_tokens": 20000})
