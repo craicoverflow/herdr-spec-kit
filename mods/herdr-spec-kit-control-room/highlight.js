@@ -158,3 +158,73 @@ export function tokenizeLine(text, lang) {
   }
   return spans;
 }
+
+/** Words, runs of space, and single other characters. */
+const pieces = (text) => text.match(/[\p{L}\p{N}_]+|\s+|./gsu) ?? [];
+
+/** Appends to the last segment when it changed (or not) the same way. */
+function add(segments, text, changed) {
+  const last = segments[segments.length - 1];
+  if (last?.changed === changed) last.text += text;
+  else segments.push({ text, changed });
+}
+
+/**
+ * The changed words between a removed line and the added line paired with it:
+ * {del: [{text, changed}], add: [{text, changed}]}, or null when under 30% of the longer
+ * line is common to both, or either line is very long.
+ */
+export function wordDiff(delText, addText) {
+  if (delText.length > MAX_LINE || addText.length > MAX_LINE) return null;
+  const longest = Math.max(delText.length, addText.length);
+  if (!longest) return null;
+  const a = pieces(delText), b = pieces(addText);
+  // Longest common subsequence by characters: best[i][j] is for a from i and b from j.
+  const width = b.length + 1;
+  const best = new Uint16Array((a.length + 1) * width);
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      const at = i * width + j;
+      best[at] = a[i] === b[j]
+        ? best[at + width + 1] + a[i].length
+        : Math.max(best[at + width], best[at + 1]);
+    }
+  }
+  if (best[0] / longest < 0.3) return null;
+  const out = { del: [], add: [] };
+  let i = 0, j = 0;
+  while (i < a.length || j < b.length) {
+    if (a[i] === b[j]) {
+      add(out.del, a[i++], false);
+      add(out.add, b[j++], false);
+    } else if (j >= b.length || (i < a.length && best[(i + 1) * width + j] >= best[i * width + j + 1])) {
+      add(out.del, a[i++], true);
+    } else {
+      add(out.add, b[j++], true);
+    }
+  }
+  return out;
+}
+
+/**
+ * Pairs parsePatch rows for wordDiff: in each run of del rows followed directly by add rows,
+ * the first with the first and so on. A Map from a row's index to its partner's, both ways.
+ */
+export function pairDiffRows(rows) {
+  const pairs = new Map();
+  for (let i = 0; i < rows.length;) {
+    if (rows[i].kind !== "del") {
+      i++;
+      continue;
+    }
+    const dels = i;
+    while (rows[i]?.kind === "del") i++;
+    const adds = i;
+    while (rows[i]?.kind === "add") i++;
+    for (let n = 0; n < Math.min(adds - dels, i - adds); n++) {
+      pairs.set(dels + n, adds + n);
+      pairs.set(adds + n, dels + n);
+    }
+  }
+  return pairs;
+}

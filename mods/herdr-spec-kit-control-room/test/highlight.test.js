@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { languageForPath, tokenizeLine } from "../highlight.js";
+import { languageForPath, pairDiffRows, tokenizeLine, wordDiff } from "../highlight.js";
+import { parsePatch } from "../review.js";
 
 /** The spans as [kind, text] pairs, plain ones left out. */
 const marked = (line, lang) => tokenizeLine(line, lang).filter((s) => s.kind !== "plain").map((s) => [s.kind, s.text]);
@@ -91,4 +92,44 @@ test("unknown files, empty and very long lines are plain", () => {
   const long = `//${"x".repeat(999)}`;
   assert.deepEqual(tokenizeLine(long, "js"), [{ kind: "plain", text: long }]);
   assert.equal(tokenizeLine(long.slice(0, -1), "js")[0].kind, "comment");
+});
+
+const changed = (spans) => spans.filter((s) => s.changed).map((s) => s.text);
+
+test("a one-word edit marks that word on both lines", () => {
+  const { del, add } = wordDiff("\tconst total = count(a);", "\tconst total = count(b);");
+  assert.deepEqual(changed(del), ["a"]);
+  assert.deepEqual(changed(add), ["b"]);
+  assert.equal(joined(del), "\tconst total = count(a);");
+  assert.equal(joined(add), "\tconst total = count(b);");
+});
+
+test("an insertion is marked on the added line only", () => {
+  const { del, add } = wordDiff("return the value", "return the new value");
+  assert.deepEqual(changed(del), []);
+  assert.equal(changed(add).length, 1);
+  assert.match(changed(add)[0], /new/);
+  assert.equal(joined(add), "return the new value");
+});
+
+test("lines with under 30% in common get no word tints", () => {
+  assert.equal(wordDiff("alpha", "omega"), null);
+  assert.equal(wordDiff("abc.defghij", "xyz.klmnopq"), null);
+  assert.equal(wordDiff("", ""), null);
+  assert.equal(wordDiff("", "added"), null);
+  assert.notEqual(wordDiff("ab cdefghi", "ab klmnopq"), null); // exactly 3 of 10
+  assert.equal(wordDiff("ab cdefghij", "ab klmnopqr"), null); // 3 of 11
+});
+
+test("very long lines get no word tints", () => {
+  const long = "a ".repeat(500);
+  assert.notEqual(wordDiff(long, long), null);
+  assert.equal(wordDiff(`${long}b`, long), null);
+  assert.equal(wordDiff(long, `${long}b`), null);
+});
+
+test("del and add runs pair by position", () => {
+  const rows = parsePatch("@@ -1,4 +1,5 @@\n-a\n-b\n+c\n+d\n+e\n-f\n x\n+g\n");
+  assert.deepEqual(rows.map((r) => r.kind), ["hunk", "del", "del", "add", "add", "add", "del", "context", "add"]);
+  assert.deepEqual([...pairDiffRows(rows)].sort(([a], [b]) => a - b), [[1, 3], [2, 4], [3, 1], [4, 2]]);
 });
