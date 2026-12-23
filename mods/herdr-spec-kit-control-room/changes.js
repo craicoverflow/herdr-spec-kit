@@ -17,7 +17,7 @@ import {
 import {
   MOD, localReport, command, wantsYes, deliver, can, GO_ON, UNFOLLOWED,
 } from "./model.js";
-import { commentableReason, diffTotals, lineMaps, parsePatch, reviewCard } from "./review.js";
+import { commentableReason, diffTotals, parsePatch, reviewCard } from "./review.js";
 import {
   openReviewOf, pathsNeeded, screenItems, requestBody, afterSend, saveComment, removeComment, listRows,
   preparePatch, rowSpans, CARD_PAD,
@@ -226,8 +226,7 @@ export function model(view) {
   const need = needed(view);
   const waiting = new Set(need.filter((path) => !s.patches[path]?.rows));
   const maps = Object.fromEntries(Object.entries(s.patches)
-    // Only the files with comments or findings, and once: mapping 5,000 lines costs ~75 ms in the app.
-    .filter(([path, p]) => p.rows && need.includes(path)).map(([path, p]) => [path, p.maps ??= lineMaps(p.rows)]));
+    .filter(([, p]) => p.rows).map(([path, p]) => [path, p.maps]));
   const all = screenItems(state(view), review, maps, s.files.head);
   // One whose patch is not read yet is not "on an older version": it waits.
   const read = (list) => list.filter((i) => !waiting.has(i.path));
@@ -564,7 +563,7 @@ function above(view, m, item, p) {
   const small = (label, value) => button(`${label}-${item.id}`, value, null,
     (_e, cx) => (label === "edit" ? edit(view, item.id, cx) : remove(view, item.id, cx)));
   return v_flex().id(`above-${item.id}`).flex_none().w_full().gap(4).p(6).rounded(RADIUS_MD).border(1)
-    .border_color(t.border)
+    .border_color(t.border).text_size(12)
     .when(item.path != null, (el) => el.child(text(11, t.muted, where(item)).font_family(view.codeFont)))
     .child(text(11, t.muted, [item.path == null ? where(item) : null, author(item),
       item.older ? "on an older version" : null].filter(Boolean).join(" · ")))

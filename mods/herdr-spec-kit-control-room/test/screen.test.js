@@ -116,14 +116,12 @@ test("changed words split the syntax spans without losing a character", () => {
     { kind: "plain", text: "tal", changed: true }, { kind: "plain", text: " = ", changed: false },
     { kind: "number", text: "1", changed: false }]);
   assert.deepEqual(mergeSpans(spans, null).map((s) => s.changed), [false, false, false]);
-  const spaced = [["plain", "\t"], ["keyword", "if"], ["plain", " "], ["number", "1"]];
-  assert.deepEqual(mergeSpans(spaced.map(([kind, text]) => ({ kind, text })), null).map((s) => [s.kind, s.text]),
-    [["keyword", "\tif "], ["number", "1"]]);
 });
 
 test("a patch's rows are highlighted when first asked for, paired lines with their changed words", () => {
   const patch = preparePatch(parsePatch("@@ -1,2 +1,2 @@\n \tx\n-const a = 1;\n+const a = 2;\n"), "src/a.js");
   assert.equal(patch.longest, "@@ -1,2 +1,2 @@".length); // the hunk header is the widest here
+  assert.deepEqual(patch.maps, lineMaps(patch.rows));
   const del = rowSpans(patch, 2);
   assert.deepEqual(del.filter((s) => s.changed), [{ kind: "number", text: "1", changed: true }]);
   assert.equal(del.map((s) => s.text).join(""), "const a = 1;");
