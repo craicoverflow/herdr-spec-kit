@@ -1,0 +1,460 @@
+{
+ "task": "T2",
+ "report": {
+  "v": 1,
+  "run": {
+   "key": "demo",
+   "title": "Demo run",
+   "tasks_file": "/tmp/example/demo/plans/demo-tasks.md",
+   "spec": "/tmp/example/demo/specs/demo-spec.md",
+   "paused": false,
+   "pause_why": null,
+   "cost": 0.5,
+   "coordinator": {
+    "term": "t1",
+    "window_open": true
+   },
+   "live": true,
+   "changed_at": "2026-01-05T10:18:00Z",
+   "finished_at": null,
+   "supports": [
+    "retry",
+    "stop",
+    "escalate",
+    "diff",
+    "merge",
+    "fix",
+    "answer",
+    "gate",
+    "request",
+    "amend",
+    "reorder",
+    "pause",
+    "coordinator",
+    "files",
+    "review"
+   ],
+   "review_models": [
+    {
+     "id": "claude/sonnet:low",
+     "cli": "claude",
+     "label": "sonnet:low"
+    },
+    {
+     "id": "claude/opus:medium",
+     "cli": "claude",
+     "label": "opus:medium"
+    },
+    {
+     "id": "agy/gemini-4-carbon-high",
+     "cli": "agy",
+     "label": "gemini-4-carbon-high"
+    }
+   ],
+   "review_models_error": null
+  },
+  "groups": [
+   {
+    "worker": "W1",
+    "worktree": "/tmp/example/worktrees/demo-W1",
+    "branch": "demo/T1",
+    "pr": "https://github.com/example/repo/pull/87",
+    "pr_number": 87,
+    "pr_state": "done"
+   }
+  ],
+  "tasks": [
+   {
+    "id": "T1",
+    "title": "Example task 1",
+    "summary": "Adds the example change for task 1.",
+    "tier": "haiku",
+    "effort": "low",
+    "status": "done",
+    "worker": "W1",
+    "needs": [],
+    "pr": null,
+    "pr_number": null,
+    "pr_state": null,
+    "merge": "never",
+    "merged": null,
+    "verified": null,
+    "term": null,
+    "started": "2026-01-05T10:01:00Z",
+    "ctx_pct": null,
+    "cost": 0.02,
+    "waiting_on": null,
+    "triage": null,
+    "attempts": [
+     {
+      "tier": "haiku",
+      "effort": "low",
+      "result": "pass",
+      "cost": 0.02,
+      "started": "2026-01-05T10:01:00Z",
+      "ended": "2026-01-05T10:04:00Z",
+      "triage": null
+     }
+    ],
+    "last_handoff_line": null,
+    "criteria": [],
+    "review": null
+   },
+   {
+    "id": "T2",
+    "title": "Example task 2",
+    "summary": "Adds the example change for task 2.",
+    "tier": "haiku",
+    "effort": "low",
+    "status": "done",
+    "worker": "W1",
+    "needs": [],
+    "pr": "https://github.com/example/repo/pull/87",
+    "pr_number": 87,
+    "pr_state": "done",
+    "merge": "ask",
+    "merged": null,
+    "verified": null,
+    "term": null,
+    "started": "2026-01-05T10:01:00Z",
+    "ctx_pct": null,
+    "cost": 0.02,
+    "waiting_on": null,
+    "triage": null,
+    "attempts": [
+     {
+      "tier": "haiku",
+      "effort": "low",
+      "result": "pass",
+      "cost": 0.02,
+      "started": "2026-01-05T10:01:00Z",
+      "ended": "2026-01-05T10:04:00Z",
+      "triage": null
+     }
+    ],
+    "last_handoff_line": null,
+    "criteria": [],
+    "review": {
+     "task": "T2",
+     "n": 1,
+     "id": "claude/opus:medium",
+     "label": "opus:medium",
+     "program": "claude",
+     "base": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+     "head": "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432",
+     "state": "done",
+     "pid": 4242,
+     "term": null,
+     "started": "2026-01-05T10:12:00Z",
+     "ended": "2026-01-05T10:16:00Z",
+     "why": null,
+     "closed": false,
+     "verdict": "fix",
+     "summary": "A retry that can send twice.",
+     "findings": [
+      {
+       "severity": "blocker",
+       "path": "app/orders.py",
+       "line": 12,
+       "side": "new",
+       "text": "The retry loop treats every falsy result from send as a failure worth retrying, including the case where the order was accepted but the acknowledgement was lost, so a slow network can charge a customer three times. Give each order an idempotency key before the first attempt, wait with a growing delay between attempts, and record the orders that still fail so that they can be replayed by hand rather than being silently dropped once the loop ends.",
+       "quote": "            if order.send():"
+      },
+      {
+       "severity": "suggestion",
+       "path": "scripts/deploy.sh",
+       "line": 8,
+       "side": "new",
+       "text": "Check the service came back up.",
+       "quote": "  ssh \"$HOST\" 'systemctl restart app'"
+      },
+      {
+       "severity": "suggestion",
+       "path": null,
+       "line": null,
+       "side": "new",
+       "text": "The changelog does not mention the retry.",
+       "quote": null
+      }
+     ],
+     "blockers": 1,
+     "suggestions": 2
+    }
+   },
+   {
+    "id": "T3",
+    "title": "Example task 3",
+    "summary": "Adds the example change for task 3.",
+    "tier": "haiku",
+    "effort": "low",
+    "status": "done",
+    "worker": null,
+    "needs": [],
+    "pr": "https://github.com/example/repo/pull/88",
+    "pr_number": 88,
+    "pr_state": "done",
+    "merge": "ask",
+    "merged": null,
+    "verified": null,
+    "term": null,
+    "started": "2026-01-05T10:01:00Z",
+    "ctx_pct": null,
+    "cost": 0.02,
+    "waiting_on": null,
+    "triage": null,
+    "attempts": [
+     {
+      "tier": "haiku",
+      "effort": "low",
+      "result": "pass",
+      "cost": 0.02,
+      "started": "2026-01-05T10:01:00Z",
+      "ended": "2026-01-05T10:04:00Z",
+      "triage": null
+     }
+    ],
+    "last_handoff_line": null,
+    "criteria": [],
+    "review": {
+     "task": "T3",
+     "n": 1,
+     "id": null,
+     "label": "claude sonnet",
+     "program": "claude",
+     "base": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+     "head": "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432",
+     "state": "running",
+     "pid": 4242,
+     "term": "t99",
+     "started": "2026-01-05T10:12:00Z",
+     "ended": null,
+     "why": null,
+     "closed": false
+    }
+   }
+  ],
+  "needs_you": [
+   {
+    "kind": "merge",
+    "task": "T2",
+    "pr": "https://github.com/example/repo/pull/87",
+    "question": null,
+    "since": "2026-01-05T10:10:00Z"
+   }
+  ],
+  "events": [
+   {
+    "time": "2026-01-05T10:18:00Z",
+    "event": "reported",
+    "task": "T2",
+    "status": "done"
+   }
+  ]
+ },
+ "files": {
+  "v": 1,
+  "task": "T2",
+  "branch": "demo/T1",
+  "foreign_branch": false,
+  "pr": "https://github.com/example/repo/pull/87",
+  "base": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+  "head": "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432",
+  "files": [
+   {
+    "path": "src/cart.js",
+    "old_path": null,
+    "status": "modified",
+    "added": 2,
+    "removed": 2,
+    "binary": false
+   },
+   {
+    "path": "app/orders.py",
+    "old_path": null,
+    "status": "modified",
+    "added": 6,
+    "removed": 1,
+    "binary": false
+   },
+   {
+    "path": "cmd/server.go",
+    "old_path": null,
+    "status": "modified",
+    "added": 9,
+    "removed": 2,
+    "binary": false
+   },
+   {
+    "path": "scripts/deploy.sh",
+    "old_path": null,
+    "status": "modified",
+    "added": 7,
+    "removed": 2,
+    "binary": false
+   },
+   {
+    "path": "config/flags.json",
+    "old_path": null,
+    "status": "modified",
+    "added": 4,
+    "removed": 2,
+    "binary": false
+   },
+   {
+    "path": "ci/build.yaml",
+    "old_path": null,
+    "status": "modified",
+    "added": 3,
+    "removed": 1,
+    "binary": false
+   },
+   {
+    "path": "pyproject.toml",
+    "old_path": null,
+    "status": "modified",
+    "added": 6,
+    "removed": 1,
+    "binary": false
+   },
+   {
+    "path": "web/cart.css",
+    "old_path": null,
+    "status": "modified",
+    "added": 4,
+    "removed": 1,
+    "binary": false
+   },
+   {
+    "path": "web/index.html",
+    "old_path": null,
+    "status": "modified",
+    "added": 2,
+    "removed": 0,
+    "binary": false
+   },
+   {
+    "path": "README.md",
+    "old_path": null,
+    "status": "modified",
+    "added": 3,
+    "removed": 1,
+    "binary": false
+   },
+   {
+    "path": "notes.txt",
+    "old_path": null,
+    "status": "added",
+    "added": 3,
+    "removed": 0,
+    "binary": false
+   }
+  ],
+  "why": null
+ },
+ "patches": {
+  "src/cart.js": {
+   "v": 1,
+   "task": "T2",
+   "path": "src/cart.js",
+   "text": "diff --git a/src/cart.js b/src/cart.js\n--- a/src/cart.js\n+++ b/src/cart.js\n@@ -4,7 +4,7 @@\n const TAX_RATE = 0.23;\n \n export function total(items) {\n-  const sum = items.reduce((n, item) => n + item.price, 0);\n+  const sum = items.reduce((n, item) => n + item.cost, 0);\n   return money(sum, \"EUR\");\n }\n \n@@ -17,4 +17,4 @@\n   localStorage.setItem(\"cart\", JSON.stringify(cart));\n }\n \n-module.exports = LEGACY_CART;\n+window.addEventListener(\"beforeunload\", () => persist(current(42)));",
+   "truncated": false,
+   "why": null
+  },
+  "app/orders.py": {
+   "v": 1,
+   "task": "T2",
+   "path": "app/orders.py",
+   "text": "diff --git a/app/orders.py b/app/orders.py\n--- a/app/orders.py\n+++ b/app/orders.py\n@@ -2,8 +2,13 @@\n import logging\n \n log = logging.getLogger(__name__)\n+RETRIES = 3\n \n \n def flush(orders):\n+    # Retry a send a few times before giving up.\n     for order in orders:\n-        order.send()\n+        for attempt in range(RETRIES):\n+            if order.send():\n+                break\n+            log.warning(\"send failed, attempt %d\", attempt + 1)",
+   "truncated": false,
+   "why": null
+  },
+  "cmd/server.go": {
+   "v": 1,
+   "task": "T2",
+   "path": "cmd/server.go",
+   "text": "diff --git a/cmd/server.go b/cmd/server.go\n--- a/cmd/server.go\n+++ b/cmd/server.go\n@@ -1,7 +1,14 @@\n package main\n \n-import \"net/http\"\n+import (\n+\t\"log\"\n+\t\"net/http\"\n+)\n+\n+// port is where the server listens.\n+const port = \":8080\"\n \n func main() {\n-\thttp.ListenAndServe(\":8080\", nil)\n+\tlog.Printf(\"listening on %s after %d checks\", port, 3)\n+\tlog.Fatal(http.ListenAndServe(port, nil))\n }",
+   "truncated": false,
+   "why": null
+  },
+  "scripts/deploy.sh": {
+   "v": 1,
+   "task": "T2",
+   "path": "scripts/deploy.sh",
+   "text": "diff --git a/scripts/deploy.sh b/scripts/deploy.sh\n--- a/scripts/deploy.sh\n+++ b/scripts/deploy.sh\n@@ -1,4 +1,9 @@\n #!/usr/bin/env bash\n-set -e\n+set -euo pipefail\n \n-rsync -a dist/ \"$HOST:/srv/app\"\n+# Copy the build, then restart the service.\n+TARGET=\"${TARGET:-/srv/app}\"\n+if [ -d dist ]; then\n+  rsync -a dist/ \"$HOST:$TARGET\"\n+  ssh \"$HOST\" 'systemctl restart app'\n+fi",
+   "truncated": false,
+   "why": null
+  },
+  "config/flags.json": {
+   "v": 1,
+   "task": "T2",
+   "path": "config/flags.json",
+   "text": "diff --git a/config/flags.json b/config/flags.json\n--- a/config/flags.json\n+++ b/config/flags.json\n@@ -1,5 +1,7 @@\n {\n   \"name\": \"checkout\",\n-  \"retries\": 1,\n-  \"debug\": true\n+  \"retries\": 3,\n+  \"debug\": false,\n+  \"owner\": null,\n+  \"beta\": true\n }",
+   "truncated": false,
+   "why": null
+  },
+  "ci/build.yaml": {
+   "v": 1,
+   "task": "T2",
+   "path": "ci/build.yaml",
+   "text": "diff --git a/ci/build.yaml b/ci/build.yaml\n--- a/ci/build.yaml\n+++ b/ci/build.yaml\n@@ -1,4 +1,6 @@\n+# Runs on every pull request.\n name: build\n jobs:\n   test:\n-    timeout: 10\n+    runs-on: \"ubuntu-latest\"\n+    timeout: 15",
+   "truncated": false,
+   "why": null
+  },
+  "pyproject.toml": {
+   "v": 1,
+   "task": "T2",
+   "path": "pyproject.toml",
+   "text": "diff --git a/pyproject.toml b/pyproject.toml\n--- a/pyproject.toml\n+++ b/pyproject.toml\n@@ -1,3 +1,8 @@\n+# Packaging for the order queue.\n [project]\n name = \"orders\"\n-version = \"1.2.0\"\n+version = \"1.3.0\"\n+requires-python = \">=3.11\"\n+\n+[tool.ruff]\n+line-length = 110",
+   "truncated": false,
+   "why": null
+  },
+  "web/cart.css": {
+   "v": 1,
+   "task": "T2",
+   "path": "web/cart.css",
+   "text": "diff --git a/web/cart.css b/web/cart.css\n--- a/web/cart.css\n+++ b/web/cart.css\n@@ -1,3 +1,6 @@\n  .cart {\n-  padding: 8px;\n+  /* Room for the total bar. */\n+  padding: 8px 8px 48px;\n+  font-family: \"Geist\", sans-serif;\n+  z-index: 10;\n }",
+   "truncated": false,
+   "why": null
+  },
+  "web/index.html": {
+   "v": 1,
+   "task": "T2",
+   "path": "web/index.html",
+   "text": "diff --git a/web/index.html b/web/index.html\n--- a/web/index.html\n+++ b/web/index.html\n@@ -1,3 +1,5 @@\n <main>\n+  <!-- The total stays in view. -->\n   <h1>Cart</h1>\n+  <footer class=\"total\" data-currency=\"EUR\">0.00</footer>\n </main>",
+   "truncated": false,
+   "why": null
+  },
+  "README.md": {
+   "v": 1,
+   "task": "T2",
+   "path": "README.md",
+   "text": "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,3 +1,5 @@\n # Checkout\n \n-Run the tests.\n+## Running\n+\n+Run the tests with `make test`, then see [the guide](docs/guide.md).",
+   "truncated": false,
+   "why": null
+  },
+  "notes.txt": {
+   "v": 1,
+   "task": "T2",
+   "path": "notes.txt",
+   "text": "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -0,0 +1,3 @@\n+Release notes for the checkout change.\n+Nothing here is highlighted.\n+Raw export: order-0000 order-0001 order-0002 order-0003 order-0004 order-0005 order-0006 order-0007 order-0008 order-0009 order-0010 order-0011 order-0012 order-0013 order-0014 order-0015 order-0016 order-0017 order-0018 order-0019 order-0020 order-0021 order-0022 order-0023 order-0024 order-0025 order-0026 order-0027 order-0028 order-0029 order-0030 order-0031 order-0032 order-0033 order-0034 order-0035 order-0036 order-0037 order-0038 order-0039 order-0040 order-0041 order-0042 order-0043 order-0044 order-0045 order-0046 order-0047 order-0048 order-0049 order-0050 order-0051 order-0052 order-0053 order-0054 order-0055 order-0056 order-0057 order-0058 order-0059 order-0060 order-0061 order-0062 order-0063 order-0064 order-0065 order-0066 order-0067 order-0068 order-0069 order-0070 order-0071 order-0072 order-0073 order-0074 order-0075 order-0076 order-0077 order-0078 order-0079 order-0080 order-0081 order-0082 order-0083 order-0084 order-0085 order-0086 order-0087 order-0088 order-0089 order-0090 order-0091 order-0092 order-0093 order-0094 order-0095 order-0096 order-0097 order-0098 order-0099 order-0100 order-0101 order-0102 order-0103 order-0104 order-0105 order-0106 order-0107 order-0108 order-0109 order-0110 order-0111 order-0112 order-0113 order-0114 order-0115 order-0116 order-0117 order-0118 order-0119",
+   "truncated": false,
+   "why": null
+  }
+ },
+ "comments": {
+  "comments": [
+   {
+    "id": "cfixture1",
+    "path": "src/cart.js",
+    "side": "new",
+    "line": 7,
+    "quote": "  const sum = items.reduce((n, item) => n + item.cost, 0);",
+    "text": "This now reads item.cost, but every caller I can find still builds items with a price field, so the total becomes NaN at runtime and the page shows it as such. Either rename the field where the items are built in the same change, or accept both names here for one release and log which one was used. Please also add a test that sums two real items, because the current one only covers an empty cart and passed with this mistake in place.\n\nA second paragraph, to check that line breaks are kept and the card grows to fit all of it without cutting anything off.",
+    "head": "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432",
+    "from": null,
+    "at": 1767607000000
+   }
+  ],
+  "dropped": []
+ }
+}
