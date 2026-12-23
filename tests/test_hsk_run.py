@@ -3,6 +3,7 @@
 Run from the repo root: python3 -m unittest discover -s tests -v
 """
 
+import datetime
 import json
 import os
 import shlex
@@ -15,7 +16,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_hsk import HSK, Env, write  # noqa: E402
+from test_hsk import HSK, Env, entry, write  # noqa: E402
 
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_hc.py")
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills", "run", "scripts")
@@ -192,12 +193,49 @@ class Run(unittest.TestCase):
                    + list(extra) + [{"on": "run", "name": "^t2-", "status": "working"}])
         session = self.hsk("dispatch", self.tasks, "T1")["session"]
         if transcript:
-            self.e.transcript(session, ['{"type": "user"}'])
+            self.e.transcript(session, ['{"type": "user"}'] if transcript is True else transcript)
         if record:
             write(os.path.join(self.e.state, "herdr-spec-kit", "sessions", session + ".json"), json.dumps(record))
         self.hsk("wait", self.tasks, "T1")
         self.hsk("settle", self.tasks, "T1")
         return session, self.hsk("dispatch", self.tasks, "T2")
+
+    @staticmethod
+    def asked(minutes):
+        """A transcript whose one request was sent that many minutes ago."""
+        at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)
+        return [entry("r1", at.isoformat())]
+
+    SMALL = {"model": "Sonnet 5.5", "context_pct": 10, "context_tokens": 20000}
+
+    def test_handover_cold_cache_clears(self):
+        for record in (self.SMALL, None):
+            with self.subTest(record=record):
+                self.setUp()
+                _, out = self.hand_over(record=record, transcript=self.asked(6))
+                self.assertEqual((out["cleared"], out.get("clear_why")), (True, "cache cold: idle 6m > 5m"))
+                self.assertEqual(self.raw_sends(), ["/clear"])
+
+    def test_handover_cold_cache_keeps_with_carry(self):
+        _, out = self.hand_over(flag="carry", record=self.SMALL, transcript=self.asked(6))
+        self.assertFalse(out["cleared"])
+        self.assertEqual(self.raw_sends(), [])
+
+    def test_handover_warm_cache_keeps_context(self):
+        for transcript in (self.asked(4), True):
+            with self.subTest(transcript=transcript):
+                self.setUp()
+                _, out = self.hand_over(record=self.SMALL, transcript=transcript)
+                self.assertFalse(out["cleared"])
+                self.assertEqual(self.raw_sends(), [])
+
+    def test_handover_cold_cache_follows_the_configured_ttl(self):
+        for minutes, cleared in ((6, False), (61, True)):
+            with self.subTest(minutes=minutes):
+                self.setUp()
+                self.e.config('[cache]\nworker = "1h"\n')
+                _, out = self.hand_over(record=self.SMALL, transcript=self.asked(minutes))
+                self.assertEqual(out["cleared"], cleared, out)
 
     def raw_sends(self):
         return [x["text"] for x in self.state().get("sent", []) if x["raw"]]

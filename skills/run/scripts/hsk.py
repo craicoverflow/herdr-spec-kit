@@ -35,6 +35,7 @@ Exit codes: 0 ok, 1 usage or a refused step, 2 bad config, 3 the agent or gate f
 
 import argparse
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import io
@@ -743,15 +744,42 @@ def latest_session_state(session):
     return tasks.read_json(os.path.join(state, "sessions", latest + ".json"))
 
 
+def last_request(session):
+    """When the latest session in `session`'s `/clear` chain last sent a request, or None: no transcript,
+    or no request in it. Subagent transcripts have caches of their own."""
+    if not session:
+        return None
+    path = tasks.find_transcript(tasks.session_chain(session)[-1])
+    if not path:
+        return None
+    return max((sent for _, _, _, sent in ledger.file_requests(path) if sent), default=None)
+
+
+def cold_cache(last, cfg=None, now=None):
+    """Why the worker's prompt cache is cold at `now`, `last` being its last request; None while it is
+    warm, or when `last` is unknown."""
+    if last is None:
+        return None
+    ttl = cfg.cache_ttl("worker") if cfg is not None else kitconfig.DEFAULTS["cache"]["worker"]
+    limit = {"5m": 5, "1h": 60}[ttl]
+    idle = ((now or datetime.datetime.now(datetime.timezone.utc)) - last).total_seconds()
+    if idle <= limit * 60:
+        return None
+    return "cache cold: idle %dm > %dm" % (idle // 60, limit)
+
+
 def should_carry(o, tier, session, cfg=None):
     """(carry, why_cleared) for the next task in a worker group. Context carries over by default while
-    below [workers] carry_max_pct (and carry_max_tokens on Haiku); `clear` forces a fresh context and
-    `carry` forces carry-over."""
+    the worker's prompt cache is warm and below [workers] carry_max_pct (and carry_max_tokens on Haiku);
+    `clear` forces a fresh context and `carry` forces carry-over."""
     max_pct, max_tokens = cfg.carry_limits() if cfg is not None else (CARRY_MAX_PCT, HAIKU_CARRY_MAX_TOKENS)
     if o.get("clear"):
         return False, "clear flag"
     if o.get("carry"):
         return True, None
+    cold = cold_cache(last_request(session), cfg)
+    if cold:
+        return False, cold
     rec = latest_session_state(session)
     if not rec:
         return True, None
