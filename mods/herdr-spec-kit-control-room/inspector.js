@@ -200,7 +200,7 @@ function artifact(view, task) {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((e, cx) => { cx.stop_propagation(); open(f.path)(e, cx); })
       .child(div().flex_none().w(60).text_size(11).text_color(t.dim).child(f.status))
-      .child(div().flex_1().min_w(0).truncate().font_family(view.codeFont).text_size(12)
+      .child(div().flex_1().min_w(0).truncate().font_family(view.codeFont).text_size(12).line_height("18px")
         .text_color(t.foreground).child(f.path))
       .child(div().flex_none().text_size(11).text_color(t.muted)
         .when(!f.binary, (el) => el.font_family(view.codeFont))
