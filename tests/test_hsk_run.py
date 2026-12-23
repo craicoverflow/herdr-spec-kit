@@ -5,6 +5,8 @@ Run from the repo root: python3 -m unittest discover -s tests -v
 
 import json
 import os
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -17,6 +19,7 @@ from test_hsk import HSK, Env, write  # noqa: E402
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_hc.py")
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills", "run", "scripts")
 sys.path.insert(1, SCRIPTS)
+import hcio  # noqa: E402
 import hsk  # noqa: E402
 
 
@@ -1052,6 +1055,60 @@ class Long(unittest.TestCase):
         outs = [json.loads(p.communicate(timeout=30)[0]) for p in ps]
         self.assertEqual([o["event"] for o in outs], ["finished", "finished"])
         self.assertEqual(self.read(os.path.join(self.work, "starts")), ["start"])
+
+    CHILD = "sleep 60 & echo $! > child; echo $$ > shell; echo start >> starts; wait"
+
+    def pids(self):
+        files = [os.path.join(self.work, n) for n in ("shell", "child", "starts")]
+        wait_for(self, lambda: all(os.path.exists(f) and self.read(f) for f in files))
+        return [int(self.read(f)[0]) for f in files[:2]]
+
+    @staticmethod
+    def gone(pid):
+        """Whether the process has ended; one its new parent has not collected yet counts."""
+        try:
+            with open("/proc/%d/stat" % pid) as f:
+                return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+        except OSError:
+            return not hcio.pid_alive(pid)
+
+    def test_the_command_ends_when_its_agent_goes(self):
+        # A shell whose process name is `claude`, as agent_pid() looks for; `read` keeps it from
+        # exec-ing its last command.
+        claude = os.path.join(self.e.root, "agent", "claude")
+        os.makedirs(os.path.dirname(claude))
+        os.symlink(shutil.which("bash"), claude)
+        call = shlex.join([sys.executable, HSK, "long", "--", self.CHILD])
+        agent = subprocess.Popen([claude, "-c", call + "; read _"], env=self.e.env, cwd=self.work,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(agent.wait)
+        self.addCleanup(agent.kill)
+        self.addCleanup(agent.stdin.close)
+        self.addCleanup(agent.stdout.close)
+        self.assertEqual(json.loads(agent.stdout.readline())["event"], "running")
+        pids = self.pids()
+        self.assertFalse(any(self.gone(p) for p in pids))
+        agent.kill()
+        agent.wait()
+        wait_for(self, lambda: all(self.gone(p) for p in pids))
+        # The killed run is no result: the same command starts again.
+        time.sleep(0.3)
+        _, out = self.long(self.CHILD)
+        self.assertEqual(out["event"], "running")
+        wait_for(self, lambda: len(self.read(os.path.join(self.work, "starts"))) == 2)
+
+    def test_a_dead_supervisor_is_a_failed_job_not_a_running_one(self):
+        _, out = self.long(self.CHILD)
+        pids = self.pids()
+        with open(os.path.join(os.path.dirname(out["log"]), "job.json")) as f:
+            sup = json.load(f)["sup"]
+        os.kill(sup, signal.SIGKILL)
+        wait_for(self, lambda: self.gone(sup))
+        time.sleep(0.3)
+        code, out = self.long(self.CHILD)
+        self.assertEqual((code, out["event"], out["exit"]), (3, "finished", 1))
+        self.assertIn("supervisor", out["error"])
+        wait_for(self, lambda: all(self.gone(p) for p in pids))
 
     def test_the_default_slice_returns_within_240_seconds(self):
         self.assertGreater(hsk.LONG_MARGIN, 0)

@@ -2373,6 +2373,8 @@ LONG_MARGIN = 5     # kept back for start-up and the last look: LONG_SLICE + LON
 LONG_TAIL = 40
 LONG_START = 10     # seconds a new supervisor has to say the command runs
 LONG_POLL = 0.2
+LONG_CHECK = 2      # seconds between the supervisor's looks at its agent
+LONG_MISSES = 3     # failed `hc get` in a row before a terminal counts as gone: one may be a hiccup
 
 
 def long_slice():
@@ -2438,12 +2440,59 @@ def end_group(pgid, reap=lambda: None, grace=5):
             time.sleep(0.05)
 
 
+def long_owner():
+    """What the supervisor watches, found here: the supervisor has other ancestors."""
+    pid = agent_pid()
+    if pid:
+        return {"pid": pid}
+    term = os.environ.get("HC_TERMINAL_ID")
+    return {"term": term} if term else {}
+
+
+def owner_there(watched):
+    if "pid" in watched:
+        return hcio.pid_alive(watched["pid"])
+    if "term" in watched:
+        try:
+            return hcio.alive(watched["term"])
+        except Exception:  # hc cannot be asked at all: that says nothing about the agent
+            return True
+    return True
+
+
+def supervisor_dead(job):
+    if job.get("sup"):
+        return not hcio.pid_alive(job["sup"])
+    return time.time() - job["ts"] > LONG_START  # it never got as far as saying who it is
+
+
+def long_result(folder, job):
+    """The run's result, or None while it runs. A supervisor that died leaves no result: the run has
+    failed, and what is left of its command is ended."""
+    result = read_json(result_path(folder, job))
+    if result is not None:
+        return result
+    latest = read_json(os.path.join(folder, "job.json"))
+    if latest and latest["run"] == job["run"]:
+        job = latest
+    if not supervisor_dead(job):
+        return None
+    with long_lock():
+        result = read_json(result_path(folder, job))  # it may have written one and left just now
+        if result is not None:
+            return result
+        if job.get("pgid"):
+            end_group(job["pgid"])
+        write_result(folder, job, exit=1, error="the supervisor died, so the exit code is lost")
+        return read_json(result_path(folder, job))
+
+
 def start_job(folder, line, again):
     """Under the lock: a new run, returned once its command is running."""
     os.makedirs(folder, exist_ok=True)
     run = uuid.uuid4().hex[:8]
     job = {"run": run, "line": line, "again": again, "cwd": os.getcwd(), "started": stamp(), "ts": time.time(),
-           "log": os.path.join(folder, run + ".log"), "handed": False}
+           "log": os.path.join(folder, run + ".log"), "watch": long_owner(), "handed": False}
     save_job(folder, job)
     # The first process forks and exits, so the supervisor is nobody's child here: a cut-short
     # Bash call that kills its descendants does not reach it.
@@ -2474,7 +2523,17 @@ def supervise(folder):
             return
     job["pgid"] = p.pid
     save_job(folder, job)
+    look, misses = time.time() + LONG_CHECK, 0
+    most = LONG_MISSES if "term" in job["watch"] else 1
     while p.poll() is None:
+        if time.time() >= look:
+            misses = 0 if owner_there(job["watch"]) else misses + 1
+            look = time.time() + LONG_CHECK
+            if misses >= most:
+                end_group(p.pid, p.poll)
+                # Not a result to hand over: a resumed agent has the same id and would get it.
+                write_result(folder, job, dropped=True)
+                return
         time.sleep(LONG_POLL)
     # Whatever the command left behind would go on writing to the log, with nobody watching it.
     end_group(p.pid, p.poll)
@@ -2506,11 +2565,11 @@ def cmd_long(a, cfg):
     folder = os.path.join(long_dir(), hashlib.sha1(("%s\0%s" % (os.getcwd(), line)).encode()).hexdigest()[:16])
     with long_lock():
         job = read_json(os.path.join(folder, "job.json"))
-        if job is None or job["handed"]:
+        if job is None or job["handed"] or (read_json(result_path(folder, job)) or {}).get("dropped"):
             job = start_job(folder, line, again)
     end = begun + long_slice()
     while True:
-        result = read_json(result_path(folder, job))
+        result = long_result(folder, job)
         if result is not None or time.time() >= end:
             break
         time.sleep(max(0, min(LONG_POLL, end - time.time())))
@@ -2518,12 +2577,17 @@ def cmd_long(a, cfg):
         out({"event": "running", "seconds": int(time.time() - job["ts"]), "started": job["started"],
              "log": job["log"], "next": "still running; call again: " + again})
         return 0
+    if result.get("dropped"):
+        raise Fail("the job was ended before it finished; call again to start a new run")
     with long_lock():
         latest = read_json(os.path.join(folder, "job.json"))
         if latest["run"] == job["run"]:
             save_job(folder, dict(latest, handed=True))
-    out({"event": "finished", "exit": result["exit"], "seconds": result["seconds"], "started": job["started"],
-         "log": job["log"], "tail": tail_lines(job["log"])})
+    event = {"event": "finished", "exit": result["exit"], "seconds": result["seconds"], "started": job["started"],
+             "log": job["log"], "tail": tail_lines(job["log"])}
+    if "error" in result:
+        event["error"] = result["error"]
+    out(event)
     return 0 if result["exit"] == 0 else 3
 
 
