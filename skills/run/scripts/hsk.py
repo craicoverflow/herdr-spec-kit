@@ -19,6 +19,7 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk diff <tasks-file> T<n>                      what one task changed; read-only
     hsk diff <tasks-file> T<n> --files              every file it, or its PR, changes, with line counts
     hsk diff <tasks-file> T<n> --path <p> --base <sha> --head <sha>  the patch of one of those files
+    hsk long -- <cmd>                               run a slow command detached; call again while it says running
     hsk watch <tasks-file> [--once]                 poll waiting PRs (no tokens) until an event needs the coordinator
     hsk pr-rule <tasks-file> T<n>                   run the pr.md rule once, in a fresh agent, on a green PR
     hsk fix <tasks-file> T<n> [--yes] [--note <text> | --request <text>]  one fix or person-requested change round on a PR
@@ -2359,6 +2360,173 @@ def cmd_baseline(a, cfg):
     return 0
 
 
+# ---------------------------------------------------------------- long commands (inside a worker)
+#
+# A worker's prompt cache lives 5 minutes, so one blocking call must not outlast it. `hsk long` runs
+# the command under a detached supervisor and returns within one slice; the worker calls again.
+# <state>/herdr-spec-kit/long/<agent>/<hash of folder and command>/ holds job.json (the latest run),
+# and per run <run>.log and <run>.result. Only the supervisor writes a result; job.json is the
+# supervisor's while the starting call waits for it, and a lock holder's afterwards.
+
+LONG_SLICE = 235    # seconds one call may poll, counted from its start
+LONG_MARGIN = 5     # kept back for start-up and the last look: LONG_SLICE + LONG_MARGIN <= 240
+LONG_TAIL = 40
+LONG_START = 10     # seconds a new supervisor has to say the command runs
+LONG_POLL = 0.2
+
+
+def long_slice():
+    return float(os.environ.get("HSK_LONG_SLICE", LONG_SLICE))
+
+
+def long_dir():
+    """This agent's jobs. $HSK_BUSY is its session id, stable across /clear and --resume."""
+    agent = os.environ.get("HSK_BUSY") or os.environ.get("CLAUDE_CODE_SESSION_ID") or "shell"
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(base, "herdr-spec-kit", "long", re.sub(r"[^A-Za-z0-9_.-]", "-", agent))
+
+
+@contextlib.contextmanager
+def long_lock():
+    """Held to start, attach, hand over and stop; never while polling."""
+    os.makedirs(long_dir(), exist_ok=True)
+    with open(os.path.join(long_dir(), ".lock"), "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def save_job(folder, job):
+    write_text(os.path.join(folder, "job.json"), json.dumps(job))
+
+
+def result_path(folder, job):
+    return os.path.join(folder, job["run"] + ".result")
+
+
+def group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def end_group(pgid, reap=lambda: None, grace=5):
+    """SIGTERM the whole group, then SIGKILL what is left after the grace. reap: collects the leader
+    when it is our own child, as a zombie keeps its group alive."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        reap()
+        if not group_alive(pgid):
+            return
+        with contextlib.suppress(OSError):
+            os.killpg(pgid, sig)
+        end = time.time() + grace
+        while time.time() < end:
+            reap()
+            if not group_alive(pgid):
+                return
+            time.sleep(0.05)
+
+
+def start_job(folder, line, again):
+    """Under the lock: a new run, returned once its command is running."""
+    os.makedirs(folder, exist_ok=True)
+    run = uuid.uuid4().hex[:8]
+    job = {"run": run, "line": line, "again": again, "cwd": os.getcwd(), "started": stamp(), "ts": time.time(),
+           "log": os.path.join(folder, run + ".log"), "handed": False}
+    save_job(folder, job)
+    # The first process forks and exits, so the supervisor is nobody's child here: a cut-short
+    # Bash call that kills its descendants does not reach it.
+    subprocess.run([sys.executable, HSK, "long", "--supervise", folder], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    end = time.time() + LONG_START
+    while time.time() < end:
+        job = read_json(os.path.join(folder, "job.json"))
+        if job.get("pgid") or os.path.exists(result_path(folder, job)):
+            return job
+        time.sleep(0.02)
+    raise Fail("the command did not start; see %s" % folder)
+
+
+def supervise(folder):
+    """The detached parent of one run: start the command in a group of its own, wait, record its exit."""
+    if os.fork():
+        os._exit(0)
+    job = read_json(os.path.join(folder, "job.json"))
+    job["sup"] = os.getpid()
+    with open(job["log"], "wb") as log:
+        try:
+            p = subprocess.Popen(["bash", "-c", job["line"]], cwd=job["cwd"], stdin=subprocess.DEVNULL, stdout=log,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as e:
+            log.write(("hsk: cannot run the command: %s\n" % e).encode())
+            write_result(folder, job, exit=127)
+            return
+    job["pgid"] = p.pid
+    save_job(folder, job)
+    while p.poll() is None:
+        time.sleep(LONG_POLL)
+    # Whatever the command left behind would go on writing to the log, with nobody watching it.
+    end_group(p.pid, p.poll)
+    code = p.returncode
+    write_result(folder, job, exit=code if code >= 0 else 128 - code)
+
+
+def write_result(folder, job, **fields):
+    write_text(result_path(folder, job), json.dumps(dict(fields, seconds=int(time.time() - job["ts"]))))
+
+
+def tail_lines(path):
+    with open(path, "rb") as f:
+        f.seek(max(0, os.path.getsize(path) - 100000))
+        text = f.read().decode("utf-8", errors="replace")
+    return [l[:1000] for l in text.splitlines()[-LONG_TAIL:]]
+
+
+def cmd_long(a, cfg):
+    begun = time.time()
+    if a.supervise:
+        supervise(a.supervise)
+        return 0
+    cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
+    if not cmd:
+        raise Fail("give the command after --")
+    line = shlex.join(cmd) if len(cmd) > 1 else cmd[0]
+    again = shlex.join(["python3", HSK, "long", "--"] + cmd)
+    folder = os.path.join(long_dir(), hashlib.sha1(("%s\0%s" % (os.getcwd(), line)).encode()).hexdigest()[:16])
+    with long_lock():
+        job = read_json(os.path.join(folder, "job.json"))
+        if job is None or job["handed"]:
+            job = start_job(folder, line, again)
+    end = begun + long_slice()
+    while True:
+        result = read_json(result_path(folder, job))
+        if result is not None or time.time() >= end:
+            break
+        time.sleep(max(0, min(LONG_POLL, end - time.time())))
+    if result is None:
+        out({"event": "running", "seconds": int(time.time() - job["ts"]), "started": job["started"],
+             "log": job["log"], "next": "still running; call again: " + again})
+        return 0
+    with long_lock():
+        latest = read_json(os.path.join(folder, "job.json"))
+        if latest["run"] == job["run"]:
+            save_job(folder, dict(latest, handed=True))
+    out({"event": "finished", "exit": result["exit"], "seconds": result["seconds"], "started": job["started"],
+         "log": job["log"], "tail": tail_lines(job["log"])})
+    return 0 if result["exit"] == 0 else 3
+
+
 # ---------------------------------------------------------------- main
 
 def parser():
@@ -2504,6 +2672,10 @@ def parser():
     s.add_argument("--timeout", type=int, default=3600)
     s.add_argument("cmd", nargs=argparse.REMAINDER)
     s.set_defaults(fn=cmd_baseline)
+    s = sub.add_parser("long", help="run a slow build or test command detached; each call returns within 240 s")
+    s.add_argument("--supervise", help=argparse.SUPPRESS)
+    s.add_argument("cmd", nargs=argparse.REMAINDER)
+    s.set_defaults(fn=cmd_long)
 
     # Run.
     for name, fn, h in (("dispatch", cmd_dispatch, "start the task's attempt: fresh agent or hand-over"),

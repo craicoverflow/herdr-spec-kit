@@ -5,16 +5,26 @@ Run from the repo root: python3 -m unittest discover -s tests -v
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_hsk import Env, write  # noqa: E402
+from test_hsk import HSK, Env, write  # noqa: E402
 
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_hc.py")
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills", "run", "scripts")
+sys.path.insert(1, SCRIPTS)
+import hsk  # noqa: E402
+
+
+def wait_for(test, check, seconds=15):
+    end = time.time() + seconds
+    while not check():
+        test.assertLess(time.time(), end, "timed out")
+        time.sleep(0.05)
 
 
 def run(argv, env):
@@ -950,6 +960,102 @@ class Run(unittest.TestCase):
         settle2 = self.hsk("settle", self.tasks, "T2")
         self.assertEqual((settle2["event"], settle2["restored"], settle2["worktree"]), ("waiting", None, wt2))
         self.assertTrue(os.path.isdir(wt2))
+
+
+class Long(unittest.TestCase):
+    """`hsk long`: a slow command runs detached, and each call returns within one slice."""
+
+    def setUp(self):
+        self.e = Env(self)
+        self.e.env.update(HSK_LONG_SLICE="1", HSK_BUSY="w1")
+        self.work = os.path.join(self.e.root, "work")
+        os.makedirs(self.work)
+        # Runs before Env's rmtree, so no job outlives its test.
+        self.addCleanup(self.e.hsk, "long", "--stop")
+
+    def long(self, *cmd):
+        t0 = time.time()
+        p = subprocess.run([sys.executable, HSK, "long", "--"] + list(cmd), capture_output=True, text=True,
+                           env=self.e.env, cwd=self.work, timeout=30)
+        self.took = time.time() - t0
+        self.assertTrue(p.stdout, p.stderr)
+        return p.returncode, json.loads(p.stdout)
+
+    def until_finished(self, *cmd):
+        calls = []
+        while True:
+            code, out = self.long(*cmd)
+            calls.append(out)
+            if out["event"] == "finished":
+                return code, out, calls
+            self.assertEqual(code, 0)
+            self.assertLess(len(calls), 20)
+
+    def read(self, path):
+        with open(path) as f:
+            return f.read().splitlines()
+
+    def test_fast_command(self):
+        code, out = self.long("echo one; echo two >&2")
+        self.assertEqual((code, out["event"], out["exit"], out["tail"]), (0, "finished", 0, ["one", "two"]))
+        self.assertEqual(self.read(out["log"]), ["one", "two"])
+        self.assertIn("started", out)
+
+    def test_several_arguments_are_one_command(self):
+        _, out = self.long("printf", "%s|", "a b", "c")
+        self.assertEqual(out["tail"], ["a b|c|"])
+
+    def test_failing_command(self):
+        code, out = self.long("seq 50; exit 7")
+        self.assertEqual((code, out["event"], out["exit"]), (3, "finished", 7))
+        self.assertEqual(out["tail"], [str(n) for n in range(11, 51)])
+        self.assertEqual(len(self.read(out["log"])), 50)
+
+    def test_a_command_that_outlives_two_slices_starts_once(self):
+        cmd = "echo start >> starts; for i in 1 2 3 4 5 6; do echo $i; sleep 0.45; done"
+        code, out, calls = self.until_finished(cmd)
+        self.assertGreaterEqual(len(calls), 3)
+        first = calls[0]
+        self.assertEqual(first["event"], "running")
+        self.assertIn("call again: python3 ", first["next"])
+        self.assertIn(" long -- ", first["next"])
+        self.assertEqual((first["started"], first["log"]), (out["started"], out["log"]))
+        self.assertEqual((code, out["exit"]), (0, 0))
+        self.assertEqual(self.read(out["log"]), ["1", "2", "3", "4", "5", "6"])
+        self.assertEqual(self.read(os.path.join(self.work, "starts")), ["start"])
+
+    def test_the_call_after_a_hand_over_runs_again(self):
+        _, one = self.long("echo start >> starts")
+        _, two = self.long("echo start >> starts")
+        self.assertNotEqual(one["log"], two["log"])
+        self.assertTrue(os.path.exists(one["log"]))
+        self.assertEqual(len(self.read(os.path.join(self.work, "starts"))), 2)
+
+    def test_a_cut_short_call_loses_nothing(self):
+        cmd = "echo start >> starts; sleep 2; echo done"
+        env = dict(self.e.env, HSK_LONG_SLICE="20")
+        p = subprocess.Popen([sys.executable, HSK, "long", "--", cmd], env=env, cwd=self.work,
+                             stdout=subprocess.DEVNULL, start_new_session=True)
+        starts = os.path.join(self.work, "starts")
+        wait_for(self, lambda: os.path.exists(starts))
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        _, out, _ = self.until_finished(cmd)
+        self.assertEqual(out["tail"], ["done"])
+        self.assertEqual(self.read(starts), ["start"])
+
+    def test_two_calls_at_once_start_one_run(self):
+        cmd = "echo start >> starts; sleep 0.5"
+        argv = [sys.executable, HSK, "long", "--", cmd]
+        env = dict(self.e.env, HSK_LONG_SLICE="20")
+        ps = [subprocess.Popen(argv, env=env, cwd=self.work, stdout=subprocess.PIPE, text=True) for _ in range(2)]
+        outs = [json.loads(p.communicate(timeout=30)[0]) for p in ps]
+        self.assertEqual([o["event"] for o in outs], ["finished", "finished"])
+        self.assertEqual(self.read(os.path.join(self.work, "starts")), ["start"])
+
+    def test_the_default_slice_returns_within_240_seconds(self):
+        self.assertGreater(hsk.LONG_MARGIN, 0)
+        self.assertLessEqual(hsk.LONG_SLICE + hsk.LONG_MARGIN, 240)
 
 
 class AgentOverrides(unittest.TestCase):
