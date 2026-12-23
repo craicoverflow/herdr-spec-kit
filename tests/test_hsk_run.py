@@ -1110,6 +1110,66 @@ class Long(unittest.TestCase):
         self.assertIn("supervisor", out["error"])
         wait_for(self, lambda: all(self.gone(p) for p in pids))
 
+    def test_stop_ends_a_running_job(self):
+        _, first = self.long(self.CHILD)
+        pids = self.pids()
+        code, out, err = self.e.hsk("long", "--stop")
+        self.assertEqual((code, out), (0, {"ok": True, "stopped": 1, "dropped": 0}), err)
+        self.assertTrue(all(self.gone(p) for p in pids))  # --stop returns only once they are
+        _, out = self.long(self.CHILD)
+        self.assertEqual(out["event"], "running")
+        self.assertNotEqual(out["log"], first["log"])
+
+    def test_stop_drops_a_result_never_handed_over(self):
+        cmd = "echo start >> starts; sleep 1.5"
+        _, first = self.long(cmd)
+        self.assertEqual(first["event"], "running")
+        wait_for(self, lambda: any(f.endswith(".result") for f in os.listdir(os.path.dirname(first["log"]))))
+        _, out, _ = self.e.hsk("long", "--stop")
+        self.assertEqual(out, {"ok": True, "stopped": 0, "dropped": 1})
+        _, again = self.long(cmd)
+        self.assertEqual(again["event"], "running")
+        self.assertEqual(len(self.read(os.path.join(self.work, "starts"))), 2)
+
+    def test_stop_takes_no_command(self):
+        code, _, err = self.e.hsk("long", "--stop", "--", "true")
+        self.assertEqual(code, 1)
+        self.assertIn("no command", err)
+
+    def finish(self, status):
+        tasks = os.path.join(self.e.root, "plans", "p-tasks.md")
+        write(tasks, HEADER + "- [ ] [[p-briefs/T1]] · T1 · one · repo . · tier haiku · effort low · gate cmd:true · "
+              "status running\n")
+        write(os.path.join(self.e.root, "plans", "p-briefs", "T1.md"), BRIEF.format(n=1, first=1))
+        return self.e.hsk("finish", tasks, "T1", "--status", status,
+                          stdin=DONE.format(n=1).replace("done", status))
+
+    def test_finish_done_refuses_while_a_job_runs(self):
+        self.long(self.CHILD)
+        pids = self.pids()
+        code, _, err = self.finish("done")
+        self.assertEqual(code, 1)
+        self.assertIn("still running", err)
+        self.assertIn("sleep 60", err)
+        self.assertIn("hsk long --stop", err)
+        self.assertFalse(any(self.gone(p) for p in pids))
+        self.assertFalse(os.path.exists(os.path.join(self.e.root, "plans", "p-handoffs", "T1.md")))
+
+    def test_finish_blocked_ends_the_job(self):
+        self.long(self.CHILD)
+        pids = self.pids()
+        code, _, err = self.finish("blocked")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(all(self.gone(p) for p in pids))
+
+    def test_finish_drops_results_never_handed_over(self):
+        _, first = self.long("sleep 1.5")
+        wait_for(self, lambda: any(f.endswith(".result") for f in os.listdir(os.path.dirname(first["log"]))))
+        code, _, err = self.finish("done")
+        self.assertEqual(code, 0, err)
+        _, again = self.long("sleep 1.5")
+        self.assertEqual(again["event"], "running")
+
     def test_the_default_slice_returns_within_240_seconds(self):
         self.assertGreater(hsk.LONG_MARGIN, 0)
         self.assertLessEqual(hsk.LONG_SLICE + hsk.LONG_MARGIN, 240)

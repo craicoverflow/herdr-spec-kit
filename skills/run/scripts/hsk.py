@@ -20,6 +20,7 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk diff <tasks-file> T<n> --files              every file it, or its PR, changes, with line counts
     hsk diff <tasks-file> T<n> --path <p> --base <sha> --head <sha>  the patch of one of those files
     hsk long -- <cmd>                               run a slow command detached; call again while it says running
+    hsk long --stop                                 end this agent's jobs and drop results never handed over
     hsk watch <tasks-file> [--once]                 poll waiting PRs (no tokens) until an event needs the coordinator
     hsk pr-rule <tasks-file> T<n>                   run the pr.md rule once, in a fresh agent, on a green PR
     hsk fix <tasks-file> T<n> [--yes] [--note <text> | --request <text>]  one fix or person-requested change round on a PR
@@ -1454,6 +1455,11 @@ def cmd_finish(a, cfg):
     elif st != a.status:
         raise Fail("the handoff says %s, not %s" % (st, a.status))
     if a.status == "done":
+        with long_lock():
+            busy = [job["line"] for folder, job in long_jobs() if running(folder, job)]
+        if busy:
+            raise Fail("a command is still running: %s. Call hsk long again for its result, or run hsk long --stop."
+                       % "; ".join(" ".join(c.split())[:200] for c in busy))
         dirty = tree_dirty(tf, t)
         if dirty:
             # Live run, 0.17.0: a worker that did not make these files had no way on, and ended its turn
@@ -1465,6 +1471,8 @@ def cmd_finish(a, cfg):
         brief = report.read_text(tf.brief_path(t))
         results = criteria.load(a.criteria, criteria.parse(brief) if brief is not None else None)
         write_text(criteria.path(tf, t), criteria.record(t, results, stamp()))
+    # A blocked report ends the job; either way the next task must not be handed an old result.
+    long_stop()
     write_text(tf.handoff_path(t), "\n".join(lines) + "\n")
     # The report: written only after every check passed, so the coordinator never settles on a
     # handoff that finish would refuse.
@@ -2507,10 +2515,59 @@ def start_job(folder, line, again):
     raise Fail("the command did not start; see %s" % folder)
 
 
+def long_jobs():
+    """Under the lock: (folder, job) of each of this agent's runs not handed over yet."""
+    for name in sorted(os.listdir(long_dir()) if os.path.isdir(long_dir()) else []):
+        folder = os.path.join(long_dir(), name)
+        job = read_json(os.path.join(folder, "job.json"))
+        if job and not job["handed"]:
+            yield folder, job
+
+
+def running(folder, job):
+    return not os.path.exists(result_path(folder, job)) and not supervisor_dead(job)
+
+
+def stop_job(folder, job):
+    """Under the lock: returns once the run's command and supervisor are gone."""
+    sup = job.get("sup")
+    if sup and hcio.pid_alive(sup) and not os.path.exists(result_path(folder, job)):
+        with contextlib.suppress(OSError):
+            os.kill(sup, signal.SIGTERM)
+    end = time.time() + 15
+    while sup and hcio.pid_alive(sup) and time.time() < end:
+        time.sleep(0.05)
+    if not os.path.exists(result_path(folder, job)):  # the supervisor was dead, or stuck
+        if sup and hcio.pid_alive(sup):
+            with contextlib.suppress(OSError):
+                os.kill(sup, signal.SIGKILL)
+        if job.get("pgid"):
+            end_group(job["pgid"])
+        write_result(folder, job, dropped=True)
+
+
+def long_stop():
+    """End this agent's running jobs and drop its results never handed over: (stopped, dropped)."""
+    stopped = dropped = 0
+    with long_lock():
+        for folder, job in list(long_jobs()):
+            if running(folder, job):
+                stop_job(folder, job)
+                stopped += 1
+            elif not (read_json(result_path(folder, job)) or {}).get("dropped"):
+                if not os.path.exists(result_path(folder, job)):
+                    stop_job(folder, job)  # its supervisor died: the command may run on
+                dropped += 1
+            save_job(folder, dict(job, handed=True))
+    return stopped, dropped
+
+
 def supervise(folder):
     """The detached parent of one run: start the command in a group of its own, wait, record its exit."""
     if os.fork():
         os._exit(0)
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(True))
     job = read_json(os.path.join(folder, "job.json"))
     job["sup"] = os.getpid()
     with open(job["log"], "wb") as log:
@@ -2529,11 +2586,11 @@ def supervise(folder):
         if time.time() >= look:
             misses = 0 if owner_there(job["watch"]) else misses + 1
             look = time.time() + LONG_CHECK
-            if misses >= most:
-                end_group(p.pid, p.poll)
-                # Not a result to hand over: a resumed agent has the same id and would get it.
-                write_result(folder, job, dropped=True)
-                return
+        if stop or misses >= most:
+            end_group(p.pid, p.poll)
+            # Not a result to hand over: a resumed agent has the same id and would get it.
+            write_result(folder, job, dropped=True)
+            return
         time.sleep(LONG_POLL)
     # Whatever the command left behind would go on writing to the log, with nobody watching it.
     end_group(p.pid, p.poll)
@@ -2558,6 +2615,12 @@ def cmd_long(a, cfg):
         supervise(a.supervise)
         return 0
     cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
+    if a.stop:
+        if cmd:
+            raise Fail("--stop takes no command: it ends all of this agent's jobs")
+        stopped, dropped = long_stop()
+        out({"ok": True, "stopped": stopped, "dropped": dropped})
+        return 0
     if not cmd:
         raise Fail("give the command after --")
     line = shlex.join(cmd) if len(cmd) > 1 else cmd[0]
@@ -2737,6 +2800,8 @@ def parser():
     s.add_argument("cmd", nargs=argparse.REMAINDER)
     s.set_defaults(fn=cmd_baseline)
     s = sub.add_parser("long", help="run a slow build or test command detached; each call returns within 240 s")
+    s.add_argument("--stop", action="store_true",
+                   help="end this agent's running jobs and drop its results never handed over")
     s.add_argument("--supervise", help=argparse.SUPPRESS)
     s.add_argument("cmd", nargs=argparse.REMAINDER)
     s.set_defaults(fn=cmd_long)
