@@ -2,23 +2,27 @@
 // what it produced (Artifact), its brief, handoff and diff. `view` is the control room; its `deed` is the task
 // action being taken.
 
-import { div } from "gpui-kit";
-import { v_flex, Input, Popup, Select } from "gpui-base";
+import { div, svg } from "gpui-kit";
+import { v_flex, Button, Input, Popup, Select } from "gpui-base";
 import { theme, openOverlay } from "herdr";
 import {
   card, isLive, shellModal, wantsYes, mergeWarning, hasArtifactTab, hasReviewSupport, NOT_RUNNING,
 } from "./model.js";
 import { askedSince, diffTotals, modelOptions, reviewButtonState } from "./review.js";
 import { dependents } from "./work.js";
-import { button, openPr } from "./modal.js";
+import { ICONS, button, colors, focusStyle, iconButton, tab } from "./controls.js";
+import { openPr } from "./modal.js";
 import { docBody } from "./reader.js";
+import { ICON_SIZE, RADIUS_MD, RADIUS_SM, UI_FONT } from "./style.js";
 
 export const INSPECTOR = 400;
+const TRIGGER_H = 20; // as tall as a button of controls.js
 
+// [mark, its colour in the palette, name]
 const RESULT = {
-  pass: ["✓", "ansi2", "pass"],
-  fail: ["✗", "blocked", "fail"],
-  not_checked: ["○", "dim", "not checked"],
+  pass: ["✓", (p) => p.results.pass, "pass"],
+  fail: ["✗", (p) => p.results.fail, "fail"],
+  not_checked: ["○", (p) => p.boxMuted, "not checked"],
 };
 
 const text = (size, color, value) => div().w_full().whitespace_normal().text_size(size)
@@ -32,7 +36,7 @@ function criterion({ text: said, result, evidence }, i) {
   const t = theme();
   const [mark, color, name] = RESULT[result] ?? RESULT.not_checked;
   return div().id(`criterion-${i}`).flex().flex_none().items_start().gap(8).w_full().tooltip(name)
-    .child(div().flex_none().w(12).text_size(12).text_color(t[color]).child(mark))
+    .child(div().flex_none().w(12).text_size(12).text_color(color(colors())).child(mark))
     .child(v_flex().flex_1().min_w(0).gap(2)
       .child(text(12, t.foreground, said))
       .child(text(11, t.muted, evidence ? `${name}: ${evidence}` : name)));
@@ -44,23 +48,27 @@ function actions(view, task, live) {
   const { deed } = view;
   const list = view.around(task).actions;
   const line = () => div().flex().flex_wrap().items_center().gap(6).w_full().text_size(12);
-  const cancel = () => button("deed-cancel", "Cancel", null, (_e, cx) => view.endDeed(cx));
+  const cancel = () => button("deed-cancel", "Cancel", null, (_e, cx) => view.endDeed(cx), false, "quiet");
+  // A failed push that wants a yes is asking too: its button is the panel's one primary.
+  const forcing = Boolean(deed?.error && wantsYes(deed.item, deed.error));
   const out = [];
   if (deed?.asking) {
     const { action, input } = deed;
     const warning = action.kind === "merge" ? mergeWarning(task, view.unsentCount(task)) : null;
     out.push(line()
-      .when(input, (el) => el.child(Input.new(input).flex_1().min_w(200).px(8).py(4).rounded(6).border(1)
-        .border_color(t.border).bg(t.background).text_color(t.foreground)))
+      .when(input, (el) => el.child(Input.new(input).flex_1().min_w(200).px(8).py(4).rounded(RADIUS_MD).border(1)
+        .border_color(view.typing === input ? colors().focusRing : t.border).bg(t.background)
+        .text_color(t.foreground)))
       .when(!input, (el) => el.child(div().text_color(t.muted).child(`${action.label}: ${task.id}?`)))
       .when(warning, (el) => el.child(div().w_full().whitespace_normal().text_color(t.blocked).child(warning)))
       .child(button("deed-go", input ? "Send" : `Confirm ${action.label.toLowerCase()}`, null,
-        (_e, cx) => view.doDeed({}, cx)))
+        (_e, cx) => view.doDeed({}, cx), false, "primary"))
       .child(cancel()));
   } else {
     out.push(line()
       .when(live, (el) => el.child(button("shell", "Open shell", "Watch the agent and type to it (Enter)",
-        () => openOverlay(shellModal(task.term, card(task).heading, true, view.around(task))))))
+        () => openOverlay(shellModal(task.term, card(task).heading, true, view.around(task))),
+        false, forcing ? "secondary" : "primary")))
       .children(list.map((action) => button(`act-${action.kind}`, action.label, null,
         (_e, cx) => view.startDeed(action, cx), Boolean(deed?.pending))))
       .when(task.pr, (el) => el.child(button("open-pr", "Open PR", task.pr,
@@ -70,9 +78,9 @@ function actions(view, task, live) {
   if (deed?.done) out.push(text(11, t.muted, deed.done));
   if (deed?.error) {
     out.push(text(11, t.blocked, `Failed: ${deed.error}`));
-    if (wantsYes(deed.item, deed.error)) {
+    if (forcing) {
       out.push(line().child(button("deed-force", "Yes, do it anyway", "The push may clear the PR's approval",
-        (_e, cx) => view.doDeed({ force: true }, cx))).child(cancel()));
+        (_e, cx) => view.doDeed({ force: true }, cx), false, "primary")).child(cancel()));
     }
   }
   return out;
@@ -83,7 +91,7 @@ function links(view, label, ids) {
   if (!ids.length) return [];
   return [div().flex().flex_wrap().items_center().gap(6).text_size(11)
     .child(div().text_color(t.muted).child(label))
-    .children(ids.map((id) => button(`to-${label}-${id}`, id, null, (_e, cx) => view.select(id, cx))))];
+    .children(ids.map((id) => button(`to-${label}-${id}`, id, null, (_e, cx) => view.select(id, cx), false, "quiet")))];
 }
 
 function overview(view, node, live) {
@@ -107,25 +115,37 @@ function overview(view, node, live) {
       .child(text(12, t.muted, task.last_handoff_line)));
 }
 
-// The model dropdown beside Review. A pick is for one review only, so the view drops it after.
+// The model dropdown beside Review. A pick is for one review only, so the view drops it after. The trigger is
+// not a button of controls.js: those keep a press to themselves, and the Select has to see it to open.
 function picker(view, options) {
   const t = theme();
+  const p = colors();
   const { menu } = view;
   const items = options.groups.flatMap((g) => g.items ?? [g]);
   const picked = items.find((i) => i.id === menu.pick) ?? items[0];
-  const trigger = div().id("review-model").px(8).py(3).rounded(6).bg(t.surface).border(1)
-    .border_color(t.border).text_color(t.foreground).cursor_pointer()
+  const look = p.button.secondary;
+  const trigger = focusStyle(div().id("review-model"), p).flex().items_center().gap(4).h(TRIGGER_H).px(10).rounded(RADIUS_MD)
+    .border(1).border_color(look.border).bg(look.fill).text_color(look.text).cursor_pointer()
+    .hover((s) => s.bg(look.hover)).active((s) => s.bg(look.pressed))
+    .track_focus(menu.trigger)
     .when(options.error, (el) => el.tooltip(options.error))
-    .child(`${picked.label} ▾`);
+    .child(picked.label)
+    .child(svg(ICONS.chevronDown).size(ICON_SIZE).flex_none().text_color(look.text));
   const row = (item) => {
     const i = items.indexOf(item);
-    return div().id(`model-${i}`).flex_none().px(8).py(3).rounded(4).cursor_pointer()
-      .text_color(t.foreground).when(i === menu.hi, (el) => el.bg(t.surface)).child(item.label)
+    return div().id(`model-${i}`).flex().flex_none().items_center().gap(8).px(8).py(3).rounded(RADIUS_SM)
+      .cursor_pointer().text_color(t.foreground)
+      .when(item === picked, (el) => el.font_weight(600).bg(p.tab.active.fill))
+      .when(i === menu.hi, (el) => el.bg(p.pressed))
+      .when(i !== menu.hi, (el) => el.hover((s) => s.bg(p.hover)))
+      .active((s) => s.bg(p.pressed))
+      .child(item.label)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); view.pickModel(item.id, cx); });
   };
   const list = () => v_flex().id("review-models").track_focus(menu.list).w(240).max_h(280).overflow_y_scroll()
-    .mt(4).p(4).rounded(8).border(1).border_color(t.border).bg(t.popover).text_size(12)
+    .mt(4).p(4).rounded(RADIUS_MD).border(1).border_color(t.border).bg(t.popover).font_family(UI_FONT)
+    .text_size(12)
     .children(options.groups.flatMap((g) => (g.items
       ? [div().flex_none().px(8).pt(6).text_size(11).text_color(t.dim).child(g.cli), ...g.items.map(row)]
       : [row(g)])));
@@ -155,19 +175,39 @@ export function reviewControl(view, task) {
     .child(picker(view, modelOptions(models, error)));
 }
 
+// diffTotals' line, its counts in the code font.
+function totals(view, files) {
+  const [count, counts] = diffTotals(files).split(" · ");
+  return div().flex().gap(4).text_color(theme().muted).child(`${count} ·`)
+    .child(div().font_family(view.codeFont).child(counts));
+}
+
 // What the task produced: its changed files, or with none its handoff.
 function artifact(view, task) {
   const t = theme();
+  const p = colors();
   const key = view.taskKey(task.id);
   const { result, error } = view.artifacts[key] ?? {};
   const files = result?.files ?? [];
   const open = (path) => (_e, cx) => view.openReview(task, path, cx);
-  const file = (f, i) => div().id(`file-${i}`).flex().flex_none().items_center().gap(8).w_full()
-    .cursor_pointer().tooltip(f.old_path ? `${f.old_path} → ${f.path}` : f.path).on_click(open(f.path))
-    .child(div().flex_none().w(60).text_size(11).text_color(t.dim).child(f.status))
-    .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(f.path))
-    .child(div().flex_none().text_size(11).text_color(t.muted)
-      .child(f.binary ? "binary" : `+${f.added} −${f.removed}`));
+  // Enter opens the row, and must not reach the room, where it opens the shell.
+  const file = (f, i) => focusStyle(Button.new(`file-${i}`), p).flex().flex_none().w_full().rounded(RADIUS_SM)
+    .border(1).border_color(`${p.focusRing.slice(0, 7)}00`)
+    .on_click(open(f.path))
+    .child(div().id(`file-${i}-face`).flex().items_center().gap(8).w_full().px(4).py(2).rounded(RADIUS_SM)
+      .cursor_pointer().tooltip(f.old_path ? `${f.old_path} → ${f.path}` : f.path)
+      .hover((s) => s.bg(p.hover)).active((s) => s.bg(p.pressed))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((e, cx) => { cx.stop_propagation(); open(f.path)(e, cx); })
+      .child(div().flex_none().w(60).text_size(11).text_color(t.dim).child(f.status))
+      .child(div().flex_1().min_w(0).truncate().font_family(view.codeFont).text_size(12).line_height("18px")
+        .text_color(t.foreground).child(f.path))
+      .child(div().flex_none().text_size(11).text_color(t.muted)
+        .when(!f.binary, (el) => el.font_family(view.codeFont))
+        .child(f.binary ? "binary" : `+${f.added} −${f.removed}`)));
+  const row = (el, i) => div().flex_none().w_full()
+    .on_key_down((e, cx) => { if (e.key === "enter") cx.stop_propagation(); })
+    .child(file(el, i));
   const asked = view.askError?.key === key ? view.askError.error : null;
   return v_flex().id("artifact").flex_1().min_h(0).gap(8).py(10)
     .child(v_flex().flex_none().gap(8).px(12).text_size(12)
@@ -176,8 +216,9 @@ function artifact(view, task) {
           task.pr_number == null ? "PR" : `PR #${task.pr_number}`, task.pr,
           (_e, cx) => openPr(task.pr, cx), !/^https?:\/\//.test(task.pr))))
         .when(files.length, (el) => el
-          .child(div().text_color(t.muted).child(diffTotals(files)))
-          .child(button("open-review", "Open review", null, open(null)))))
+          .child(totals(view, files))
+          .child(button("open-review", "Open review", null, open(null), false,
+            view.deed?.asking ? "secondary" : "primary"))))
       .when(hasReviewSupport(view.report), (el) => el.child(reviewControl(view, task)))
       .when(asked, (el) => el.child(text(11, t.blocked, `Not sent: ${asked}`)))
       .when(error, (el) => el.child(text(11, t.blocked, `Could not read the changes: ${error}`)))
@@ -187,7 +228,7 @@ function artifact(view, task) {
       .when(result && !files.length && !task.handoff,
         (el) => el.child(text(12, t.muted, "Nothing recorded for this task."))))
     .when(files.length, (el) => el.child(v_flex().id("files").flex_1().min_h(0).overflow_y_scroll()
-      .gap(4).px(12).children(files.map(file))))
+      .gap(2).px(8).children(files.map(row))))
     .when(result && !files.length && task.handoff, (el) => el.child(docBody(view.pane)));
 }
 
@@ -195,17 +236,22 @@ export function inspector(view, node, terminals) {
   const t = theme();
   const { docs } = view.around(node.task);
   const artifacts = hasArtifactTab(view.report, node.task);
-  const tab = (kind, label, onClick) => button(`tab-${kind}`, view.openTab === kind ? `● ${label}` : label, null, onClick);
-  return v_flex().flex_none().w(INSPECTOR).h_full().min_h(0).border_l(1).border_color(t.border)
-    .child(div().flex().flex_none().items_start().gap(8).px(12).pt(10)
-      .child(div().flex_1().min_w(0).child(text(13, t.foreground, card(node.task).heading).font_weight(600)))
-      .child(button("unselect", "✕", "Close (Esc)", (_e, cx) => view.select(null, cx))))
-    .child(div().flex().flex_none().flex_wrap().gap(6).px(12).py(8).text_size(11)
-      .border_b(1).border_color(t.border)
-      .when(artifacts, (el) => el.child(tab("artifact", "Artifact",
-        (_e, cx) => view.showTab({ kind: "artifact" }, cx))))
-      .child(tab("overview", "Overview", (_e, cx) => view.showTab(null, cx)))
-      .children(docs.map((doc) => tab(doc.kind, doc.label, (_e, cx) => view.showTab(doc, cx)))))
+  const pane = (kind, label, onClick) => tab(`tab-${kind}`, label, view.openTab === kind, onClick);
+  // Keyed by task and tab, so a new one starts clear instead of easing out of the last.
+  const body = v_flex().id(`body-${node.id}-${view.openTab}`).flex_1().w_full().min_h(0)
+    .opacity(view.fading ? 0 : 1).transition("opacity", view.fadeMs)
     .child(view.openTab === "overview" ? overview(view, node, isLive(node.task.term, terminals))
       : view.openTab === "artifact" ? artifact(view, node.task) : docBody(view.pane));
+  return v_flex().flex_none().w(INSPECTOR).h_full().min_h(0).border_l(1).border_color(t.border)
+    .font_family(view.uiFont)
+    .child(div().flex().flex_none().items_start().gap(8).px(12).pt(10)
+      .child(div().flex_1().min_w(0).child(text(13, t.foreground, card(node.task).heading).font_weight(600)))
+      .child(iconButton("unselect", ICONS.close, "Close (Esc)", (_e, cx) => view.select(null, cx))))
+    .child(div().flex().flex_none().flex_wrap().gap(6).px(12).py(8).text_size(11)
+      .border_b(1).border_color(t.border)
+      .when(artifacts, (el) => el.child(pane("artifact", "Artifact",
+        (_e, cx) => view.showTab({ kind: "artifact" }, cx))))
+      .child(pane("overview", "Overview", (_e, cx) => view.showTab(null, cx)))
+      .children(docs.map((doc) => pane(doc.kind, doc.label, (_e, cx) => view.showTab(doc, cx)))))
+    .child(body);
 }

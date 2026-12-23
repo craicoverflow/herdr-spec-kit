@@ -6,6 +6,10 @@ import { div } from "gpui-kit";
 import { exec, hc, run, notify, theme, openOverlay, closeOverlay } from "herdr";
 import { deliver, perform, readerModal, UNFOLLOWED } from "./model.js";
 import { act } from "./kit.js";
+import { button } from "./controls.js";
+
+// main.js, inspector.js and changes.js still take it from here, until each is restyled.
+export { button };
 
 // An overlay does not say its terminal has the keyboard until asked, once the terminal is drawn.
 export function focusShell({ term }, cx) {
@@ -13,14 +17,6 @@ export function focusShell({ term }, cx) {
     await cx.sleep(100);
     run("pane.focus", { terminal: term });
   });
-}
-
-export function button(id, label, tooltip, onClick, off = false) {
-  const t = theme();
-  return div().flex_none().when(tooltip, (el) => el.tooltip(tooltip))
-    .child(div().id(id).px(10).py(3).rounded(6).bg(t.surface).border(1).border_color(t.border)
-      .text_color(off ? t.dim : t.foreground).disabled(off).child(label)
-      .when(!off, (el) => el.cursor_pointer().on_click(onClick)));
 }
 
 // Runs the action's hsk command on the run's machine, once per modal.

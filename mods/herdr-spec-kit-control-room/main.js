@@ -22,7 +22,7 @@ import { v_flex, InputState, Input } from "gpui-base";
 import { fps_monitor } from "gpui-fps";
 import {
   hc, readTextFile, window as appWindow, checking, theme, settings, fonts, panes, focused,
-  spaces, terminals, props, shared, setShared, openOverlay, closeOverlay, pickFolder, notify, run as command,
+  spaces, terminals, props, shared, setShared, openOverlay, closeOverlay, pickFolder, notify, run as command, exec,
 } from "herdr";
 import {
   MOD, graph, diff, matchRun, timeAgo, tabShown, hold, heldFlags, recount, costsAt, crossfade,
@@ -46,6 +46,7 @@ import { inspector } from "./inspector.js";
 import {
   changesModal, initScreen, loadFixture, measureScroll, pollScreen, screenView,
 } from "./changes.js";
+import { UI_FONT, codeFont, durations, parseReduceMotion } from "./style.js";
 
 const EVERY = 2000;
 const COMMENTS = `${MOD}.comments`; // the unsent comments and dropped findings, kept by Herdr
@@ -116,7 +117,14 @@ export default class ControlRoom extends View {
   init(_props, cx) {
     // A tab's props come from props(), not from init's argument.
     const given = props() ?? {};
-    this.font = fonts().includes("IBM Plex Mono") ? "IBM Plex Mono" : settings().font_family;
+    this.installed = fonts(); // listed once: it is not free
+    this.font = this.installed.includes("IBM Plex Mono") ? "IBM Plex Mono" : settings().font_family;
+    // Before the early returns: every copy of the mod draws with these.
+    this.uiFont = UI_FONT;
+    this.codeFont = codeFont(settings(), this.installed);
+    this.shown = null; // the inspector's task and tab, as last drawn
+    this.fading = false; // its body is drawn clear, to fade in
+    this.initMotion(given.reduce_motion, cx);
     const review = given.changes || given.changes_fixture;
     this.part = given.bar || given.reader || review ? given : null; // a modal's part
     if (review) return this.initChanges(given, cx);
@@ -192,6 +200,21 @@ export default class ControlRoom extends View {
     this.follow();
     cx.timer.every(EVERY, (cx) => this.poll(cx));
     this.poll(cx);
+  }
+
+  // Nothing animates until macOS has said whether Reduce Motion is on. `given` is the {reduce_motion} prop.
+  initMotion(given, cx) {
+    this.reduceMotion = typeof given === "boolean" ? given : true;
+    if (typeof given === "boolean" || checking()) return;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("defaults", ["read", "com.apple.universalaccess", "reduceMotion"]);
+        this.reduceMotion = r.code === 0 && parseReduceMotion(r.stdout);
+      } catch {
+        this.reduceMotion = false;
+      }
+      cx.notify();
+    });
   }
 
   // What a task's artifact and its review need, in the room and on the review screen.
@@ -518,7 +541,26 @@ export default class ControlRoom extends View {
     else if (doc) this.showTab(doc, cx);
     const box = id && this.scene?.placed?.boxes[id];
     if (box && this.manual) this.manual = reveal(this.manual, box, this.size);
+    this.fade(cx);
     this.redraw(cx);
+  }
+
+  // Draws the inspector's body clear once when its task or tab has changed: a transition eases later changes
+  // only. Safe to call at any time.
+  fade(cx) {
+    const now = this.selected ? `${this.selected}|${this.openTab}` : null;
+    if (now === this.shown) return;
+    this.shown = now;
+    const token = (this.faded ?? 0) + 1;
+    this.faded = token;
+    this.fading = Boolean(now) && !this.reduceMotion;
+    if (!this.fading) return;
+    cx.spawn(async (cx) => {
+      await cx.sleep(50);
+      if (this.faded !== token) return; // another is fading in by now
+      this.fading = false;
+      cx.notify();
+    });
   }
 
   showTab(doc, cx) {
@@ -529,6 +571,7 @@ export default class ControlRoom extends View {
       if (entry?.error) entry.stamp = null; // opening the tab again reads again
       this.loadArtifact(cx);
     } else if (doc) openDoc(this.pane, doc, this.machine, cx);
+    this.fade(cx);
     cx.notify();
   }
 
@@ -866,6 +909,7 @@ export default class ControlRoom extends View {
     this.counting = Object.keys(costs).length > 0;
     this.ticking = Boolean(placed) && g.nodes.some((n) => n.task.status === "running");
     this.loadArtifact(cx);
+    this.fade(cx); // a new report can move the tab
     if (this.expire) {
       this.expire = false;
       cx.timer.after(FLAG_MS, (cx) => this.refresh(cx));
@@ -1323,6 +1367,8 @@ export default class ControlRoom extends View {
   }
 
   render(cx) {
+    this.codeFont = codeFont(settings(), this.installed); // Herdr's font may have changed
+    this.fadeMs = durations(this.reduceMotion).fade;
     if (this.part?.bar) return shellBar(this);
     if (this.screen) return screenView(this, this.font);
     if (this.part) return reader(this, this.font);
