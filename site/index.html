@@ -2533,8 +2533,8 @@ footer {
       name: 'Serial Run',
       cmd: ':run · :build',
       title: 'Ephemeral sub-agents in isolated Herdr worktrees',
-      desc: 'The coordinator starts `hsk drive`, a loop with no model in it: each `hsk tick` takes one step, and the coordinator wakes only when there is something to tell you, once for each thing. A worker that goes silent gets one nudge, then triage. Before first dispatch, `tasks.py repos` checks Claude Code folder trust. Each task runs serially in `~/.herdr/worktrees/<repo>/<branch>` as an `hc run --parent --no-notify` child. Worker groups (`W1`) reuse the live agent while context stays under 40% (<65k tokens on Haiku), following `build`: thin slices, tests first, clean tree, ≤15-line handoff via `hsk finish`.',
-      facts: [['Worker cache', '5m TTL (1.25× write)'], ['Worker tools', '7 lean tools (~11k tok)'], ['Carry limit', '<40% ctx (<65k Haiku)']],
+      desc: 'The coordinator starts `hsk drive`, a loop with no model in it: each `hsk tick` takes one step, and the coordinator wakes only when there is something to tell you, once for each thing. A worker that goes silent gets one nudge, then triage. Before first dispatch, `tasks.py repos` checks Claude Code folder trust. Each task runs serially in `~/.herdr/worktrees/<repo>/<branch>` as an `hc run --parent --no-notify` child. Worker groups (`W1`) reuse the live agent while its cache is warm and context stays under 40% (<65k tokens on Haiku), following `build`: thin slices, tests first, clean tree, ≤15-line handoff via `hsk finish`.',
+      facts: [['Worker cache', '5m TTL (1.25× write)'], ['Worker tools', '7 lean tools (~11k tok)'], ['Carry limit', '<40% ctx (<65k Haiku), warm cache']],
       ioHead: 'Worker report marker contract',
       ioBody: `worker      ──▶ python3 "$HSK" finish plans/API-142-tasks.md T1 --status done < T1.md\nhsk finish  ──▶ checks clean git tree & ≤15 lines → writes .T1.report\nhsk drive   ──▶ settles it in code: runs the cmd gate, then the next step\ncoordinator ──▶ wakes to tell you: relays the say line word for word`
     },
@@ -2586,7 +2586,7 @@ footer {
     { name: 'spec', group: 'step1', step: 'Step 1', meta: 'opus:medium · 1h', desc: 'The front door, for a vague ask too. Dispatches one spec agent to interview you at the depth you pick, one question at a time or in rounds, write the spec (including how you will know it worked live), and run up to two review rounds. Approved only on your explicit yes.' },
     { name: 'plan', group: 'step2', step: 'Step 2', meta: 'sonnet:high · 1h', desc: 'Writes a thin plan, linted tasks file, and one stand-alone brief per task (plus optional outside-repo test baseline). Asks who may merge each PR and proposes a check card to verify each one live. Dispatches no task.' },
     { name: 'run', group: 'step3', step: 'Step 3', meta: 'coordinator', desc: 'Runs in whichever agent and model you are using (warns once if heavy, never blocks). A relay: starts `hsk drive`, which dispatches each task serially as an ephemeral sub-agent, runs gates and the retry/triage ladder, watches PRs, merges, and verifies with no model in the loop, then tells you word for word what needs you. Say “Move T5 before T3.” to change the order or a dependency of tasks that have not started.' },
-    { name: 'build', group: 'step3', step: 'Step 3', meta: 'worker contract', desc: 'What each task worker follows inside its worktree: thin slices, tests first, clean working tree, then a concise handoff note and a result with evidence for each acceptance criterion, via hsk finish.' },
+    { name: 'build', group: 'step3', step: 'Step 3', meta: 'worker contract', desc: 'What each task worker follows inside its worktree: thin slices, tests first, full suites and builds through hsk long so the prompt cache stays warm, clean working tree, then a concise handoff note and a result with evidence for each acceptance criterion, via hsk finish.' },
     { name: 'review', group: 'any', step: 'Used by spec & plan', meta: 'no edit tools · 5m', desc: 'Not a step you run: the mode the spec agent and the planner use for a fresh-context review of a spec or plan (round 1 of a plan also checks task tier sizing). Blockers and suggestions; never edits.' },
     { name: 'idea-refine', group: 'any', step: 'Any phase', meta: 'MIT · agent-skills', desc: 'Refines a vague idea through divergent and convergent thinking in whatever agent and model you are using (sub-agent relay is opt-in). Adapted from Addy Osmani’s agent-skills.' },
     { name: 'config', group: 'any', step: 'Any phase', meta: 'config.toml', desc: 'Edits local ~/.config/herdr-spec-kit/config.toml: one cost preset (lean, balanced, quality), tier models, coordinator/planner/spec model and effort, reviewer argv, lean flags, check-card KB, and timeouts — guided or key = value.' }
@@ -3189,10 +3189,10 @@ footer {
       summary: 'Holds the kit’s operational mechanics so no LLM follows a fragile prose recipe or parses config.toml. Builds role-specific lean argv flags, registers sessions, dispatches workers, runs the retry ladder, and freezes phase approvals.',
       bullets: [
         'Injects CLAUDE_CODE_PROMPT_CACHE_TTL (1h or 5m), role --tools lists, and experimental Code Mode flags.',
-        'Handles fresh worker starts, warm worker-group hand-overs (<40% ctx), and claude --resume --effort raises.',
+        'Handles fresh worker starts, warm worker-group hand-overs (<40% ctx, cold cache clears), and claude --resume --effort raises.',
         'Exit codes: 0 ok, 1 usage/refused step, 2 bad config, 3 agent or gate failure (with compact JSON on stdout).'
       ],
-      extra: 'Subcommands: dispatch · wait · settle · triage · answer · watch · on-ready · pr-rule · fix · merge · tick · drive · pause · stop · escalate · resume · report · runs · diff · agent · approve · size · cost · coordinator · mod',
+      extra: 'Subcommands: dispatch · wait · settle · triage · answer · watch · on-ready · pr-rule · fix · merge · tick · drive · pause · stop · escalate · resume · report · runs · diff · agent · approve · size · cost · coordinator · mod · long',
       samples: [
         {
           label: 'dispatch',

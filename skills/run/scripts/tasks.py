@@ -2676,18 +2676,20 @@ def cmd_verify(tf, tid, timeout, phase="after"):
 
 # Dollars per 1M tokens (input, output), the long-prompt rate where there is one, and the cache-read
 # multiplier of the input price. Checked against platform.claude.com/docs/en/about-claude/pricing on
-# 2026-12-08; matches skills/run/cost-guidance.md. Longest prefix wins. Writes cost 1.25x input (5 min)
-# and 2x (1 hour) on every model. Reads cost 0.05x on Opus 5.5 and Sonnet 5.5, 0.025x on Fable and
-# Mythos 5.1 and 5.2, and 0.1x on every other model. Haiku 5.5 is dearer for a request whose prompt
+# 2026-12-23; matches skills/run/cost-guidance.md. Longest prefix wins. Writes cost 1.25x input (5 min)
+# and 2x (1 hour) on every model. Reads cost 0.05x on Opus 5.6, Opus 5.5, Sonnet 5.6 and Sonnet 5.5,
+# 0.025x on Fable and Mythos 5.1 and 5.2, and 0.1x on every other model. Haiku 5.5 is dearer for a request whose prompt
 # exceeds 100k tokens, reads and writes included.
-PRICES_DATE = "2026-12-08"
+PRICES_DATE = "2026-12-23"
 PRICES = (
     ("claude-haiku-5-5", (0.10, 0.50), (0.50, 2.50), 0.1),
     ("claude-haiku-4-5", (1.0, 5.0), None, 0.1),
+    ("claude-sonnet-5-6", (2.0, 10.0), None, 0.05),
     ("claude-sonnet-5-5", (2.0, 10.0), None, 0.05),
     ("claude-sonnet-5", (2.0, 10.0), None, 0.1),
     ("claude-sonnet-4-6", (3.0, 15.0), None, 0.1),
     ("claude-sonnet-4-5", (3.0, 15.0), None, 0.1),
+    ("claude-opus-5-6", (4.0, 20.0), None, 0.05),
     ("claude-opus-5-5", (4.0, 20.0), None, 0.05),
     ("claude-opus-5", (5.0, 25.0), None, 0.1),
     ("claude-opus-4-8", (5.0, 25.0), None, 0.1),

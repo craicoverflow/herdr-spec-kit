@@ -69,8 +69,9 @@ list, so its cached prefix still matches.
 Each Claude agent also starts with `CLAUDE_CODE_PROMPT_CACHE_TTL`, on every login: `1h` for the spec agent,
 the idea agent and the planner, which wait on you or on a review round, and `5m` for workers, reviewers and
 triage, which in the 0.10.0 run never waited more than about 3 minutes between requests. A 1-hour write
-costs 2x input and a 5-minute one 1.25x. `[cache] <role>` changes one role, for example `worker = "1h"` in a
-repo whose gates take longer than 5 minutes.
+costs 2x input and a 5-minute one 1.25x. `[cache] <role>` changes one role. If your repo's gate takes more than
+about 4 minutes, you may set `[cache] worker = "1h"` in your own machine-local config. Gate length belongs to each
+person's repos, so the kit sets nothing for them and does not guess.
 
 `hsk cost` shows, per role, the waits over 5 minutes between two requests, the cache tokens written on the
 request after each, and the longest wait. A wait is timed from when one request was sent to when the next was:
@@ -136,13 +137,15 @@ No `/effort` is ever sent to an agent: it saves the level as the person's defaul
    Workers, triage, `tasks gate` and `tasks reset` run in that worktree. Git refusing blocks the task;
    nothing is stashed or reset.
 2. **Hand-over** when the group's agent is alive, owned by this coordinator and using the same Code
-   Mode choice as the next task: warm repo context carries over by default while the latest session's
+   Mode choice as the next task: the context is cleared when the worker's prompt cache is cold (the last
+   request in the latest session's transcript is older than `[cache] worker`, 5 minutes by default; no
+   transcript or request counts as warm). Else warm repo context carries over by default while the latest session's
    status-line record stays below `[workers] carry_max_pct` (default `40`%) and, on Haiku, below
    `[workers] carry_max_tokens` (default `65000`), or there is no record. Lower `carry_max_pct` if Claude
    Code's `autoCompactWindow` would compact the session earlier than 40% (for example, a 300k
    `autoCompactWindow` on a 1M window compacts at 30%, so `carry_max_pct = 25` clears at a task boundary
-   instead of compacting mid-task). Above that threshold—or
-   when the next task has `clear`—the context is cleared (`carry` forces carry-over regardless). At
+   instead of compacting mid-task). Above that threshold, or
+   when the next task has `clear`, the context is cleared too (`carry` forces carry-over regardless). At
    the same effort, `hsk` keeps the live terminal, sends `/clear` only when clearing (without
    `HC_TERMINAL_ID`, so `hc send` does not wrap it; probe V1), and sends the "Next task" message.
    Across an effort change while carrying (with a transcript on disk), `hsk` ends the terminal and
@@ -161,6 +164,17 @@ No `/effort` is ever sent to an agent: it saves the level as the person's defaul
 
 The first message names the build skill, the brief, the branch, the task id, the spec, plan and
 tasks paths, the coordinator and, if the repo has `ask` rules, "Avoid commands matching: ...".
+
+## hsk long
+
+A worker's prompt cache lives 5 minutes, so one blocking test or build run longer than that makes the
+next request write its whole context again. `hsk long -- <cmd>` runs the command detached, in the
+current folder, with both outputs in one log, and returns within 240 seconds: `finished` (the exit
+code, the log and its last 40 lines; hsk exits 3 if the command failed) or `running`, and then the
+worker makes the same call again. A finished result is handed over once. `hsk long --stop` ends the
+agent's jobs and drops results not handed over. The job ends with its worker (its `claude` process,
+else its terminal). `hsk finish --status done` refuses while a job runs; `--status blocked` ends it.
+State and logs are in `$XDG_STATE_HOME/herdr-spec-kit/long/`.
 
 ## hsk wait
 
