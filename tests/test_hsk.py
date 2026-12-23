@@ -929,6 +929,19 @@ class Cost(unittest.TestCase):
         self.assertIn("at API list price", txt)
         self.assertIn("+ code-review on agent (m-low), billed by Cursor", txt)
 
+    def test_the_5_6_models_have_their_own_rates(self):
+        spec = self.start("spec")
+        self.e.transcript(spec, [entry("s1", "2026-12-23T10:00:00Z", model="claude-sonnet-5-6"),
+                                 entry("o1", "2026-12-23T10:01:00Z", model="claude-opus-5-6")])
+        code, out, err = self.e.hsk("cost", "a")
+        self.assertEqual(code, 0, err)
+        role = {r["role"]: r for r in out["roles"]}["spec"]
+        # entry(): 1000 read, 100 written for an hour, 10 out
+        sonnet = (1000 * 2 * 0.05 + 100 * 2 * 2 + 10 * 10) / 1e6
+        opus = (1000 * 4 * 0.05 + 100 * 4 * 2 + 10 * 20) / 1e6
+        self.assertAlmostEqual(role["dollars"], sonnet + opus, 4)
+        self.assertEqual((role.get("unpriced_models") or [], out["unpriced"]), ([], []))
+
     def test_code_mode_inner_calls_are_not_requests(self):
         w = self.start("worker", model="haiku")
         synthetic = json.loads(entry("s1", "2026-12-08T10:00:01Z", out=0, model="<synthetic>", read=0, w1=0))

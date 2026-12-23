@@ -3,18 +3,33 @@
 Run from the repo root: python3 -m unittest discover -s tests -v
 """
 
+import datetime
 import json
 import os
+import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_hsk import Env, write  # noqa: E402
+from test_hsk import HSK, Env, entry, write  # noqa: E402
 
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_hc.py")
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills", "run", "scripts")
+sys.path.insert(1, SCRIPTS)
+import hcio  # noqa: E402
+import hsk  # noqa: E402
+
+
+def wait_for(test, check, seconds=15):
+    end = time.time() + seconds
+    while not check():
+        test.assertLess(time.time(), end, "timed out")
+        time.sleep(0.05)
 
 
 def run(argv, env):
@@ -178,12 +193,49 @@ class Run(unittest.TestCase):
                    + list(extra) + [{"on": "run", "name": "^t2-", "status": "working"}])
         session = self.hsk("dispatch", self.tasks, "T1")["session"]
         if transcript:
-            self.e.transcript(session, ['{"type": "user"}'])
+            self.e.transcript(session, ['{"type": "user"}'] if transcript is True else transcript)
         if record:
             write(os.path.join(self.e.state, "herdr-spec-kit", "sessions", session + ".json"), json.dumps(record))
         self.hsk("wait", self.tasks, "T1")
         self.hsk("settle", self.tasks, "T1")
         return session, self.hsk("dispatch", self.tasks, "T2")
+
+    @staticmethod
+    def asked(minutes):
+        """A transcript whose one request was sent that many minutes ago."""
+        at = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes)
+        return [entry("r1", at.isoformat())]
+
+    SMALL = {"model": "Sonnet 5.5", "context_pct": 10, "context_tokens": 20000}
+
+    def test_handover_cold_cache_clears(self):
+        for record in (self.SMALL, None):
+            with self.subTest(record=record):
+                self.setUp()
+                _, out = self.hand_over(record=record, transcript=self.asked(6))
+                self.assertEqual((out["cleared"], out.get("clear_why")), (True, "cache cold: idle 6m > 5m"))
+                self.assertEqual(self.raw_sends(), ["/clear"])
+
+    def test_handover_cold_cache_keeps_with_carry(self):
+        _, out = self.hand_over(flag="carry", record=self.SMALL, transcript=self.asked(6))
+        self.assertFalse(out["cleared"])
+        self.assertEqual(self.raw_sends(), [])
+
+    def test_handover_warm_cache_keeps_context(self):
+        for transcript in (self.asked(4), True):
+            with self.subTest(transcript=transcript):
+                self.setUp()
+                _, out = self.hand_over(record=self.SMALL, transcript=transcript)
+                self.assertFalse(out["cleared"])
+                self.assertEqual(self.raw_sends(), [])
+
+    def test_handover_cold_cache_follows_the_configured_ttl(self):
+        for minutes, cleared in ((6, False), (61, True)):
+            with self.subTest(minutes=minutes):
+                self.setUp()
+                self.e.config('[cache]\nworker = "1h"\n')
+                _, out = self.hand_over(record=self.SMALL, transcript=self.asked(minutes))
+                self.assertEqual(out["cleared"], cleared, out)
 
     def raw_sends(self):
         return [x["text"] for x in self.state().get("sent", []) if x["raw"]]
@@ -950,6 +1002,253 @@ class Run(unittest.TestCase):
         settle2 = self.hsk("settle", self.tasks, "T2")
         self.assertEqual((settle2["event"], settle2["restored"], settle2["worktree"]), ("waiting", None, wt2))
         self.assertTrue(os.path.isdir(wt2))
+
+
+class Long(unittest.TestCase):
+    """`hsk long`: a slow command runs detached, and each call returns within one slice."""
+
+    def setUp(self):
+        self.e = Env(self)
+        # Long enough that a fast command finishes in one call; the tests of `running` shorten it.
+        self.e.env.update(HSK_LONG_SLICE="20", HSK_BUSY="w1")
+        self.work = os.path.join(self.e.root, "work")
+        os.makedirs(self.work)
+        # Runs before Env's rmtree, so no job outlives its test.
+        self.addCleanup(self.e.hsk, "long", "--stop")
+
+    def long(self, *cmd):
+        t0 = time.time()
+        p = subprocess.run([sys.executable, HSK, "long", "--"] + list(cmd), capture_output=True, text=True,
+                           env=self.e.env, cwd=self.work, timeout=30)
+        self.took = time.time() - t0
+        self.assertTrue(p.stdout, p.stderr)
+        return p.returncode, json.loads(p.stdout)
+
+    def until_finished(self, *cmd):
+        calls = []
+        while True:
+            code, out = self.long(*cmd)
+            calls.append(out)
+            if out["event"] == "finished":
+                return code, out, calls
+            self.assertEqual(code, 0)
+            self.assertLess(len(calls), 20)
+
+    def read(self, path):
+        with open(path) as f:
+            return f.read().splitlines()
+
+    def test_fast_command(self):
+        code, out = self.long("echo one; echo two >&2")
+        self.assertEqual((code, out["event"], out["exit"], out["tail"]), (0, "finished", 0, ["one", "two"]))
+        self.assertEqual(self.read(out["log"]), ["one", "two"])
+        self.assertIn("started", out)
+
+    def test_several_arguments_are_one_command(self):
+        _, out = self.long("printf", "%s|", "a b", "c")
+        self.assertEqual(out["tail"], ["a b|c|"])
+
+    def test_failing_command(self):
+        code, out = self.long("seq 50; exit 7")
+        self.assertEqual((code, out["event"], out["exit"]), (3, "finished", 7))
+        self.assertEqual(out["tail"], [str(n) for n in range(11, 51)])
+        self.assertEqual(len(self.read(out["log"])), 50)
+
+    def test_a_command_that_outlives_two_slices_starts_once(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
+        cmd = "echo start >> starts; for i in 1 2 3 4 5 6; do echo $i; sleep 0.45; done"
+        code, out, calls = self.until_finished(cmd)
+        self.assertGreaterEqual(len(calls), 3)
+        first = calls[0]
+        self.assertEqual(first["event"], "running")
+        self.assertIn("call again: python3 ", first["next"])
+        self.assertIn(" long -- ", first["next"])
+        self.assertEqual((first["started"], first["log"]), (out["started"], out["log"]))
+        self.assertEqual((code, out["exit"]), (0, 0))
+        self.assertEqual(self.read(out["log"]), ["1", "2", "3", "4", "5", "6"])
+        self.assertEqual(self.read(os.path.join(self.work, "starts")), ["start"])
+
+    def test_the_call_after_a_hand_over_runs_again(self):
+        _, one = self.long("echo start >> starts")
+        _, two = self.long("echo start >> starts")
+        self.assertNotEqual(one["log"], two["log"])
+        self.assertTrue(os.path.exists(one["log"]))
+        self.assertEqual(len(self.read(os.path.join(self.work, "starts"))), 2)
+
+    def test_a_cut_short_call_loses_nothing(self):
+        cmd = "echo start >> starts; sleep 2; echo done"
+        env = dict(self.e.env, HSK_LONG_SLICE="20")
+        p = subprocess.Popen([sys.executable, HSK, "long", "--", cmd], env=env, cwd=self.work,
+                             stdout=subprocess.DEVNULL, start_new_session=True)
+        starts = os.path.join(self.work, "starts")
+        wait_for(self, lambda: os.path.exists(starts))
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        _, out, _ = self.until_finished(cmd)
+        self.assertEqual(out["tail"], ["done"])
+        self.assertEqual(self.read(starts), ["start"])
+
+    def test_two_calls_at_once_start_one_run(self):
+        cmd = "echo start >> starts; sleep 0.5"
+        argv = [sys.executable, HSK, "long", "--", cmd]
+        env = dict(self.e.env, HSK_LONG_SLICE="20")
+        ps = [subprocess.Popen(argv, env=env, cwd=self.work, stdout=subprocess.PIPE, text=True) for _ in range(2)]
+        outs = [json.loads(p.communicate(timeout=30)[0]) for p in ps]
+        self.assertEqual([o["event"] for o in outs], ["finished", "finished"])
+        self.assertEqual(self.read(os.path.join(self.work, "starts")), ["start"])
+
+    CHILD = "sleep 60 & echo $! > child; echo $$ > shell; echo start >> starts; wait"
+
+    def pids(self):
+        files = [os.path.join(self.work, n) for n in ("shell", "child", "starts")]
+        wait_for(self, lambda: all(os.path.exists(f) and self.read(f) for f in files))
+        return [int(self.read(f)[0]) for f in files[:2]]
+
+    @staticmethod
+    def gone(pid):
+        """Whether the process has ended; one its new parent has not collected yet counts."""
+        try:
+            with open("/proc/%d/stat" % pid) as f:
+                return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+        except OSError:
+            return not hcio.pid_alive(pid)
+
+    def test_the_command_ends_when_its_agent_goes(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
+        # A shell whose process name is `claude`, as agent_pid() looks for; `read` keeps it from
+        # exec-ing its last command.
+        claude = os.path.join(self.e.root, "agent", "claude")
+        os.makedirs(os.path.dirname(claude))
+        os.symlink(shutil.which("bash"), claude)
+        call = shlex.join([sys.executable, HSK, "long", "--", self.CHILD])
+        agent = subprocess.Popen([claude, "-c", call + "; read _"], env=self.e.env, cwd=self.work,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(agent.wait)
+        self.addCleanup(agent.kill)
+        self.addCleanup(agent.stdin.close)
+        self.addCleanup(agent.stdout.close)
+        self.assertEqual(json.loads(agent.stdout.readline())["event"], "running")
+        pids = self.pids()
+        self.assertFalse(any(self.gone(p) for p in pids))
+        agent.kill()
+        agent.wait()
+        wait_for(self, lambda: all(self.gone(p) for p in pids))
+        # The killed run is no result: the same command starts again.
+        time.sleep(0.3)
+        _, out = self.long(self.CHILD)
+        self.assertEqual(out["event"], "running")
+        wait_for(self, lambda: len(self.read(os.path.join(self.work, "starts"))) == 2)
+
+    def test_with_no_claude_ancestor_the_command_ends_with_its_terminal(self):
+        fake = os.path.join(self.e.root, "fake.json")
+        live = {"name": "w", "state": "live", "status": "working", "turn": 0}
+        write(fake, json.dumps({"terminals": {"t5": live}, "rules": [], "me": "t0"}))
+        # The fake calls the caller's own terminal live whatever its state, so hide whose call it is.
+        write(os.path.join(self.e.bin, "hc"), '#!/bin/sh\nunset HC_TERMINAL_ID\nexec %s %s "$@"\n'
+              % (shlex.quote(sys.executable), shlex.quote(FAKE)), 0o755)
+        env = dict(self.e.env, HC_TERMINAL_ID="t5", FAKE_HC_STATE=fake)
+        # In-process: a suite run under Claude Code always has a real `claude` ancestor.
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(hsk, "agent_pid", return_value=None):
+            folder = os.path.join(hsk.long_dir(), "job")
+            here = os.getcwd()
+            os.chdir(self.work)
+            try:
+                job = hsk.start_job(folder, self.CHILD, "again")
+            finally:
+                os.chdir(here)
+        self.assertEqual(job["watch"], {"term": "t5"})
+        pids = self.pids()
+        time.sleep(hsk.LONG_CHECK * (hsk.LONG_MISSES + 1))
+        self.assertFalse(any(self.gone(p) for p in pids))  # a live terminal keeps it
+        write(fake, json.dumps({"terminals": {}, "rules": [], "me": "t0"}))
+        wait_for(self, lambda: all(self.gone(p) for p in pids), 30)
+
+    def test_output_still_being_written_when_the_shell_exits_reaches_the_log(self):
+        _, out = self.long("echo hi > >(sleep 0.3; cat)")
+        self.assertEqual(out["tail"], ["hi"])
+
+    def test_a_dead_supervisor_is_a_failed_job_not_a_running_one(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
+        _, out = self.long(self.CHILD)
+        pids = self.pids()
+        with open(os.path.join(os.path.dirname(out["log"]), "job.json")) as f:
+            sup = json.load(f)["sup"]
+        os.kill(sup, signal.SIGKILL)
+        wait_for(self, lambda: self.gone(sup))
+        time.sleep(0.3)
+        code, out = self.long(self.CHILD)
+        self.assertEqual((code, out["event"], out["exit"]), (3, "finished", 1))
+        self.assertIn("supervisor", out["error"])
+        wait_for(self, lambda: all(self.gone(p) for p in pids))
+
+    def test_stop_ends_a_running_job(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
+        _, first = self.long(self.CHILD)
+        pids = self.pids()
+        code, out, err = self.e.hsk("long", "--stop")
+        self.assertEqual((code, out), (0, {"ok": True, "stopped": 1, "dropped": 0}), err)
+        self.assertTrue(all(self.gone(p) for p in pids))  # --stop returns only once they are
+        _, out = self.long(self.CHILD)
+        self.assertEqual(out["event"], "running")
+        self.assertNotEqual(out["log"], first["log"])
+
+    def test_stop_drops_a_result_never_handed_over(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
+        cmd = "echo start >> starts; sleep 1.5"
+        _, first = self.long(cmd)
+        self.assertEqual(first["event"], "running")
+        wait_for(self, lambda: any(f.endswith(".result") for f in os.listdir(os.path.dirname(first["log"]))))
+        _, out, _ = self.e.hsk("long", "--stop")
+        self.assertEqual(out, {"ok": True, "stopped": 0, "dropped": 1})
+        _, again = self.long(cmd)
+        self.assertEqual(again["event"], "running")
+        self.assertEqual(len(self.read(os.path.join(self.work, "starts"))), 2)
+
+    def test_stop_takes_no_command(self):
+        code, _, err = self.e.hsk("long", "--stop", "--", "true")
+        self.assertEqual(code, 1)
+        self.assertIn("no command", err)
+
+    def finish(self, status):
+        tasks = os.path.join(self.e.root, "plans", "p-tasks.md")
+        write(tasks, HEADER + "- [ ] [[p-briefs/T1]] · T1 · one · repo . · tier haiku · effort low · gate cmd:true · "
+              "status running\n")
+        write(os.path.join(self.e.root, "plans", "p-briefs", "T1.md"), BRIEF.format(n=1, first=1))
+        return self.e.hsk("finish", tasks, "T1", "--status", status,
+                          stdin=DONE.format(n=1).replace("done", status))
+
+    def test_finish_done_refuses_while_a_job_runs(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
+        self.long(self.CHILD)
+        pids = self.pids()
+        code, _, err = self.finish("done")
+        self.assertEqual(code, 1)
+        self.assertIn("still running", err)
+        self.assertIn("sleep 60", err)
+        self.assertIn("hsk long --stop", err)
+        self.assertFalse(any(self.gone(p) for p in pids))
+        self.assertFalse(os.path.exists(os.path.join(self.e.root, "plans", "p-handoffs", "T1.md")))
+
+    def test_finish_blocked_ends_the_job(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
+        self.long(self.CHILD)
+        pids = self.pids()
+        code, _, err = self.finish("blocked")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(all(self.gone(p) for p in pids))
+
+    def test_finish_drops_results_never_handed_over(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
+        _, first = self.long("sleep 1.5")
+        wait_for(self, lambda: any(f.endswith(".result") for f in os.listdir(os.path.dirname(first["log"]))))
+        code, _, err = self.finish("done")
+        self.assertEqual(code, 0, err)
+        _, again = self.long("sleep 1.5")
+        self.assertEqual(again["event"], "running")
+
+    def test_the_default_slice_returns_within_240_seconds(self):
+        self.assertGreater(hsk.LONG_MARGIN, 0)
+        self.assertLessEqual(hsk.LONG_SLICE + hsk.LONG_MARGIN, 240)
 
 
 class AgentOverrides(unittest.TestCase):

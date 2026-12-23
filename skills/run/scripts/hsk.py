@@ -19,6 +19,8 @@ the only reader and writer of the tasks file; hsk imports it. Standard library o
     hsk diff <tasks-file> T<n>                      what one task changed; read-only
     hsk diff <tasks-file> T<n> --files              every file it, or its PR, changes, with line counts
     hsk diff <tasks-file> T<n> --path <p> --base <sha> --head <sha>  the patch of one of those files
+    hsk long -- <cmd>                               run a slow command detached; call again while it says running
+    hsk long --stop                                 end this agent's jobs and drop results never handed over
     hsk watch <tasks-file> [--once]                 poll waiting PRs (no tokens) until an event needs the coordinator
     hsk pr-rule <tasks-file> T<n>                   run the pr.md rule once, in a fresh agent, on a green PR
     hsk fix <tasks-file> T<n> [--yes] [--note <text> | --request <text>]  one fix or person-requested change round on a PR
@@ -33,6 +35,7 @@ Exit codes: 0 ok, 1 usage or a refused step, 2 bad config, 3 the agent or gate f
 
 import argparse
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import io
@@ -741,15 +744,42 @@ def latest_session_state(session):
     return tasks.read_json(os.path.join(state, "sessions", latest + ".json"))
 
 
+def last_request(session):
+    """When the latest session in `session`'s `/clear` chain last sent a request, or None: no transcript,
+    or no request in it. Subagent transcripts have caches of their own."""
+    if not session:
+        return None
+    path = tasks.find_transcript(tasks.session_chain(session)[-1])
+    if not path:
+        return None
+    return max((sent for _, _, _, sent in ledger.file_requests(path) if sent), default=None)
+
+
+def cold_cache(last, cfg=None, now=None):
+    """Why the worker's prompt cache is cold at `now`, `last` being its last request; None while it is
+    warm, or when `last` is unknown."""
+    if last is None:
+        return None
+    ttl = cfg.cache_ttl("worker") if cfg is not None else kitconfig.DEFAULTS["cache"]["worker"]
+    limit = {"5m": 5, "1h": 60}[ttl]
+    idle = ((now or datetime.datetime.now(datetime.timezone.utc)) - last).total_seconds()
+    if idle <= limit * 60:
+        return None
+    return "cache cold: idle %dm > %dm" % (idle // 60, limit)
+
+
 def should_carry(o, tier, session, cfg=None):
     """(carry, why_cleared) for the next task in a worker group. Context carries over by default while
-    below [workers] carry_max_pct (and carry_max_tokens on Haiku); `clear` forces a fresh context and
-    `carry` forces carry-over."""
+    the worker's prompt cache is warm and below [workers] carry_max_pct (and carry_max_tokens on Haiku);
+    `clear` forces a fresh context and `carry` forces carry-over."""
     max_pct, max_tokens = cfg.carry_limits() if cfg is not None else (CARRY_MAX_PCT, HAIKU_CARRY_MAX_TOKENS)
     if o.get("clear"):
         return False, "clear flag"
     if o.get("carry"):
         return True, None
+    cold = cold_cache(last_request(session), cfg)
+    if cold:
+        return False, cold
     rec = latest_session_state(session)
     if not rec:
         return True, None
@@ -1453,6 +1483,11 @@ def cmd_finish(a, cfg):
     elif st != a.status:
         raise Fail("the handoff says %s, not %s" % (st, a.status))
     if a.status == "done":
+        with long_lock():
+            busy = [job["line"] for folder, job in long_jobs() if running(folder, job)]
+        if busy:
+            raise Fail("a command is still running: %s. Call hsk long again for its result, or run hsk long --stop."
+                       % "; ".join(" ".join(c.split())[:200] for c in busy))
         dirty = tree_dirty(tf, t)
         if dirty:
             # Live run, 0.17.0: a worker that did not make these files had no way on, and ended its turn
@@ -1464,6 +1499,8 @@ def cmd_finish(a, cfg):
         brief = report.read_text(tf.brief_path(t))
         results = criteria.load(a.criteria, criteria.parse(brief) if brief is not None else None)
         write_text(criteria.path(tf, t), criteria.record(t, results, stamp()))
+    # A blocked report ends the job; either way the next task must not be handed an old result.
+    long_stop()
     write_text(tf.handoff_path(t), "\n".join(lines) + "\n")
     # The report: written only after every check passed, so the coordinator never settles on a
     # handoff that finish would refuse.
@@ -2359,6 +2396,297 @@ def cmd_baseline(a, cfg):
     return 0
 
 
+# ---------------------------------------------------------------- long commands (inside a worker)
+#
+# A worker's prompt cache lives 5 minutes, so one blocking call must not outlast it. `hsk long` runs
+# the command under a detached supervisor and returns within one slice; the worker calls again.
+# <state>/herdr-spec-kit/long/<agent>/<hash of folder and command>/ holds job.json (the latest run),
+# and per run <run>.log and <run>.result. Only the supervisor writes a result; job.json is the
+# supervisor's while the starting call waits for it, and a lock holder's afterwards.
+
+LONG_SLICE = 235    # seconds one call may poll, counted from its start
+LONG_MARGIN = 5     # kept back for start-up and the last look: LONG_SLICE + LONG_MARGIN <= 240
+LONG_TAIL = 40
+LONG_START = 10     # seconds a new supervisor has to say the command runs
+LONG_POLL = 0.2
+LONG_DRAIN = 1      # seconds what the command left running may take to finish writing
+LONG_CHECK = 2      # seconds between the supervisor's looks at its agent
+LONG_MISSES = 3     # failed `hc get` in a row before a terminal counts as gone: one may be a hiccup
+
+
+def long_slice():
+    return float(os.environ.get("HSK_LONG_SLICE", LONG_SLICE))
+
+
+def long_dir():
+    """This agent's jobs. $HSK_BUSY is its session id, stable across /clear and --resume."""
+    agent = os.environ.get("HSK_BUSY") or os.environ.get("CLAUDE_CODE_SESSION_ID") or "shell"
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(base, "herdr-spec-kit", "long", re.sub(r"[^A-Za-z0-9_.-]", "-", agent))
+
+
+@contextlib.contextmanager
+def long_lock():
+    """Held to start, attach, hand over and stop; never while polling."""
+    os.makedirs(long_dir(), exist_ok=True)
+    with open(os.path.join(long_dir(), ".lock"), "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def save_job(folder, job):
+    write_text(os.path.join(folder, "job.json"), json.dumps(job))
+
+
+def result_path(folder, job):
+    return os.path.join(folder, job["run"] + ".result")
+
+
+def group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def end_group(pgid, reap=lambda: None, grace=5):
+    """SIGTERM the whole group, then SIGKILL what is left after the grace. reap: collects the leader
+    when it is our own child, as a zombie keeps its group alive."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        reap()
+        if not group_alive(pgid):
+            return
+        with contextlib.suppress(OSError):
+            os.killpg(pgid, sig)
+        end = time.time() + grace
+        while time.time() < end:
+            reap()
+            if not group_alive(pgid):
+                return
+            time.sleep(0.05)
+
+
+def long_owner():
+    """What the supervisor watches, found here: the supervisor has other ancestors."""
+    pid = agent_pid()
+    if pid:
+        return {"pid": pid}
+    term = os.environ.get("HC_TERMINAL_ID")
+    return {"term": term} if term else {}
+
+
+def owner_there(watched):
+    if "pid" in watched:
+        return hcio.pid_alive(watched["pid"])
+    if "term" in watched:
+        try:
+            return hcio.alive(watched["term"])
+        except Exception:  # hc cannot be asked at all: that says nothing about the agent
+            return True
+    return True
+
+
+def supervisor_dead(job):
+    if job.get("sup"):
+        return not hcio.pid_alive(job["sup"])
+    return time.time() - job["ts"] > LONG_START  # it never got as far as saying who it is
+
+
+def long_result(folder, job):
+    """The run's result, or None while it runs. A supervisor that died leaves no result: the run has
+    failed, and what is left of its command is ended."""
+    result = read_json(result_path(folder, job))
+    if result is not None:
+        return result
+    latest = read_json(os.path.join(folder, "job.json"))
+    if latest and latest["run"] == job["run"]:
+        job = latest
+    if not supervisor_dead(job):
+        return None
+    with long_lock():
+        result = read_json(result_path(folder, job))  # it may have written one and left just now
+        if result is not None:
+            return result
+        if job.get("pgid"):
+            end_group(job["pgid"])
+        write_result(folder, job, exit=1, error="the supervisor died, so the exit code is lost")
+        return read_json(result_path(folder, job))
+
+
+def start_job(folder, line, again):
+    """Under the lock: a new run, returned once its command is running."""
+    os.makedirs(folder, exist_ok=True)
+    run = uuid.uuid4().hex[:8]
+    job = {"run": run, "line": line, "again": again, "cwd": os.getcwd(), "started": stamp(), "ts": time.time(),
+           "log": os.path.join(folder, run + ".log"), "watch": long_owner(), "handed": False}
+    save_job(folder, job)
+    # The first process forks and exits, so the supervisor is nobody's child here: a cut-short
+    # Bash call that kills its descendants does not reach it.
+    subprocess.run([sys.executable, HSK, "long", "--supervise", folder], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    end = time.time() + LONG_START
+    while time.time() < end:
+        job = read_json(os.path.join(folder, "job.json"))
+        if job.get("pgid") or os.path.exists(result_path(folder, job)):
+            return job
+        time.sleep(0.02)
+    raise Fail("the command did not start; see %s" % folder)
+
+
+def long_jobs():
+    """Under the lock: (folder, job) of each of this agent's runs not handed over yet."""
+    for name in sorted(os.listdir(long_dir()) if os.path.isdir(long_dir()) else []):
+        folder = os.path.join(long_dir(), name)
+        job = read_json(os.path.join(folder, "job.json"))
+        if job and not job["handed"]:
+            yield folder, job
+
+
+def running(folder, job):
+    return not os.path.exists(result_path(folder, job)) and not supervisor_dead(job)
+
+
+def stop_job(folder, job):
+    """Under the lock: returns once the run's command and supervisor are gone."""
+    sup = job.get("sup")
+    if sup and hcio.pid_alive(sup) and not os.path.exists(result_path(folder, job)):
+        with contextlib.suppress(OSError):
+            os.kill(sup, signal.SIGTERM)
+    end = time.time() + 15
+    while sup and hcio.pid_alive(sup) and time.time() < end:
+        time.sleep(0.05)
+    if not os.path.exists(result_path(folder, job)):  # the supervisor was dead, or stuck
+        if sup and hcio.pid_alive(sup):
+            with contextlib.suppress(OSError):
+                os.kill(sup, signal.SIGKILL)
+        if job.get("pgid"):
+            end_group(job["pgid"])
+        write_result(folder, job, dropped=True)
+
+
+def long_stop():
+    """End this agent's running jobs and drop its results never handed over: (stopped, dropped)."""
+    stopped = dropped = 0
+    with long_lock():
+        for folder, job in list(long_jobs()):
+            if running(folder, job):
+                stop_job(folder, job)
+                stopped += 1
+            elif not (read_json(result_path(folder, job)) or {}).get("dropped"):
+                if not os.path.exists(result_path(folder, job)):
+                    stop_job(folder, job)  # its supervisor died: the command may run on
+                dropped += 1
+            save_job(folder, dict(job, handed=True))
+    return stopped, dropped
+
+
+def supervise(folder):
+    """The detached parent of one run: start the command in a group of its own, wait, record its exit."""
+    if os.fork():
+        os._exit(0)
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(True))
+    job = read_json(os.path.join(folder, "job.json"))
+    job["sup"] = os.getpid()
+    with open(job["log"], "wb") as log:
+        try:
+            p = subprocess.Popen(["bash", "-c", job["line"]], cwd=job["cwd"], stdin=subprocess.DEVNULL, stdout=log,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as e:
+            log.write(("hsk: cannot run the command: %s\n" % e).encode())
+            write_result(folder, job, exit=127)
+            return
+    job["pgid"] = p.pid
+    save_job(folder, job)
+    look, misses = time.time() + LONG_CHECK, 0
+    most = LONG_MISSES if "term" in job["watch"] else 1
+    while p.poll() is None:
+        if time.time() >= look:
+            misses = 0 if owner_there(job["watch"]) else misses + 1
+            look = time.time() + LONG_CHECK
+        if stop or misses >= most:
+            end_group(p.pid, p.poll)
+            # Not a result to hand over: a resumed agent has the same id and would get it.
+            write_result(folder, job, dropped=True)
+            return
+        time.sleep(LONG_POLL)
+    # What the command left behind (a `> >(tee …)`) may still be writing. Then it is ended: it would
+    # go on writing to the log, with nobody watching it.
+    end = time.time() + LONG_DRAIN
+    while group_alive(p.pid) and time.time() < end:
+        time.sleep(0.05)
+    end_group(p.pid, p.poll)
+    code = p.returncode
+    write_result(folder, job, exit=code if code >= 0 else 128 - code)
+
+
+def write_result(folder, job, **fields):
+    write_text(result_path(folder, job), json.dumps(dict(fields, seconds=int(time.time() - job["ts"]))))
+
+
+def tail_lines(path):
+    with open(path, "rb") as f:
+        f.seek(max(0, os.path.getsize(path) - 100000))
+        text = f.read().decode("utf-8", errors="replace")
+    return [l[:1000] for l in text.splitlines()[-LONG_TAIL:]]
+
+
+def cmd_long(a, cfg):
+    begun = time.time()
+    if a.supervise:
+        supervise(a.supervise)
+        return 0
+    cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
+    if a.stop:
+        if cmd:
+            raise Fail("--stop takes no command: it ends all of this agent's jobs")
+        stopped, dropped = long_stop()
+        out({"ok": True, "stopped": stopped, "dropped": dropped})
+        return 0
+    if not cmd:
+        raise Fail("give the command after --")
+    line = shlex.join(cmd) if len(cmd) > 1 else cmd[0]
+    again = shlex.join(["python3", HSK, "long", "--"] + cmd)
+    folder = os.path.join(long_dir(), hashlib.sha1(("%s\0%s" % (os.getcwd(), line)).encode()).hexdigest()[:16])
+    with long_lock():
+        job = read_json(os.path.join(folder, "job.json"))
+        if job is None or job["handed"] or (read_json(result_path(folder, job)) or {}).get("dropped"):
+            job = start_job(folder, line, again)
+    end = begun + long_slice()
+    while True:
+        result = long_result(folder, job)
+        if result is not None or time.time() >= end:
+            break
+        time.sleep(max(0, min(LONG_POLL, end - time.time())))
+    if result is None:
+        out({"event": "running", "seconds": int(time.time() - job["ts"]), "started": job["started"],
+             "log": job["log"], "next": "still running; call again: " + again})
+        return 0
+    if result.get("dropped"):
+        raise Fail("the job was ended before it finished; call again to start a new run")
+    with long_lock():
+        latest = read_json(os.path.join(folder, "job.json"))
+        if latest["run"] == job["run"]:
+            save_job(folder, dict(latest, handed=True))
+    event = {"event": "finished", "exit": result["exit"], "seconds": result["seconds"], "started": job["started"],
+             "log": job["log"], "tail": tail_lines(job["log"])}
+    if "error" in result:
+        event["error"] = result["error"]
+    out(event)
+    return 0 if result["exit"] == 0 else 3
+
+
 # ---------------------------------------------------------------- main
 
 def parser():
@@ -2504,6 +2832,12 @@ def parser():
     s.add_argument("--timeout", type=int, default=3600)
     s.add_argument("cmd", nargs=argparse.REMAINDER)
     s.set_defaults(fn=cmd_baseline)
+    s = sub.add_parser("long", help="run a slow build or test command detached; each call returns within 240 s")
+    s.add_argument("--stop", action="store_true",
+                   help="end this agent's running jobs and drop its results never handed over")
+    s.add_argument("--supervise", help=argparse.SUPPRESS)
+    s.add_argument("cmd", nargs=argparse.REMAINDER)
+    s.set_defaults(fn=cmd_long)
 
     # Run.
     for name, fn, h in (("dispatch", cmd_dispatch, "start the task's attempt: fresh agent or hand-over"),

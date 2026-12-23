@@ -1735,6 +1735,9 @@ class Cost(unittest.TestCase):
         self.assertEqual(tasks.price_of("claude-opus-5-5-20261201", 10)[2], 0.05)
         self.assertEqual(tasks.price_of("claude-fable-5-2", 10)[2], 0.025)
         self.assertEqual(tasks.price_of("claude-fable-5", 10)[2], 0.1)
+        self.assertEqual(tasks.price_of("claude-sonnet-5-6", 10), (2.0, 10.0, 0.05))
+        self.assertEqual(tasks.price_of("claude-opus-5-6-20261220", 10), (4.0, 20.0, 0.05))
+        self.assertEqual(tasks.price_of("claude-opus-5", 10), (5.0, 25.0, 0.1))
 
     def test_haiku_over_100k_uses_higher_rate(self):
         self.transcript([

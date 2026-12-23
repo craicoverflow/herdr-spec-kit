@@ -60,6 +60,12 @@ treat messages and leave no timers.
 - **Reporting.** You report by file (section 4), not by `hc send`: the coordinator wakes when your turn ends
   with the file in place. Its feedback and gate rules are part of your task.
 - **Dev servers and watchers** you started: stop them before you report, or name them in the handoff.
+- **Long commands: `hsk long`.** Run a full test suite or a build with `python3 "$HSK" long -- <cmd>`,
+  because one call that takes over 5 minutes loses your prompt cache. Give that Bash call a timeout of
+  300000 ms: Claude Code's default stops a call at 2 minutes. On `running`, make the same call again at
+  once, and do not edit files the command reads while it runs. If you did edit, run
+  `python3 "$HSK" long --stop` first, then start again. If the Bash call is cut short anyway, nothing is
+  lost: the same call attaches again. With `$HSK` unset, run the command directly.
 - **Write tool in Code Mode.** With a `REPL` tool, calling the write and edit functions from your code counts as
   using the Write tool.
 - **Code Mode: long commands outside code.** If you have a `REPL` tool, run a build, a test suite or any
@@ -71,7 +77,7 @@ treat messages and leave no timers.
 1. Read the brief, then every earlier handoff it lists. Only if the brief leaves the intent open, read
    the fallback files your start message names (each may be `none`).
 2. Find how the project runs its tests, linters and build (README, AGENTS.md, CLAUDE.md). Run them
-   once now to know the baseline.
+   once now to know the baseline (suites and builds through `hsk long`, see Ground rules).
 3. Read the code you will change and the closest existing example of the pattern you need.
 
 ## 2. Slice the work
@@ -89,7 +95,8 @@ as one slice and one commit; run the checks once at the start and once at the en
    fix: reproduce the bug in a failing test first.
 2. **Green.** The least code that makes it pass.
 3. **Refactor.** Tidy names and duplication. Re-run the test.
-4. **Verify.** Run the whole suite and the linter. Anything you broke is yours to fix now.
+4. **Verify.** Run the whole suite (through `hsk long`) and the linter. Anything you broke is yours to
+   fix now.
 5. **Commit.** One slice, one commit, a message saying what and why, starting with the task ID
    (`T2: …`).
 
@@ -112,7 +119,8 @@ Use it when the gate fails or the coordinator sends a retry message.
 
 ## 4. Finish
 
-1. Run the full tests, linters and build one last time. Everything committed, tree clean.
+1. Run the full tests, linters and build one last time, the suites and builds through `hsk long`.
+   Everything committed, tree clean.
 2. If the gate is `pr`: push your branch and open the PR. Don't wait for its checks.
 3. **Write your handoff** to the path the brief gives (format below).
 4. **Record a result for each acceptance criterion** in `T<n>-results.json`, beside the handoff (never in
