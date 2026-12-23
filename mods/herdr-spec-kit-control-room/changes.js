@@ -12,25 +12,26 @@ import {
 } from "gpui-base";
 import { fps_monitor } from "gpui-fps";
 import {
-  hc, readTextFile, window as appWindow, theme, settings, terminals, closeOverlay,
+  hc, readTextFile, window as appWindow, theme, settings, fonts, terminals, closeOverlay,
 } from "herdr";
 import {
   MOD, localReport, command, wantsYes, deliver, can, GO_ON, UNFOLLOWED,
 } from "./model.js";
-import { commentableReason, diffTotals, lineMaps, parsePatch, reviewCard } from "./review.js";
+import { commentableReason, diffTotals, parsePatch, reviewCard } from "./review.js";
 import {
   openReviewOf, pathsNeeded, screenItems, requestBody, afterSend, saveComment, removeComment, listRows,
+  preparePatch, rowSpans, CARD_PAD,
 } from "./screen.js";
 import { act, ask } from "./kit.js";
-import { button, openPr } from "./modal.js";
+import { ICONS, button, colors, iconButton } from "./controls.js";
+import { openPr } from "./modal.js";
 import { docBody, openDoc } from "./reader.js";
 import { reviewControl } from "./inspector.js";
+import { RADIUS_SM, RADIUS_MD, UI_FONT, codeFont } from "./style.js";
 
 const EVERY = 5000;
 const SIDE = 260; // the file list's width
 const SWEEP = 2; // rows each {fps: true} step scrolls
-const ADDED = "#22c55e24";
-const REMOVED = "#ef444424";
 
 /** The openOverlay() spec of the screen for one task, on `path` where given. */
 export const changesModal = (tasksFile, taskId, machine, path = null) => ({
@@ -43,6 +44,8 @@ export function initScreen(view, { tasksFile, taskId, machine, initialPath }, fi
   view.machine = machine ?? null;
   view.selected = taskId;
   view.openTab = "artifact"; // what the Review button's ticking and keys expect
+  // Asked for once: listing this machine's fonts is not free, and rows draw often.
+  view.codeFont = codeFont(settings(), fonts());
   view.screen = {
     tasksFile, taskId, initialPath,
     fixture, // the JSON file drawn instead of a run
@@ -116,7 +119,8 @@ export function pollScreen(view, cx) {
 
 // ---- the fixture
 
-const rowsOf = (out) => ({ rows: parsePatch(out.text), truncated: out.truncated, why: out.why });
+const rowsOf = (out, path) =>
+  ({ ...preparePatch(parsePatch(out.text), path), truncated: out.truncated, why: out.why });
 
 /** Fills the screen from its fixture file, once. */
 export function loadFixture(view, cx) {
@@ -133,7 +137,7 @@ export function loadFixture(view, cx) {
       show(view, files);
       for (const { path, binary } of files.files) {
         if (binary) continue;
-        s.patches[path] = patches[path] ? rowsOf(patches[path]) : { error: "Not in the fixture" };
+        s.patches[path] = patches[path] ? rowsOf(patches[path], path) : { error: "Not in the fixture" };
       }
       view.artifacts[view.taskKey(task)] = { result: files };
     } catch (e) {
@@ -172,6 +176,7 @@ function needed(view) {
 
 /** Shows the diff read last, and places the comments on it. */
 export function reload(view, cx) {
+  view.keys.focus();
   forgetRefusal(view);
   show(view, view.screen.latest);
   loadPatches(view, cx);
@@ -195,7 +200,7 @@ export function loadPatches(view, cx) {
         if (!out) throw new Error("herdr-spec-kit is not installed on that machine.");
         // An empty patch with a reason was not read, unless nothing changed.
         if (!out.text && out.why && out.why !== "no changes") throw new Error(out.why);
-        Object.assign(patch, { rows: parsePatch(out.text), truncated: out.truncated, why: out.why });
+        Object.assign(patch, rowsOf(out, path));
       } catch (e) {
         patch.error = String(e?.message ?? e);
       }
@@ -221,7 +226,7 @@ export function model(view) {
   const need = needed(view);
   const waiting = new Set(need.filter((path) => !s.patches[path]?.rows));
   const maps = Object.fromEntries(Object.entries(s.patches)
-    .filter(([, p]) => p.rows).map(([path, p]) => [path, lineMaps(p.rows)]));
+    .filter(([, p]) => p.rows).map(([path, p]) => [path, p.maps]));
   const all = screenItems(state(view), review, maps, s.files.head);
   // One whose patch is not read yet is not "on an older version": it waits.
   const read = (list) => list.filter((i) => !waiting.has(i.path));
@@ -245,6 +250,7 @@ export function closeEditor(view) {
   view.release(editor.input);
   view.screen.editor = null;
   view.screen.hint = null;
+  view.keys.focus(); // the button that closed it may be gone
 }
 
 const draft = (editor) => editor.input.value();
@@ -297,6 +303,7 @@ export function remove(view, id, cx) {
   setState(view, removeComment(state(view), item));
   view.screen.picked = null;
   forgetRefusal(view);
+  view.keys.focus();
   cx.notify();
 }
 
@@ -331,6 +338,7 @@ export function clickRow(view, key, cx) {
 
 export function dismiss(view, n, cx) {
   if (view.screen.fixture) return;
+  view.keys.focus();
   forgetRefusal(view);
   view.dismiss({ task: view.screen.taskId, n }, cx);
 }
@@ -430,48 +438,78 @@ const where = (item) => (item.path == null ? "General"
 const author = (item) => (item.from ? `${item.from.label} · ${item.from.severity}` : "Comment");
 
 // The open text box's element, in the list or in the left pane.
-const textBox = (view) => Textarea.new(view.screen.editor.input).w_full().p(6).rounded(6).border(1)
-  .border_color(theme().border).bg(theme().background).text_color(theme().foreground);
-
-/** One row of the diff list. No handlers: the list's on_item_click takes every press. */
-export function diffRow(view, r, size) {
+function textBox(view, p) {
   const t = theme();
-  if (r.kind === "editor") return div().w_full().h(r.h).px(12).py(4).child(textBox(view).h(r.h - 8));
+  const { input } = view.screen.editor;
+  return Textarea.new(input).w_full().p(6).rounded(RADIUS_MD).border(1)
+    .border_color(view.typing === input ? p.focusRing : t.border).bg(t.background).text_color(t.foreground);
+}
+
+/** One row of the diff list, in the colours of `p`. No handlers: the list's on_item_click takes every
+ *  press. */
+export function diffRow(view, r, size, p, patch) {
+  const t = theme();
+  if (r.kind === "editor") return div().w_full().h(r.h).px(12).py(4).child(textBox(view, p).h(r.h - 8));
   if (r.kind === "action") {
+    const look = p.button.secondary;
     return div().flex().items_center().w_full().h(r.h).px(12).cursor_pointer()
-      .child(div().px(10).rounded(6).bg(t.surface).border(1).border_color(t.border).text_size(size - 1)
-        .text_color(t.foreground).child(r.label));
+      .child(div().id(r.key).px(10).rounded(RADIUS_MD).bg(look.fill).border(1).border_color(look.border)
+        .hover((s) => s.bg(look.hover)).active((s) => s.bg(look.pressed))
+        .text_size(size - 1).text_color(look.text).child(r.label));
   }
   if (r.kind === "card") {
     const older = r.item.older ? " · on an older version" : "";
-    // listRows gives the card 12px beyond its lines: the padding and border.
-    const each = (r.h - 12) / (r.text.length + 1);
+    // listRows gives the card CARD_PAD beyond its lines.
+    const each = (r.h - CARD_PAD) / (r.text.length + 1);
     const cardLine = (color, value) => div().flex_none().h(each).line_height(`${each}px`).truncate()
       .text_color(color).child(value);
     return div().w_full().h(r.h).px(12).py(4).cursor_pointer()
-      .child(v_flex().w_full().h_full().px(8).rounded(6).border(1).border_color(t.border).bg(t.surface)
+      .child(v_flex().w_full().h_full().px(8).rounded(RADIUS_MD).border(1).border_color(t.border).bg(t.surface)
         .child(cardLine(t.muted, `${author(r.item)}${older}`).text_size(size - 2))
         .children(r.text.map((line) => cardLine(t.foreground, line || " ").text_size(size))));
   }
-  const number = (n) => div().flex_none().w(size * 3.2).text_color(t.dim).child(n == null ? "" : String(n));
+  const number = (n) => div().flex_none().w(size * 3.2).text_color(p.gutterNum).child(n == null ? "" : String(n));
   const { row } = r;
   if (r.kind === "hunk") {
-    return div().flex().w_full().h(r.h).px(6).items_center().bg(t.surface).text_color(t.muted)
-      .text_size(size).child(div().truncate().child(row.text));
+    return div().flex().w_full().h(r.h).px(6).items_center().bg(p.hunkBg).text_color(p.hunkText)
+      .font_family(view.codeFont).text_size(size).child(div().truncate().child(row.text));
   }
-  const tint = row.kind === "add" ? ADDED : row.kind === "del" ? REMOVED : null;
-  const mark = row.kind === "add" ? "+" : row.kind === "del" ? "−" : " ";
-  return div().flex().w_full().h(r.h).px(6).items_center().text_size(size).cursor_pointer()
+  const [mark, markColor, tint, wordTint] = row.kind === "add" ? ["+", p.addMark, p.addBg, p.addWordBg]
+    : row.kind === "del" ? ["−", p.delMark, p.delBg, p.delWordBg] : [" ", p.contextText];
+  const plain = row.kind === "context" ? p.contextText : p.syntax.plain;
+  const span = ({ kind, text: value, changed }) => div().flex_none().whitespace_nowrap()
+    .text_color(kind === "plain" ? plain : p.syntax[kind])
+    .when(changed, (el) => el.bg(wordTint))
+    .child(value);
+  return div().flex().w_full().h(r.h).px(6).items_center().font_family(view.codeFont).text_size(size)
+    .cursor_pointer()
     .when(tint, (el) => el.bg(tint))
     .child(number(row.oldLine))
     .child(number(row.newLine))
-    .child(div().flex_none().w(size).text_color(t.muted).child(mark))
-    .child(div().flex_none().whitespace_nowrap().text_color(t.foreground).child(row.text || " "));
+    .child(div().flex_none().w(size).text_color(markColor).child(mark))
+    .child(div().flex().flex_none().children(rowSpans(patch, Number(r.key.slice(2))).map(span)));
 }
 
 const notice = (value) => div().p(16).text_size(12).text_color(theme().muted).child(value);
 
-function diffPane(view, m) {
+/** `+added −removed`, in the code font and the diff's colours. */
+const counts = (view, p, added, removed) => div().flex().flex_none().gap(6).font_family(view.codeFont)
+  .child(div().text_color(p.addMark).child(`+${added}`))
+  .child(div().text_color(p.delMark).child(`−${removed}`));
+
+// The shown file, above its diff: its path, what happened to it and how much.
+function fileHeader(view, p, file) {
+  const t = theme();
+  return div().flex().flex_none().items_center().gap(8).w_full().px(12).py(5).text_size(12)
+    .border_b(1).border_color(t.border)
+    .child(div().min_w(0).truncate().font_family(view.codeFont).text_color(t.foreground)
+      .child(file.old_path ? `${file.old_path} → ${file.path}` : file.path))
+    .child(div().flex_none().text_color(t.muted).child(file.status))
+    .child(file.binary ? div().flex_none().text_color(t.muted).child("binary")
+      : counts(view, p, file.added, file.removed));
+}
+
+function diffPane(view, m, p) {
   const s = view.screen;
   const t = theme();
   if (!s.files.files.length) {
@@ -481,10 +519,13 @@ function diffPane(view, m) {
       .child(m.task.handoff ? docBody(s.pane) : notice("Nothing recorded for this task."));
   }
   const file = s.files.files.find((f) => f.path === s.path);
-  if (file?.binary) return notice("Binary file, not shown");
+  const framed = (body) => v_flex().size_full().min_h(0)
+    .when(file, (el) => el.child(fileHeader(view, p, file)))
+    .child(body);
+  if (file?.binary) return framed(notice("Binary file, not shown"));
   const patch = s.patches[s.path];
-  if (patch?.error) return notice(`Could not read the diff: ${patch.error}`);
-  if (!patch?.rows) return notice("Reading…");
+  if (patch?.error) return framed(notice(`Could not read the diff: ${patch.error}`));
+  if (!patch?.rows) return framed(notice("Reading…"));
   const size = Number(settings().font_size) || 13;
   const lineH = Math.round(size * 1.5);
   const advance = size * 0.62; // a monospace character's width, near enough
@@ -492,41 +533,42 @@ function diffPane(view, m) {
   const rows = listRows({
     rows: patch.rows, items: m.items.placed.filter((i) => i.path === s.path),
     editor: s.editor?.path === s.path && !unanchored(m, s.editor) ? s.editor : null,
-    selected: s.picked, canAct: m.canAct, lineH, cols: Math.max(20, Math.floor((room - 48) / advance)),
+    // Cards are in Geist: an ordinary letter is about 0.6 of the size.
+    selected: s.picked, canAct: m.canAct, lineH, cols: Math.max(20, Math.floor((room - 48) / (size * 0.6))),
   });
-  const longest = patch.rows.reduce((n, r) => Math.max(n, r.text.length), 0);
   const gutter = size * 7.4 + 12;
   Object.assign(s, { lines: rows.length, lineH });
-  return v_flex().size_full().min_h(0)
+  return framed(v_flex().flex_1().w_full().min_h(0)
     .when(patch.truncated, (el) => el.child(div().flex_none().px(12).py(4).bg(t.surface).text_size(12)
       .text_color(t.blocked).child("File diff truncated at 5,000 lines.")))
     .when(!rows.length, (el) => el.child(notice("No lines changed.")))
     .child(div().relative().flex_1().min_h(0).w_full()
       .child(div().id("diff-x").size_full().overflow_x_scrollbar()
-        .child(div().h_full().w_full().min_w(longest * advance + gutter)
+        .child(div().h_full().w_full().min_w(patch.longest * advance + gutter)
           .child(v_virtual_list("review-diff", rows.length, rows.map((r) => r.h), (i) => rows[i].key,
-            (range) => rows.slice(range.start, range.end).map((r) => diffRow(view, r, size)))
+            (range) => rows.slice(range.start, range.end).map((r) => diffRow(view, r, size, p, patch)))
             .size_full().when(s.scroll, (el) => el.track_scroll(s.scroll))
             .on_item_click((key, cx) => clickRow(view, key, cx)))))
       .child(Scrollbar.vertical("review-diff").viewport_from_layout().absolute().inset_0())
-      .when(s.scroll, (el) => el.child(fps_monitor().frame_budget(16.7).anchor("top_left"))));
+      .when(s.scroll, (el) => el.child(fps_monitor().frame_budget(16.7).anchor("top_left")))));
 }
 
 // Whether the text box is on an item listed above the files, so it shows there.
 const unanchored = (m, editor) => Boolean(editor?.item)
   && m.items.unanchored.some((i) => i.id === editor.item.id);
 
-function above(view, m, item) {
+function above(view, m, item, p) {
   const t = theme();
   const editing = view.screen.editor?.item?.id === item.id;
   const small = (label, value) => button(`${label}-${item.id}`, value, null,
     (_e, cx) => (label === "edit" ? edit(view, item.id, cx) : remove(view, item.id, cx)));
-  return v_flex().id(`above-${item.id}`).flex_none().w_full().gap(4).p(6).rounded(6).border(1)
+  return v_flex().id(`above-${item.id}`).flex_none().w_full().gap(4).p(6).rounded(RADIUS_MD).border(1)
     .border_color(t.border)
-    .child(text(11, t.muted, [where(item), author(item), item.older ? "on an older version" : null]
-      .filter(Boolean).join(" · ")))
+    .when(item.path != null, (el) => el.child(text(11, t.muted, where(item)).font_family(view.codeFont)))
+    .child(text(11, t.muted, [item.path == null ? where(item) : null, author(item),
+      item.older ? "on an older version" : null].filter(Boolean).join(" · ")))
     .when(!editing, (el) => el.child(text(12, t.foreground, item.text)))
-    .when(editing, (el) => el.child(textBox(view).h(90)).child(div().flex().gap(6)
+    .when(editing, (el) => el.child(textBox(view, p).h(90)).child(div().flex().gap(6)
       .child(button(`save-${item.id}`, "Save", null, (_e, cx) => save(view, cx)))
       .child(button(`cancel-${item.id}`, "Cancel", null, (_e, cx) => { closeEditor(view); cx.notify(); }))))
     .when(!editing && m.canAct, (el) => el.child(div().flex().gap(6)
@@ -534,34 +576,48 @@ function above(view, m, item) {
       .child(small("remove", item.from ? "Drop" : "Delete"))));
 }
 
-function sidebar(view, m) {
+function sidebar(view, m, p) {
   const s = view.screen;
   const t = theme();
   const all = [...m.items.placed, ...m.items.unanchored];
   const file = (f, i) => {
     const count = all.filter((x) => x.path === f.path).length;
-    return v_flex().id(`changed-${i}`).flex_none().w_full().px(8).py(3).rounded(4).cursor_pointer()
-      .when(f.path === s.path, (el) => el.bg(t.surface)).tooltip(f.old_path ? `${f.old_path} → ${f.path}` : f.path)
+    const shown = f.path === s.path;
+    return v_flex().id(`changed-${i}`).flex_none().w_full().px(8).py(3).rounded(RADIUS_SM).cursor_pointer()
+      .when(shown, (el) => el.bg(p.tab.active.fill))
+      .when(!shown, (el) => el.hover((x) => x.bg(p.hover)))
+      .active((x) => x.bg(p.pressed))
+      .tooltip(f.old_path ? `${f.old_path} → ${f.path}` : f.path)
       .on_click((_e, cx) => {
         s.path = f.path;
         loadPatches(view, cx);
         cx.notify();
       })
-      .child(div().w_full().truncate().text_size(12).text_color(t.foreground).child(f.path))
-      .child(div().flex().gap(8).text_size(11).text_color(t.muted)
+      .child(div().w_full().truncate().font_family(view.codeFont).text_size(12).text_color(t.foreground)
+        .when(shown, (el) => el.font_weight(600)).child(f.path))
+      .child(div().flex().items_center().gap(8).text_size(11).text_color(t.muted)
         .child(f.status)
-        .child(f.binary ? "binary" : `+${f.added} −${f.removed}`)
-        .when(count, (el) => el.child(div().text_color(t.accent).child(`● ${count}`))));
+        .child(f.binary ? "binary" : counts(view, p, f.added, f.removed))
+        .when(count, (el) => el.child(div().flex_1()).child(div().flex_none().px(6).rounded(RADIUS_MD)
+          .bg(p.pressed).text_color(t.foreground).child(String(count)))));
   };
   return v_flex().id("review-files").flex_none().w(SIDE).h_full().min_h(0).overflow_y_scroll().gap(6).p(6)
     .border_r(1).border_color(t.border)
     .when(m.items.unanchored.length, (el) => el
       .child(div().text_size(11).font_weight(600).text_color(t.foreground).child("Unanchored / General"))
-      .children(m.items.unanchored.map((item) => above(view, m, item))))
+      .children(m.items.unanchored.map((item) => above(view, m, item, p))))
     .children(s.files.files.map(file));
 }
 
-function header(view, m) {
+// diffTotals' line, its counts in the code font.
+function totals(view, p, files) {
+  const [count] = diffTotals(files).split(" · ");
+  const sum = (key) => files.reduce((total, f) => total + f[key], 0);
+  return div().flex().flex_none().gap(6).text_color(theme().muted).child(`${count} ·`)
+    .child(counts(view, p, sum("added"), sum("removed")));
+}
+
+function header(view, m, p) {
   const s = view.screen;
   const t = theme();
   const { task } = m;
@@ -575,17 +631,18 @@ function header(view, m) {
       .when(task.pr, (el) => el.child(button("screen-pr",
         task.pr_number == null ? "PR" : `PR #${task.pr_number}`, task.pr,
         (_e, cx) => { if (!s.fixture) openPr(task.pr, cx); }, !/^https?:\/\//.test(task.pr))))
-      .when(s.files.files.length, (el) => el.child(note(t.muted, diffTotals(s.files.files))))
+      .when(s.files.files.length, (el) => el.child(totals(view, p, s.files.files)))
       .child(div().flex_1())
       .when(m.reason === null, (el) => el.child(button("send",
         s.sending ? "Sending…" : `Send to worker (${m.count})`, s.editor ? "Save or cancel the comment first" : null,
-        (_e, cx) => send(view, cx), blocked)))
+        (_e, cx) => send(view, cx), blocked, "primary")))
       .when(m.reason !== null, (el) => el.child(note(t.muted, m.reason)))
       .when(m.review, (el) => el.child(button("screen-dismiss", "Dismiss",
         s.editor ? "Save or cancel the comment first" : "Drop this review's findings",
         (_e, cx) => dismiss(view, m.review.n, cx), s.sending || Boolean(s.editor))))
       // Closing now would leave what was sent looking unsent.
-      .child(button("screen-close", "✕", "Close (Esc)", () => closeOverlay(view.part.overlay), s.sending)))
+      .child(iconButton("screen-close", ICONS.close, "Close (Esc)", () => closeOverlay(view.part.overlay),
+        { off: s.sending })))
     .when(can(view.report, "review"), (el) => el.child(reviewControl(view, task)))
     .when(reviewing?.kind === "review-dialog" || reviewing?.kind === "review-failed",
       (el) => el.child(note(t.blocked, reviewing.text)))
@@ -607,26 +664,27 @@ function header(view, m) {
         (_e, cx) => reload(view, cx), s.sending || Boolean(s.editor)))));
 }
 
-export function screenView(view, font) {
+export function screenView(view) {
   const s = view.screen;
   const t = theme();
+  const p = colors();
   const m = model(view);
-  const root = v_flex().id("review-screen").size_full().min_h(0).bg(t.background).font_family(font)
+  const root = v_flex().id("review-screen").size_full().min_h(0).bg(t.background).font_family(UI_FONT)
     .track_focus(view.keys).on_key_down((e, cx) => screenKey(view, e, cx));
   if (!m) {
     return root
-      .child(div().flex().justify_end().p(8).child(button("screen-close", "✕", "Close (Esc)",
+      .child(div().flex().justify_end().p(8).child(iconButton("screen-close", ICONS.close, "Close (Esc)",
         () => closeOverlay(view.part.overlay))))
       .child(notice(s.problem ?? (view.report && s.files ? "That task is no longer in the run." : "Reading…")));
   }
   return root
-    .child(header(view, m))
+    .child(header(view, m, p))
     .child(div().flex().flex_1().w_full().min_h(0)
-      .child(sidebar(view, m))
+      .child(sidebar(view, m, p))
       .child(div().flex_1().h_full().min_w(0).min_h(0)
         .on_size_change((size, cx) => {
           s.width = size.width / (Number(settings().zoom) || 1);
           cx.notify();
         })
-        .child(diffPane(view, m))));
+        .child(diffPane(view, m, p))));
 }
