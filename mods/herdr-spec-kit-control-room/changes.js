@@ -159,7 +159,6 @@ export function measureScroll(view, cx) {
     else if (at <= 0) step = SWEEP;
     at = Math.max(0, Math.min(last, at + step));
     s.scroll.scroll_to_item(at, "top");
-    cx.notify();
   });
 }
 
