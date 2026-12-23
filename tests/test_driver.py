@@ -1845,6 +1845,7 @@ class EventNames(unittest.TestCase):
         "person_request",  # a stage_event
         "none", "pending", "already_watching", "on_ready",  # hsk watch and hsk on-ready by hand
         "paused", "finished",  # drive's own
+        "running",  # hsk long, read by the worker that called it
     }
     RECORDERS = ("log", "log_event", "log_task", "log_attempt", "save_wait")
 
