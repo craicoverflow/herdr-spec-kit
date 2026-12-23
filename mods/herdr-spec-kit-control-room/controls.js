@@ -17,7 +17,15 @@ export const ICONS = {
   chevronDown: `${DIR}/chevron-down.svg`,
 };
 
-const colors = () => palette(theme(), settings());
+let last = null; // {key, p}
+
+/** The palette for the current theme, built once: a build costs ~1.5 ms, and the engine interrupts long scripts. */
+export function colors() {
+  const t = theme(), set = settings();
+  const key = `${set?.dark} ${Object.entries(t).join()}`;
+  if (last?.key !== key) last = { key, p: palette(t, set) };
+  return last.p;
+}
 
 /** `color` fully transparent: keeps a border's space without drawing it. */
 const clear = (color) => `${color.slice(0, 7)}00`;
@@ -39,8 +47,7 @@ function lookOf(p, variant, off) {
 
 // `face` is the drawn, clickable part; `look` as lookOf's. The wrapper holds the tooltip, so a
 // disabled control still has one, and keeps a focused button's Enter from the room's own Enter.
-function control(id, face, look, onClick, { off = false, tooltip, label, selected } = {}) {
-  const p = colors();
+function control(p, id, face, look, onClick, { off = false, tooltip, label, selected } = {}) {
   const button = Button.new(id).flex().rounded(RADIUS_MD).border(1).border_color(look.border)
     .disabled(off)
     .when(label, (el) => el.accessibility_label(label))
@@ -52,7 +59,11 @@ function control(id, face, look, onClick, { off = false, tooltip, label, selecte
         .hover((s) => s.bg(look.hover))
         .active((s) => s.bg(look.pressed))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click(onClick)));
+        // Both have the handler: the face for the mouse, the Button for the keys. Only one may run.
+        .on_click((e, cx) => {
+          cx.stop_propagation();
+          onClick(e, cx);
+        })));
   return div().flex_none()
     .when(tooltip, (el) => el.tooltip(tooltip))
     .on_key_down((e, cx) => {
@@ -65,7 +76,8 @@ const padded = () => div().flex().items_center().justify_center().gap(4).px(10).
 
 /** A text button. `variant`: "primary", "secondary" or "quiet". */
 export function button(id, label, tooltip, onClick, off = false, variant = "secondary") {
-  return control(id, padded().child(label), lookOf(colors(), variant, off), onClick, { off, tooltip });
+  const p = colors();
+  return control(p, id, padded().child(label), lookOf(p, variant, off), onClick, { off, tooltip });
 }
 
 /** One of a row of tabs. The active one is filled, bolder and underlined. opts: {tooltip, off}. */
@@ -83,22 +95,24 @@ export function tab(id, label, active, onClick, { tooltip, off = false } = {}) {
     .when(active, (el) => el.font_weight(600))
     .child(label)
     .child(div().w_full().h(2).bg(active ? p.focusRing : clear(p.focusRing)));
-  return control(id, face, look, onClick, { off, tooltip, selected: active });
+  return control(p, id, face, look, onClick, { off, tooltip, selected: active });
 }
 
 /** A square button holding one of ICONS. `tooltip` also names it to screen readers.
  *  opts: {off, variant: "quiet" (default) or "secondary", size}. */
 export function iconButton(id, iconPath, tooltip, onClick, { off = false, variant = "quiet", size = 24 } = {}) {
-  const look = lookOf(colors(), variant, off);
+  const p = colors();
+  const look = lookOf(p, variant, off);
   const face = div().flex().items_center().justify_center().size(size)
     .child(svg(iconPath).size(ICON_SIZE).flex_none().text_color(look.text));
-  return control(id, face, look, onClick, { off, tooltip, label: tooltip });
+  return control(p, id, face, look, onClick, { off, tooltip, label: tooltip });
 }
 
 /** A button that opens a list: its label and a chevron. opts: {tooltip, off}. */
 export function dropdownTrigger(id, label, onClick, { tooltip, off = false } = {}) {
-  const look = lookOf(colors(), "secondary", off);
+  const p = colors();
+  const look = lookOf(p, "secondary", off);
   const face = padded().child(label)
     .child(svg(ICONS.chevronDown).size(ICON_SIZE).flex_none().text_color(look.text));
-  return control(id, face, look, onClick, { off, tooltip });
+  return control(p, id, face, look, onClick, { off, tooltip });
 }

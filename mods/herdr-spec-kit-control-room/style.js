@@ -142,8 +142,6 @@ function buttons(t, quietText) {
   };
 }
 
-let last = null; // {key, value}: views ask for every control, and building it costs ~1.5 ms in the app
-
 /**
  * Every colour a view draws, for the theme's colour map (theme()) and settings(). Flat keys for the
  * graph's surfaces and diffs; `status[look]` is {border, fill, width, text, mark}; `results`, `syntax`,
@@ -151,12 +149,6 @@ let last = null; // {key, value}: views ask for every control, and building it c
  */
 export function palette(themeColors, settingsObj) {
   const dark = isDark(themeColors, settingsObj);
-  const key = `${dark} ${Object.entries(themeColors).join()}`;
-  if (last?.key !== key) last = { key, value: build(themeColors, dark) };
-  return last.value;
-}
-
-function build(themeColors, dark) {
   const mode = dark ? "dark" : "light";
   const base = dark ? DARK : LIGHT;
   const status = Object.fromEntries(Object.entries(LOOKS[mode]).map(([key, [border, fill, text, width]]) =>
