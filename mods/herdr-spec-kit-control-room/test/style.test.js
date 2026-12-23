@@ -174,3 +174,11 @@ test("paper has no dark graph card", () => {
 test("both themes are in the fixture", () => {
   assert.deepEqual(Object.keys(themes).sort(), ["graphite", "paper"]);
 });
+
+test("the palette is worked out once per theme, since views ask for it while drawing", () => {
+  const { colors } = themes.paper;
+  const first = palette({ ...colors }, {});
+  assert.equal(palette({ ...colors }, {}), first);
+  assert.notEqual(palette({ ...colors, accent: "#000000" }, {}), first);
+  assert.equal(palette(colors, { dark: true }).dark, true);
+});
