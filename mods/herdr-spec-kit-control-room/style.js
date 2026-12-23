@@ -1,5 +1,5 @@
 // The control room's design tokens: fonts, colours, sizes and durations.
-// Pure: no herdr or gpui-kit, so node --test covers it. Views pass in theme() and settings().
+// Pure: no herdr or gpui-kit, so node --test covers it. Views pass in theme(), and settings() for the fonts.
 
 export const UI_FONT = "Geist";
 export const FALLBACK_CODE_FONT = "JetBrains Mono";
@@ -52,8 +52,9 @@ export function strongerText(candidates, bg, min = 4.5) {
     ?? candidates.reduce((best, c) => (contrastRatio(c, bg) > contrastRatio(best, bg) ? c : best));
 }
 
-export function isDark(themeColors, settingsObj) {
-  return settingsObj?.dark !== undefined ? settingsObj.dark !== false : luminance(themeColors.background) < 0.5;
+// Not settings().dark: that is the system's appearance, which a theme picked by name need not match.
+export function isDark(themeColors) {
+  return luminance(themeColors.background) < 0.5;
 }
 
 // Contrast is verified for graphite (DARK) and paper (LIGHT) by test/style.test.js.
@@ -143,12 +144,12 @@ function buttons(t, quietText) {
 }
 
 /**
- * Every colour a view draws, for the theme's colour map (theme()) and settings(). Flat keys for the
+ * Every colour a view draws, for the theme's colour map (theme()). Flat keys for the
  * graph's surfaces and diffs; `status[look]` is {border, fill, width, text, mark}; `results`, `syntax`,
  * `button` and `tab` are by name. `hover` and `pressed` are a row's translucent fills.
  */
-export function palette(themeColors, settingsObj) {
-  const dark = isDark(themeColors, settingsObj);
+export function palette(themeColors) {
+  const dark = isDark(themeColors);
   const mode = dark ? "dark" : "light";
   const base = dark ? DARK : LIGHT;
   const status = Object.fromEntries(Object.entries(LOOKS[mode]).map(([key, [border, fill, text, width]]) =>

@@ -7,7 +7,7 @@
 
 import { div, svg } from "gpui-kit";
 import { Button } from "gpui-base";
-import { settings, theme } from "herdr";
+import { theme } from "herdr";
 import { ICON_SIZE, RADIUS_MD, palette } from "./style.js";
 
 const DIR = "mods/herdr-spec-kit-control-room/icons";
@@ -21,9 +21,9 @@ let last = null; // {key, p}
 
 /** The palette for the current theme, built once: a build costs ~1.5 ms, and the engine interrupts long scripts. */
 export function colors() {
-  const t = theme(), set = settings();
-  const key = `${set?.dark} ${Object.entries(t).join()}`;
-  if (last?.key !== key) last = { key, p: palette(t, set) };
+  const t = theme();
+  const key = Object.entries(t).join();
+  if (last?.key !== key) last = { key, p: palette(t) };
   return last.p;
 }
 

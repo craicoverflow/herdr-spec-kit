@@ -48,11 +48,12 @@ test("stronger text is the first candidate that reads, else the best", () => {
   assert.equal(strongerText(["#eeeeee", "#999999"], "#ffffff"), "#999999");
 });
 
-test("dark or light comes from settings, else the background", () => {
-  assert.equal(isDark(themes.graphite.colors, {}), true);
-  assert.equal(isDark(themes.paper.colors, {}), false);
-  assert.equal(isDark(themes.paper.colors, { dark: true }), true);
-  assert.equal(isDark(themes.graphite.colors, { dark: false }), false);
+test("dark or light comes from the theme's background, not the system's appearance", () => {
+  assert.equal(isDark(themes.graphite.colors), true);
+  assert.equal(isDark(themes.paper.colors), false);
+  // Herdr's settings().dark stays true for a paper theme on a dark-mode Mac.
+  assert.equal(palette(themes.paper.colors, { dark: true }).dark, false);
+  assert.equal(palette(themes.graphite.colors, { dark: false }).dark, true);
 });
 
 test("Reduce Motion is on only for 1", () => {
