@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { lineMaps, parsePatch } from "../review.js";
 import {
   openReviewOf, pathsNeeded, screenItems, requestBody, afterSend, saveComment, removeComment, wrap, listRows,
+  preparePatch, mergeSpans, rowSpans,
 } from "../screen.js";
 
 const HEAD = "abcdef1234567";
@@ -95,4 +96,37 @@ test("the list puts cards, the text box and their buttons under their line, one 
     ["l:0", "l:1", "l:2", "ed", "save", "cancel", "l:3", "c:r1f0"]);
   assert.deepEqual(keys({ editor: { side: "new", line: 99 } }).slice(0, 4), ["ed", "save", "cancel", "l:0"]);
   assert.equal(list({ cols: 4 }).find((r) => r.key === "c:a").h, 20 * 3 + 12);
+});
+
+test("wide glyphs wrap sooner than narrow ones, and nothing is lost", () => {
+  assert.equal(wrap("i".repeat(30), 20).length, 1);
+  assert.ok(wrap("W".repeat(20), 20).length > 1);
+  assert.ok(wrap("漢".repeat(15), 20).length > 1);
+  const long = "😀".repeat(30);
+  assert.equal(wrap(long, 7).join(""), long);
+  assert.ok(wrap(long, 7).every((line) => !/^[\udc00-\udfff]|[\ud800-\udbff]$/.test(line)));
+  assert.equal(wrap("ab", 0.1).join(""), "ab");
+});
+
+test("changed words split the syntax spans without losing a character", () => {
+  const spans = [{ kind: "keyword", text: "const" }, { kind: "plain", text: " total = " }, { kind: "number", text: "1" }];
+  const words = [{ text: "const to", changed: false }, { text: "tal", changed: true }, { text: " = 1", changed: false }];
+  assert.deepEqual(mergeSpans(spans, words), [
+    { kind: "keyword", text: "const", changed: false }, { kind: "plain", text: " to", changed: false },
+    { kind: "plain", text: "tal", changed: true }, { kind: "plain", text: " = ", changed: false },
+    { kind: "number", text: "1", changed: false }]);
+  assert.deepEqual(mergeSpans(spans, null).map((s) => s.changed), [false, false, false]);
+});
+
+test("a patch's rows are highlighted when first asked for, paired lines with their changed words", () => {
+  const patch = preparePatch(parsePatch("@@ -1,2 +1,2 @@\n \tx\n-const a = 1;\n+const a = 2;\n"), "src/a.js");
+  assert.equal(patch.longest, "@@ -1,2 +1,2 @@".length); // the hunk header is the widest here
+  assert.deepEqual(patch.maps, lineMaps(patch.rows));
+  const del = rowSpans(patch, 2);
+  assert.deepEqual(del.filter((s) => s.changed), [{ kind: "number", text: "1", changed: true }]);
+  assert.equal(del.map((s) => s.text).join(""), "const a = 1;");
+  assert.deepEqual(rowSpans(patch, 3).filter((s) => s.changed).map((s) => s.text), ["2"]);
+  assert.equal(rowSpans(patch, 2), del); // kept
+  assert.deepEqual(rowSpans(patch, 1), [{ kind: "plain", text: "\tx", changed: false }]);
+  assert.deepEqual(rowSpans(preparePatch(patch.rows, "notes.txt"), 3).map((s) => s.kind), ["plain", "plain", "plain"]);
 });
