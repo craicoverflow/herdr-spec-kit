@@ -12,6 +12,7 @@
 // It shows the focused space's run, or the one picked in the rail until focus moves to another space.
 //
 // Props: {bar}, {reader} and {changes} are the parts of its modals (modal.js, reader.js, changes.js). {watch: true} is the watcher.
+// {changes_fixture} draws the review screen from a JSON file; with {fps: true} it keeps scrolling the diff.
 // {tasks_file} starts on that run, as if picked in the rail. {fixture, fixture_prev?, select?} draws a report
 // from a JSON file instead (screenshots), with that task selected. {fps: true} shows the frame monitor and
 // keeps panning, to measure the frame budget.
@@ -42,7 +43,9 @@ import { progress, coordinatorTerm } from "./work.js";
 import { startCoordinator, startWork } from "./start.js";
 import { rail } from "./rail.js";
 import { inspector } from "./inspector.js";
-import { changesModal, initScreen, pollScreen, screenView } from "./changes.js";
+import {
+  changesModal, initScreen, loadFixture, measureScroll, pollScreen, screenView,
+} from "./changes.js";
 
 const EVERY = 2000;
 const COMMENTS = `${MOD}.comments`; // the unsent comments and dropped findings, kept by Herdr
@@ -114,8 +117,9 @@ export default class ControlRoom extends View {
     // A tab's props come from props(), not from init's argument.
     const given = props() ?? {};
     this.font = fonts().includes("IBM Plex Mono") ? "IBM Plex Mono" : settings().font_family;
-    this.part = given.bar || given.reader || given.changes ? given : null; // a modal's part
-    if (given.changes) return this.initChanges(given.changes, cx);
+    const review = given.changes || given.changes_fixture;
+    this.part = given.bar || given.reader || review ? given : null; // a modal's part
+    if (review) return this.initChanges(given, cx);
     if (this.part) {
       this.confirm = null; // the task action asking to be confirmed
       this.sent = null; // the one sent: {pending} | {at} | {error}
@@ -201,15 +205,17 @@ export default class ControlRoom extends View {
   }
 
   // The review screen's copy (changes.js).
-  initChanges(given, cx) {
+  initChanges({ changes, changes_fixture: fixture = null, fps }, cx) {
     this.report = null;
     this.typing = false;
     this.reading = false;
     this.keys = cx.focus_handle();
     this.initReview(cx);
-    initScreen(this, given);
+    initScreen(this, fixture ? {} : changes, fixture);
     if (checking()) return;
     cx.timer.after(100, () => { if (!this.typing) this.keys.focus(); });
+    if (fps) measureScroll(this, cx);
+    if (fixture) return loadFixture(this, cx);
     cx.timer.every(5000, (cx) => pollScreen(this, cx));
     // The Review button counts its review's time, and gives up on an ask after two minutes.
     cx.timer.every(1000, (cx) => {
@@ -416,7 +422,7 @@ export default class ControlRoom extends View {
   close() {
     for (const held of [this.open?.input, this.deed?.input, this.fields?.coordinator, this.fields?.work,
       this.pane?.code, this.code, this.menu?.trigger, this.menu?.list, this.screen?.editor?.input,
-      this.screen?.pane.code]) held?.release();
+      this.screen?.pane.code, this.screen?.scroll]) held?.release();
   }
 
   // A button's press: Merge, Answer and a gate's check ask first.
@@ -604,6 +610,7 @@ export default class ControlRoom extends View {
 
   // Types the Review sentence to the coordinator: it starts the reviewer, never this mod.
   askReview(task, cx) {
+    if (this.screen?.fixture) return;
     const term = this.around(task).coordinator;
     if (!term) return;
     const key = this.taskKey(task.id);
@@ -1317,7 +1324,7 @@ export default class ControlRoom extends View {
 
   render(cx) {
     if (this.part?.bar) return shellBar(this);
-    if (this.part?.changes) return screenView(this, this.font);
+    if (this.screen) return screenView(this, this.font);
     if (this.part) return reader(this, this.font);
     if (this.watcher) return div();
     this.takeGoto(cx);
