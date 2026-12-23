@@ -16,6 +16,7 @@ import { docBody } from "./reader.js";
 import { ICON_SIZE, RADIUS_MD, RADIUS_SM, UI_FONT } from "./style.js";
 
 export const INSPECTOR = 400;
+const TRIGGER_H = 20; // as tall as a button of controls.js
 
 // [mark, its colour in the palette, name]
 const RESULT = {
@@ -123,7 +124,7 @@ function picker(view, options) {
   const items = options.groups.flatMap((g) => g.items ?? [g]);
   const picked = items.find((i) => i.id === menu.pick) ?? items[0];
   const look = p.button.secondary;
-  const trigger = focusStyle(div().id("review-model"), p).flex().items_center().gap(4).px(10).py(3).rounded(RADIUS_MD)
+  const trigger = focusStyle(div().id("review-model"), p).flex().items_center().gap(4).h(TRIGGER_H).px(10).rounded(RADIUS_MD)
     .border(1).border_color(look.border).bg(look.fill).text_color(look.text).cursor_pointer()
     .hover((s) => s.bg(look.hover)).active((s) => s.bg(look.pressed))
     .track_focus(menu.trigger)
