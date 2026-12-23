@@ -133,3 +133,14 @@ test("del and add runs pair by position", () => {
   assert.deepEqual(rows.map((r) => r.kind), ["hunk", "del", "del", "add", "add", "add", "del", "context", "add"]);
   assert.deepEqual([...pairDiffRows(rows)].sort(([a], [b]) => a - b), [[1, 3], [2, 4], [3, 1], [4, 2]]);
 });
+
+test("only the differing middle is compared, and a huge one is skipped", () => {
+  const dense = "a.".repeat(200);
+  const { del, add } = wordDiff(`${dense}x;${dense}`, `${dense}y;${dense}`);
+  assert.equal(joined(del), `${dense}x;${dense}`);
+  assert.equal(changed(del)[0], "x");
+  assert.equal(changed(add)[0], "y");
+  // Over 40,000 cells: the app's engine interrupts a script that compares much more.
+  assert.equal(wordDiff(`${"a.".repeat(101)}`, `${".b".repeat(100)}.`), null);
+  assert.notEqual(wordDiff(`${"a.".repeat(100)}`, `${".b".repeat(100)}`), null);
+});

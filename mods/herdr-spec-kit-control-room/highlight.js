@@ -2,6 +2,7 @@
 // Pure: no herdr or gpui-kit, so node --test covers it. A span's kind names a colour in style.js.
 
 const MAX_LINE = 1000; // longer lines stay plain, so a minified file can't stall a frame
+const MAX_CELLS = 40000; // wordDiff's table: about 30 ms in the app's engine
 
 const EXTENSIONS = new Map(Object.entries({
   js: "js mjs cjs jsx ts tsx mts cts", py: "py pyi pyw", go: "go", sh: "sh bash zsh ksh",
@@ -169,16 +170,29 @@ function add(segments, text, changed) {
   else segments.push({ text, changed });
 }
 
+/** How many pieces from the start (step 1) or the end (step -1) are the same, up to `limit`. */
+function same(a, b, step, limit) {
+  let n = 0;
+  while (n < limit && a.at(step > 0 ? n : -1 - n) === b.at(step > 0 ? n : -1 - n)) n++;
+  return n;
+}
+
 /**
  * The changed words between a removed line and the added line paired with it:
  * {del: [{text, changed}], add: [{text, changed}]}, or null when under 30% of the longer
- * line is common to both, or either line is very long.
+ * line is common to both, or either line is very long, or too much differs to compare.
  */
 export function wordDiff(delText, addText) {
   if (delText.length > MAX_LINE || addText.length > MAX_LINE) return null;
   const longest = Math.max(delText.length, addText.length);
   if (!longest) return null;
-  const a = pieces(delText), b = pieces(addText);
+  const from = pieces(delText), to = pieces(addText);
+  // The same start and end need no table, so a small edit in a long line stays cheap.
+  const head = same(from, to, 1, Math.min(from.length, to.length));
+  const tail = same(from, to, -1, Math.min(from.length, to.length) - head);
+  const a = from.slice(head, from.length - tail), b = to.slice(head, to.length - tail);
+  if (a.length * b.length > MAX_CELLS) return null;
+  const start = from.slice(0, head).join(""), end = from.slice(from.length - tail).join("");
   // Longest common subsequence by characters: best[i][j] is for a from i and b from j.
   const width = b.length + 1;
   const best = new Uint16Array((a.length + 1) * width);
@@ -190,19 +204,26 @@ export function wordDiff(delText, addText) {
         : Math.max(best[at + width], best[at + 1]);
     }
   }
-  if (best[0] / longest < 0.3) return null;
+  if ((start.length + best[0] + end.length) / longest < 0.3) return null;
   const out = { del: [], add: [] };
+  const both = (text) => {
+    if (!text) return;
+    add(out.del, text, false);
+    add(out.add, text, false);
+  };
+  both(start);
   let i = 0, j = 0;
   while (i < a.length || j < b.length) {
     if (a[i] === b[j]) {
-      add(out.del, a[i++], false);
-      add(out.add, b[j++], false);
+      both(a[i++]);
+      j++;
     } else if (j >= b.length || (i < a.length && best[(i + 1) * width + j] >= best[i * width + j + 1])) {
       add(out.del, a[i++], true);
     } else {
       add(out.add, b[j++], true);
     }
   }
+  both(end);
   return out;
 }
 
