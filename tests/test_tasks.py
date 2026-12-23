@@ -1857,7 +1857,7 @@ class PlanMerge(unittest.TestCase):
 
 
 class PlanReviewGate(unittest.TestCase):
-    CARD = "D%d S0 V0 R%d N0 C0 → haiku:medium · advisor none\n"
+    CARD = "D%d S0 V0 R%d N0 C0 → haiku:medium · advisor none\ncontext: 20k\n"
 
     def gate(self, n=1, d=0, r=0, gate="cmd:true", override=False, repos=(".",), effort="medium"):
         body = "".join(line(i, "repo %s · tier haiku · effort %s · gate %s · merge never · status pending"
@@ -1896,6 +1896,114 @@ class PlanReviewGate(unittest.TestCase):
     def test_plain_lint_says_nothing_about_review(self):
         fx = Fixture(self, line(1, "repo . · tier haiku · effort medium · gate pr · status pending"))
         self.assertNotIn("review_required", run("lint", fx.path)[1])
+
+
+class ContextCeiling(unittest.TestCase):
+    """`lint --plan` compares each brief's `context: <n>k` estimate with [workers] carry_max_pct."""
+
+    CARD = "\n## Sizing\n\nD0 S0 V0 R0 N0 C0 → haiku:medium · advisor none\n"
+
+    def lint(self, *tasks, config=None, status="draft", plan=True):
+        """tasks: (estimate line or None, worker or None, tier, flag or None), one per task."""
+        body = ""
+        for i, (_, worker, tier, flag) in enumerate(tasks, 1):
+            same = i > 1 and worker and tasks[i - 2][1] == worker
+            body += line(i, "%s%srepo . · tier %s · effort medium%s · gate cmd:true · merge never · status pending"
+                         % ("needs T%d · " % (i - 1) if same else "", "worker %s · " % worker if worker else "",
+                            tier, " · " + flag if flag else ""))
+        fx = Fixture(self, body, status=status, briefs=range(1, len(tasks) + 1), prefix="p")
+        for i, (estimate, _, tier, _) in enumerate(tasks, 1):
+            # Only Haiku is what these factors map to; an override line makes a plan review required.
+            card = self.CARD.replace("haiku", tier) + ("" if tier == "haiku" else "override: test\n") + (estimate + "\n" if estimate else "")
+            fx.write_brief(i, GOOD_BRIEF.format(n=i) + card)
+        with open(os.path.join(fx.plans, "p-plan.md"), "w") as f:
+            f.write("# Plan\n\n## Coverage\n| Criterion | Task |\n|---|---|\n"
+                    + "".join("| c%d | T%d |\n" % (i, i) for i in range(1, len(tasks) + 1)))
+        path = os.path.join(fx.root, "config.toml")
+        if config is not None:
+            with open(path, "w") as f:
+                f.write(config)
+        env = dict(os.environ, HSK_CONFIG=path)
+        env.pop("HSK_CONFIG_JSON", None)
+        code, out, err = run("lint", fx.path, *(["--plan"] if plan else []), env=env)
+        self.assertEqual((code, out["errors"]), (0, []), err)
+        return out
+
+    def over(self, *tasks, **kw):
+        return [w for w in self.lint(*tasks, **kw)["warnings"] if "context" in w]
+
+    def task(self, k, worker=None, tier="sonnet", flag=None):
+        return ("context: %dk" % k, worker, tier, flag)
+
+    def test_a_task_over_the_ceiling_warns(self):
+        self.assertEqual(self.over(self.task(160)), [
+            "T1: estimated context 171k is over the 160k ceiling (40% of 400k) on its own; suggest a split"])
+
+    def test_at_the_ceiling_is_not_over(self):
+        self.assertEqual(self.over(self.task(149)), [])
+        self.assertEqual(len(self.over(self.task(150))), 1)
+
+    def test_the_line_takes_any_case_and_spaces(self):
+        self.assertEqual(len(self.over(("  Context:  160K  ", None, "sonnet", None))), 1)
+
+    def test_a_group_sum_warns_at_the_task_that_passes_it(self):
+        group = [self.task(80, "W1"), self.task(60, "W1"), self.task(5, "W1"), self.task(30, "W1")]
+        self.assertEqual(self.over(*group), [
+            "W1: estimated context reaches 186k at T4, over the 160k ceiling (40% of 400k); "
+            "start a new group at T4 or add clear to it"])
+
+    def test_clear_on_that_task_silences_it(self):
+        self.assertEqual(self.over(self.task(100, "W1"), self.task(60, "W1", flag="clear")), [])
+
+    def test_at_the_ceiling_the_next_task_starts_clean_unless_carry(self):
+        self.assertEqual(self.over(self.task(149, "W1"), self.task(20, "W1")), [])
+        out = self.over(self.task(149, "W1"), self.task(20, "W1", flag="carry"))
+        self.assertEqual(len(out), 1)
+        self.assertIn("reaches 180k at T2", out[0])
+
+    def test_a_task_over_on_its_own_inside_a_group_warns_about_the_task(self):
+        out = self.over(self.task(10, "W1"), self.task(160, "W1"))
+        self.assertEqual(len(out), 1)
+        self.assertTrue(out[0].startswith("T2: "), out)
+
+    def test_separate_tasks_do_not_add_up(self):
+        self.assertEqual(self.over(self.task(100), self.task(100)), [])
+
+    def test_haiku_is_also_held_to_carry_max_tokens(self):
+        self.assertEqual(self.over(self.task(60, tier="haiku")), [
+            "T1: estimated context 71k is over the 65k ceiling ([workers] carry_max_tokens on Haiku) on its own; "
+            "suggest a split"])
+        self.assertEqual(self.over(self.task(60)), [])
+        # One agent runs a group, on its highest tier.
+        self.assertEqual(self.over(self.task(40, "W1", "haiku"), self.task(40, "W1")), [])
+
+    @unittest.skipIf(sys.version_info < (3, 11), "reading the config needs tomllib")
+    def test_a_configured_carry_max_pct_moves_the_ceiling(self):
+        config = "[workers]\ncarry_max_pct = 20\n"
+        self.assertEqual(self.over(self.task(70), config=config), [
+            "T1: estimated context 81k is over the 80k ceiling (20% of 400k) on its own; suggest a split"])
+
+    def test_a_bad_config_warns_once_and_does_not_crash(self):
+        out = self.over(self.task(500), self.task(500), config="[workers]\ncarry_max_pct = 0\n")
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("context estimates were not checked", out[0])
+
+    def test_a_warning_does_not_require_a_plan_review(self):
+        out = self.lint(self.task(200, tier="haiku"))
+        self.assertTrue(out["warnings"])
+        self.assertFalse(out["review_required"])
+
+    def test_a_missing_or_bad_line_warns_only_on_a_draft(self):
+        for estimate in (None, "context: about 70k", "context: 70"):
+            tasks = [(estimate, None, "sonnet", None)]
+            out = self.over(*tasks)
+            self.assertEqual(len(out), 1, estimate)
+            self.assertIn("T1: ", out[0])
+            self.assertIn("context: <n>k", out[0])
+            self.assertEqual(self.over(*tasks, status="approved"), [], estimate)
+
+    def test_plain_lint_says_nothing(self):
+        self.assertEqual(self.over(self.task(500), (None, None, "sonnet", None), plan=False), [])
 
 
 class Approval(unittest.TestCase):

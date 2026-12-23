@@ -31,7 +31,8 @@ programs). Report its errors as blockers and do not re-check them by hand.
    check its facts against the brief: is D really 0 (is the design settled)? Is V right (does a
    `cmd:` gate exercise the behaviour, or only lint)? Are S, R, N and C right? Flag a missing card, a
    card off the mapping with no `override:` (`../plan/reference.md`, "Tier") and an `override:` whose
-   reason does not hold. Each is a suggestion (task ID and evidence, and the
+   reason does not hold. Check too that its `context: <n>k` estimate is plausible for what the task reads
+   and runs (`../plan/reference.md`, "Tier"). Each is a suggestion (task ID and evidence, and the
    factor's new value) unless it breaks a plan rule.
 8. Rounds after the first skip check 7: re-check only what the earlier blockers named.
 

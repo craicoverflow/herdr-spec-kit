@@ -3,7 +3,6 @@ config.toml
 .DS_Store
 __pycache__/
 plans/
-specs/
 !tests/fixtures/**/plans/
 !tests/fixtures/**/specs/
 !examples/demos/**/plans/

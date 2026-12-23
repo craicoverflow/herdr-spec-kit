@@ -46,10 +46,10 @@ code_mode = false
 # When a worker group hands over to its next task, context carries over while below `carry_max_pct`% of the
 # model's window (and below `carry_max_tokens` on Haiku); at or above either limit, `hsk` clears at the task
 # boundary (`carry` and `clear` on a task line still override). Lower `carry_max_pct` when Claude Code's
-# `autoCompactWindow` compacts earlier than 55% (for example, 400000 tokens on a 1M window compacts at 40%, so
+# `autoCompactWindow` compacts earlier than 40% (for example, 400000 tokens on a 1M window compacts at 40%, so
 # set `carry_max_pct = 35` to clear cleanly between tasks instead of compacting mid-task).
-# Defaults when unset: carry_max_pct = 55, carry_max_tokens = 65000
-carry_max_pct = 55
+# Defaults when unset: carry_max_pct = 40, carry_max_tokens = 65000
+carry_max_pct = 40
 carry_max_tokens = 65000
 
 # Lean starts for every Claude agent the kit launches (spec, idea, planner, reviewers, triage,

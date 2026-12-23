@@ -8,6 +8,12 @@ A task line may also carry `advisor <model>` and `kind <label>`. `lint` reads ea
 (`D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none`, and an optional `override: <reason>`) and checks the line
 against the card and the card against a fixed mapping; a missing card only warns.
 
+Under the card, `context: <n>k` is the planner's estimate of the tokens the task adds to its worker's context. It
+changes no tier, effort or advisor. `lint --plan` adds each worker group's estimates, as the hand-over would carry
+them, and warns about a task or a group over `[workers] carry_max_pct` (and `carry_max_tokens` on Haiku), and
+about a missing line while the file is a draft. These are only warnings: they change neither the exit code nor
+`review_required`.
+
 A task line may carry one `verify` segment, a check that runs after the PR is merged: `verify cmd:<command>`,
 or `verify check:<card> <args>`, a check card from the KB (`profiles.py checks`) with one arg per `params` entry
 (split as a shell would; `lint` warns on an unapproved card while the file is a draft, and errors after).
@@ -126,6 +132,11 @@ SIZING_RE = re.compile(r"^## Sizing\s*$", re.M)
 CARD_RE = re.compile(
     r"D([0-2])\s+S([0-2])\s+V([0-2])\s+R([0-2])\s+N([0-2])\s+C([0-2])\s*(?:→|->)\s*"
     r"(\w+):(\w+)\s*·\s*advisor\s+(\w+)")
+CONTEXT_RE = re.compile(r"^context:\s*(\d+)k$", re.I)
+# The window `context_pct` is a share of: status-line records of Haiku, Sonnet and Opus 5.5 workers
+# (context_tokens / context_pct) all gave about 400k.
+CONTEXT_WINDOW = 400000
+LEAN_START = 11000  # what a fresh worker holds before its task adds anything
 HANDOFF_RE = re.compile(r"^## Handoff\s*$", re.M)
 SCOPE_RE = re.compile(r"^## Scope\s*$", re.M)
 
@@ -792,16 +803,31 @@ def lint_groups(tf):
     return errors
 
 
-def read_card(text):
-    """The brief's sizing card: None (no `## Sizing` section), "bad" (unparsable) or a dict
-    with the factors, tier, effort, advisor and whether an `override:` reason is given."""
+def sizing_section(text):
+    """The body of the brief's `## Sizing` section, or None."""
     m = SIZING_RE.search(text)
     if m is None:
         return None
     body = text[m.end():]
     nxt = re.search(r"^## ", body, re.M)
-    if nxt:
-        body = body[:nxt.start()]
+    return body[:nxt.start()] if nxt else body
+
+
+def read_estimate(text):
+    """The `context: <n>k` line of the `## Sizing` section, in tokens, or None."""
+    for ln in (sizing_section(text) or "").splitlines():
+        m = CONTEXT_RE.match(ln.strip())
+        if m:
+            return int(m.group(1)) * 1000
+    return None
+
+
+def read_card(text):
+    """The brief's sizing card: None (no `## Sizing` section), "bad" (unparsable) or a dict
+    with the factors, tier, effort, advisor and whether an `override:` reason is given."""
+    body = sizing_section(text)
+    if body is None:
+        return None
     card = None
     override = False
     for ln in body.splitlines():
@@ -882,6 +908,43 @@ def lint_group_tiers(tf):
     return out
 
 
+def lint_context(tf, estimates):
+    """Warnings for tasks and worker groups whose estimated context is over the hand-over ceiling.
+    `estimates` maps a task ID to tokens, or None."""
+    try:
+        import kitconfig
+        max_pct, max_tokens = kitconfig.Config().carry_limits()
+    except kitconfig.ConfigError as e:
+        return ["context estimates were not checked: %s" % e]
+    out = []
+    seen = set()
+    for first in tf.tasks():
+        if first.id in seen:
+            continue
+        group = tf.group(first)
+        seen.update(x.id for x in group)
+        ceiling = CONTEXT_WINDOW * max_pct // 100
+        why = "%d%% of %dk" % (max_pct, CONTEXT_WINDOW // 1000)
+        # The hand-over clears on either limit on Haiku, so the smaller one is the ceiling.
+        if tf.worker_tier(group) == "haiku" and max_tokens < ceiling:
+            ceiling, why = max_tokens, "[workers] carry_max_tokens on Haiku"
+        limit = "over the %dk ceiling (%s)" % (ceiling // 1000, why)
+        total = LEAN_START
+        for i, t in enumerate(group):
+            # As hsk.should_carry decides at run time.
+            if i and (t.find("clear") is not None or (total >= ceiling and t.find("carry") is None)):
+                total = LEAN_START
+            add = estimates.get(t.id) or 0
+            total += add
+            if LEAN_START + add > ceiling:
+                out.append("%s: estimated context %dk is %s on its own; suggest a split"
+                           % (t.id, (LEAN_START + add) // 1000, limit))
+            elif total > ceiling:
+                out.append("%s: estimated context reaches %dk at %s, %s; start a new group at %s or add clear to it"
+                           % (t.get("worker"), total // 1000, t.id, limit, t.id))
+    return out
+
+
 def plan_review_gate(tf, cards, errors, warnings):
     """(review_required, reason) for `--plan`: skip Round 1 plan-review on simple, lint-clean plans
     (1-2 tasks, single repo, settled/partly-settled design D<=1, low/moderate risk R<=1, no sizing
@@ -942,6 +1005,7 @@ def lint_result(tf, plan=False):
     errors = list(tf.errors)
     warnings = []
     cards = {}
+    estimates, unestimated = {}, []
     if plan:
         e, w = lint_plan(tf)
         errors.extend("plan: " + x for x in e)
@@ -1065,6 +1129,9 @@ def lint_result(tf, plan=False):
                 card = read_card(text)
                 cards[t.id] = card
                 lint_sizing(t, card, errors, warnings)
+                estimates[t.id] = read_estimate(text)
+                if isinstance(card, dict) and estimates[t.id] is None:
+                    unestimated.append(t.id)
 
     errors.extend(lint_groups(tf))
     warnings.extend(lint_group_tiers(tf))
@@ -1101,6 +1168,11 @@ def lint_result(tf, plan=False):
         req, why = plan_review_gate(tf, cards, errors, warnings)
         res["review_required"] = req
         res["review_reason"] = why
+        # After the review gate: an estimate never makes a plan review required.
+        if tf.status == "draft":
+            warnings.extend("%s: the '## Sizing' section has no readable 'context: <n>k' line" % tid
+                            for tid in unestimated)
+        warnings.extend(lint_context(tf, estimates))
     return res
 
 

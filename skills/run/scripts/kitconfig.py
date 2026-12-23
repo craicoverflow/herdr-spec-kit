@@ -35,7 +35,7 @@ DEFAULTS = {
     "review": {"argv": ["claude", "--model", "sonnet", "--effort", "medium"]},
     # code_mode: false (never), "task" (tasks whose line says `code on`), true (every worker, except
     # tasks whose line says `code off`). Claude Code's experimental Code Mode (docs/spike-code-mode.md).
-    "workers": {"extra_args": [], "code_mode": False, "carry_max_pct": 55, "carry_max_tokens": 65000},
+    "workers": {"extra_args": [], "code_mode": False, "carry_max_pct": 40, "carry_max_tokens": 65000},
     "layout": {"agent_tabs": True},
     "gates": {"pr": {"timeout_minutes": 120}},
     # billing: no default here; Config.billing() reads it from the login (login_billing).

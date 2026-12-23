@@ -1920,7 +1920,7 @@ footer {
     <span class="kicker teal">Serial Dispatch &amp; Post-Merge Verify</span>
     <h2 id="dag-heading">Worker groups, zero-token PR watch, and <code>@verified</code> edges.</h2>
     <p class="section-lead">
-      Tasks that ship as one PR share a worker group (<code>worker W1</code>), carrying warm context while usage stays under 55% (and under 65k tokens on Haiku). On a <code>pr</code> gate the worker pushes and ends immediately; <code>hsk watch</code> polls checks at zero token cost, enforces <code>merge never|ask|auto</code>, and holds <code>needs T2@verified</code> dependents until the PR merges and <code>verify cmd:…</code> (or an approved <code>verify check:&lt;card&gt;</code>) passes.
+      Tasks that ship as one PR share a worker group (<code>worker W1</code>), carrying warm context while usage stays under 40% (and under 65k tokens on Haiku). On a <code>pr</code> gate the worker pushes and ends immediately; <code>hsk watch</code> polls checks at zero token cost, enforces <code>merge never|ask|auto</code>, and holds <code>needs T2@verified</code> dependents until the PR merges and <code>verify cmd:…</code> (or an approved <code>verify check:&lt;card&gt;</code>) passes.
     </p>
 
     <div class="dag-controls">
@@ -2424,7 +2424,7 @@ footer {
         ['t-sys', 'hsk drive plans/API-142-tasks.md → running in the background · 0 tokens'],
         ['t-sys', 'tasks.py repos → 1 repo trusted by Claude Code · worktree ~/.herdr/worktrees/api/API-142-T1'],
         ['t-ok', '✓ T1 (worker W1 · haiku:low) → finish --status done · gate cmd:pytest passed'],
-        ['t-info', 'hsk dispatch T2 → warm hand-over on W1 (ctx 19% < 55%) → PR #87 opened, worker ended'],
+        ['t-info', 'hsk dispatch T2 → warm hand-over on W1 (ctx 19% < 40%) → PR #87 opened, worker ended'],
         ['t-sys', 'hsk drive → PR #87 checks 4/4 green · ready to merge · needs your yes'],
         ['t-user', '> yes, merge PR #87'],
         ['t-ok', '✓ hsk merge T2 --yes → merged · tasks.py verify passed → T4 (needs T2@verified) unlocked']
@@ -2523,7 +2523,7 @@ footer {
       name: 'Plan & Lint',
       cmd: ':plan · tasks.py lint',
       title: 'Thin plan, tasks contract, and stand-alone briefs',
-      desc: 'A read-only planner in its own Herdr tab (default Sonnet at high, or `[planner] argv` such as `agy`) records a clean-clone baseline if gates need a build, scores `D S V R N C` with `hsk size`, asks you once who may merge each PR (showing matching check cards, or asking how to verify the task live and drafting one), writes `plans/<prefix>-tasks.md` and one stand-alone brief per task, and lints with `tasks.py lint --plan` (skipping cold review on simple 1–2 task single-repo D≤1, R≤1 lint-clean plans). The result ends with each task’s effective merge policy and the projected spend. `hsk approve plan --tasks` refuses while a named card is missing or unapproved.',
+      desc: 'A read-only planner in its own Herdr tab (default Sonnet at high, or `[planner] argv` such as `agy`) records a clean-clone baseline if gates need a build, scores `D S V R N C` with `hsk size`, asks you once who may merge each PR (showing matching check cards, or asking how to verify the task live and drafting one), writes `plans/<prefix>-tasks.md` and one stand-alone brief per task with a context estimate (lint warns when it is over the carry limit), and lints with `tasks.py lint --plan` (skipping cold review on simple 1–2 task single-repo D≤1, R≤1 lint-clean plans). The result ends with each task’s effective merge policy and the projected spend. `hsk approve plan --tasks` refuses while a named card is missing or unapproved.',
       facts: [['Default model', 'sonnet:high (1h cache)'], ['Sizing rubric', 'D S V R N C → tier:effort'], ['Approval', 'explicit yes required']],
       ioHead: 'Sample linted tasks-file line',
       ioBody: `- [ ] [[API-142-briefs/T2]] · T2 · needs T1 · worker W1 · repo ./api · tier sonnet · effort medium · advisor opus · gate pr · merge ask · verify cmd:./scripts/smoke.sh · status pending`
@@ -2533,8 +2533,8 @@ footer {
       name: 'Serial Run',
       cmd: ':run · :build',
       title: 'Ephemeral sub-agents in isolated Herdr worktrees',
-      desc: 'The coordinator starts `hsk drive`, a loop with no model in it: each `hsk tick` takes one step, and the coordinator wakes only when there is something to tell you, once for each thing. A worker that goes silent gets one nudge, then triage. Before first dispatch, `tasks.py repos` checks Claude Code folder trust. Each task runs serially in `~/.herdr/worktrees/<repo>/<branch>` as an `hc run --parent --no-notify` child. Worker groups (`W1`) reuse the live agent while context stays under 55% (<65k tokens on Haiku), following `build`: thin slices, tests first, clean tree, ≤15-line handoff via `hsk finish`.',
-      facts: [['Worker cache', '5m TTL (1.25× write)'], ['Worker tools', '7 lean tools (~11k tok)'], ['Carry limit', '<55% ctx (<65k Haiku)']],
+      desc: 'The coordinator starts `hsk drive`, a loop with no model in it: each `hsk tick` takes one step, and the coordinator wakes only when there is something to tell you, once for each thing. A worker that goes silent gets one nudge, then triage. Before first dispatch, `tasks.py repos` checks Claude Code folder trust. Each task runs serially in `~/.herdr/worktrees/<repo>/<branch>` as an `hc run --parent --no-notify` child. Worker groups (`W1`) reuse the live agent while context stays under 40% (<65k tokens on Haiku), following `build`: thin slices, tests first, clean tree, ≤15-line handoff via `hsk finish`.',
+      facts: [['Worker cache', '5m TTL (1.25× write)'], ['Worker tools', '7 lean tools (~11k tok)'], ['Carry limit', '<40% ctx (<65k Haiku)']],
       ioHead: 'Worker report marker contract',
       ioBody: `worker      ──▶ python3 "$HSK" finish plans/API-142-tasks.md T1 --status done < T1.md\nhsk finish  ──▶ checks clean git tree & ≤15 lines → writes .T1.report\nhsk drive   ──▶ settles it in code: runs the cmd gate, then the next step\ncoordinator ──▶ wakes to tell you: relays the say line word for word`
     },
@@ -2709,7 +2709,7 @@ footer {
       ]
     },
     {
-      caption: 'Step 2/7 · T1 passes cmd gate; warm hand-over to T2 on live W1 agent (ctx 19% < 55%)',
+      caption: 'Step 2/7 · T1 passes cmd gate; warm hand-over to T2 on live W1 agent (ctx 19% < 40%)',
       nodes: { T1: ['st-done', 'done ✓ ($0.02)'], T2: ['st-running', 'running · warm carry'], T3: ['', 'ready next'], T4: ['', 'needs T2@verified'] },
       edges: [['de-12', 'edge-active']],
       board: [
@@ -3189,7 +3189,7 @@ footer {
       summary: 'Holds the kit’s operational mechanics so no LLM follows a fragile prose recipe or parses config.toml. Builds role-specific lean argv flags, registers sessions, dispatches workers, runs the retry ladder, and freezes phase approvals.',
       bullets: [
         'Injects CLAUDE_CODE_PROMPT_CACHE_TTL (1h or 5m), role --tools lists, and experimental Code Mode flags.',
-        'Handles fresh worker starts, warm worker-group hand-overs (<55% ctx), and claude --resume --effort raises.',
+        'Handles fresh worker starts, warm worker-group hand-overs (<40% ctx), and claude --resume --effort raises.',
         'Exit codes: 0 ok, 1 usage/refused step, 2 bad config, 3 agent or gate failure (with compact JSON on stdout).'
       ],
       extra: 'Subcommands: dispatch · wait · settle · triage · answer · watch · on-ready · pr-rule · fix · merge · tick · drive · pause · stop · escalate · resume · report · runs · diff · agent · approve · size · cost · coordinator · mod',
@@ -3216,7 +3216,7 @@ footer {
       bullets: [
         'Evaluates dependency edges (`needs T1`, `T2@merged`, `T2@verified`) and effective merge authority: the strictest of the task line, `pr.toml`, a check card’s `merge_advice` and its pre-merge trial.',
         'Runs `verify cmd:…` or an approved `verify check:<card> <args>` (sha256-pinned script, `--phase before|after`); only exit 0 verifies.',
-        'Lints `## Sizing` cards against the fixed rubric, checks Coverage tables, and skips Round 1 cold plan-review on simple 1–2 task lint-clean plans.',
+        'Lints `## Sizing` cards against the fixed rubric, checks Coverage tables, warns when a task’s or worker group’s estimated context is over the carry limit, and skips Round 1 cold plan-review on simple 1–2 task lint-clean plans.',
         'Adds or amends tasks and briefs (`tasks.py add`, `tasks.py amend`), validating with `lint --plan` in memory and refusing on any error.',
         'Changes the run order or a task’s `needs` after approval (`tasks.py reorder T5 --before T3`), only on your explicit yes and only for tasks that have not started. It refuses cycles and split worker groups, and logs your words.',
         'Creates isolated Herdr git worktrees (`~/.herdr/worktrees/<repo>/<branch>`) and renders the read-only `board`.'

@@ -147,6 +147,8 @@ Merge authority comes from the approved task line: `merge never|ask|auto`, omitt
 After sizing the tasks, the planner asks you once which value each PR gets, with a proposal per PR (a spec
 statement or a profile only shapes the proposal), and asks again only about PRs added later.
 `tasks.py lint --plan` errors on a PR task with no `merge`.
+It also warns, without blocking, when a task's or a worker group's estimated context (the brief's
+`context: <n>k` line) is over the `[workers] carry_max_pct` ceiling.
 `pr.toml` can only tighten the value. When a PR is green and approved, the run merges it with `hsk merge` (on
 `auto`, or on `ask` after your yes), or tells you it is ready (on `never`). `hsk merge` checks everything
 again first and never bypasses branch rules. With `after_merge main_ci`, the task finishes only once the
@@ -318,7 +320,7 @@ the `run` skill starts. Do not add `--disable-slash-commands`: probe V2 showed i
 
 The `run` skill passes one `--settings` JSON to every worker. It holds the status line and, when a task has an
 `advisor`, `advisorModel` (probe V4 showed this works on Claude Code 2.1.337; on a version where it does not, the run
-says advisors are unavailable). At a hand-over to the next task of a worker group, warm context carries over by default while context usage stays under 55% (and under 65k tokens on Haiku), falling back to `/clear` (or a fresh worker on an effort change) above that or when the next task has the `clear` flag; `carry` forces carry-over regardless. When effort changes across tasks while carrying context, `hsk` ends the worker and resumes its session with `claude --resume <id> --effort <level>`. The kit
+says advisors are unavailable). At a hand-over to the next task of a worker group, warm context carries over by default while context usage stays under 40% (and under 65k tokens on Haiku), falling back to `/clear` (or a fresh worker on an effort change) above that or when the next task has the `clear` flag; `carry` forces carry-over regardless. When effort changes across tasks while carrying context, `hsk` ends the worker and resumes its session with `claude --resume <id> --effort <level>`. The kit
 never sends `/effort`: it saves the level as your default in `~/.claude/settings.json` (probe V1). The effort raise
 after a failed gate ends the worker and resumes its session with `--effort` (probe 8). Cost attribution follows the
 new transcript that `/clear` starts. Every agent the kit waits on or ends starts with `hc run --no-notify`, so its
