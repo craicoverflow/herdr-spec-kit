@@ -2,10 +2,18 @@
 // the right, the person's comments and the reviewer's findings under their lines, and Send. It is another copy
 // of the mod, so it reads the report and the diff itself; comments live in Herdr's shared state. What it shows
 // only changes on Reload. `view` is its ControlRoom; `view.screen` its state.
+//
+// With a fixture (screenshots, frame times) it draws a JSON file instead: no `hsk`, comments stay in memory,
+// and Send, Dismiss, Review and PR do nothing.
 
 import { div } from "gpui-kit";
-import { v_flex, Scrollbar, TextareaState, Textarea, v_virtual_list } from "gpui-base";
-import { hc, theme, settings, terminals, closeOverlay } from "herdr";
+import {
+  v_flex, Scrollbar, TextareaState, Textarea, v_virtual_list, VirtualListScrollHandle,
+} from "gpui-base";
+import { fps_monitor } from "gpui-fps";
+import {
+  hc, readTextFile, window as appWindow, theme, settings, terminals, closeOverlay,
+} from "herdr";
 import {
   MOD, localReport, command, wantsYes, deliver, can, GO_ON, UNFOLLOWED,
 } from "./model.js";
@@ -20,6 +28,7 @@ import { reviewControl } from "./inspector.js";
 
 const EVERY = 5000;
 const SIDE = 260; // the file list's width
+const SWEEP = 2; // rows each {fps: true} step scrolls
 const ADDED = "#22c55e24";
 const REMOVED = "#ef444424";
 
@@ -30,12 +39,14 @@ export const changesModal = (tasksFile, taskId, machine, path = null) => ({
 });
 
 /** Sets up `view` for the screen; the caller starts the reading. */
-export function initScreen(view, { tasksFile, taskId, machine, initialPath }) {
+export function initScreen(view, { tasksFile, taskId, machine, initialPath }, fixture = null) {
   view.machine = machine ?? null;
   view.selected = taskId;
   view.openTab = "artifact"; // what the Review button's ticking and keys expect
   view.screen = {
     tasksFile, taskId, initialPath,
+    fixture, // the JSON file drawn instead of a run
+    scroll: null, lines: 0, lineH: 0, // {fps: true}'s handle, and the diff list it scrolls
     files: null, latest: null, // the diff on screen, and the last one read
     path: null, patches: {}, // {path: {pending, rows, truncated, why, error}}
     editor: null, // {path, input, item} or {path, input, side, line, quote, head}
@@ -45,8 +56,12 @@ export function initScreen(view, { tasksFile, taskId, machine, initialPath }) {
   };
 }
 
-const state = (view) => view.commentState(view.taskKey(view.screen.taskId));
-const setState = (view, next) => view.setCommentState(view.taskKey(view.screen.taskId), next);
+const state = (view) => (view.screen.fixture ? view.fixtureComments
+  : view.commentState(view.taskKey(view.screen.taskId)));
+function setState(view, next) {
+  if (view.screen.fixture) view.fixtureComments = next;
+  else view.setCommentState(view.taskKey(view.screen.taskId), next);
+}
 const taskOf = (view) => view.report?.tasks.find((t) => t.id === view.screen.taskId) ?? null;
 
 function reviewOf(view, task) {
@@ -82,7 +97,7 @@ function show(view, files) {
 
 export function pollScreen(view, cx) {
   const s = view.screen;
-  if (view.reading) return;
+  if (s.fixture || view.reading) return;
   view.reading = true;
   cx.spawn(async (cx) => {
     try {
@@ -95,6 +110,55 @@ export function pollScreen(view, cx) {
     for (const [path, patch] of Object.entries(s.patches)) if (patch.error) delete s.patches[path];
     loadPatches(view, cx);
     showHandoff(view, cx);
+    cx.notify();
+  });
+}
+
+// ---- the fixture
+
+const rowsOf = (out) => ({ rows: parsePatch(out.text), truncated: out.truncated, why: out.why });
+
+/** Fills the screen from its fixture file, once. */
+export function loadFixture(view, cx) {
+  const s = view.screen;
+  cx.spawn(async (cx) => {
+    try {
+      const raw = await readTextFile(s.fixture);
+      if (raw == null) throw new Error(`No such fixture: ${s.fixture}`);
+      const { task, report, files, patches, comments } = JSON.parse(raw);
+      view.report = localReport(report, null);
+      view.fixtureComments = comments ?? { comments: [], dropped: [] };
+      s.taskId = view.selected = task;
+      s.latest = files;
+      show(view, files);
+      for (const { path, binary } of files.files) {
+        if (binary) continue;
+        s.patches[path] = patches[path] ? rowsOf(patches[path]) : { error: "Not in the fixture" };
+      }
+      view.artifacts[view.taskKey(task)] = { result: files };
+    } catch (e) {
+      s.problem = String(e?.message ?? e);
+    }
+    cx.notify();
+  });
+}
+
+// ---- {fps: true}
+
+/** Scrolls the diff down and up for ever, to measure its frame times. */
+export function measureScroll(view, cx) {
+  const s = view.screen;
+  s.scroll = VirtualListScrollHandle.new();
+  let at = 0;
+  let step = SWEEP;
+  cx.timer.every(16, (cx) => {
+    if (!appWindow()?.visible || !s.lines) return;
+    // The last row that can be at the top, so the sweep turns as soon as the end shows.
+    const last = Math.max(0, s.lines - Math.floor(s.scroll.viewport_size().height / s.lineH));
+    if (at >= last) step = -SWEEP;
+    else if (at <= 0) step = SWEEP;
+    at = Math.max(0, Math.min(last, at + step));
+    s.scroll.scroll_to_item(at, "top");
     cx.notify();
   });
 }
@@ -118,7 +182,7 @@ export function reload(view, cx) {
 
 export function loadPatches(view, cx) {
   const s = view.screen;
-  if (!s.files?.head) return;
+  if (s.fixture || !s.files?.head) return;
   const { patches, files: { base, head, files } } = s;
   const shown = files.find((f) => f.path === s.path);
   for (const path of new Set([...(shown && !shown.binary ? [s.path] : []), ...needed(view)])) {
@@ -145,7 +209,7 @@ export function loadPatches(view, cx) {
 function showHandoff(view, cx) {
   const s = view.screen;
   const task = view.report && taskOf(view);
-  if (!task?.handoff || !s.files || s.files.files.length || s.pane.doc?.path === task.handoff) return;
+  if (s.fixture || !task?.handoff || !s.files || s.files.files.length || s.pane.doc?.path === task.handoff) return;
   openDoc(s.pane, { kind: "handoff", path: task.handoff }, view.machine, cx);
 }
 
@@ -267,6 +331,7 @@ export function clickRow(view, key, cx) {
 // ---- sending
 
 export function dismiss(view, n, cx) {
+  if (view.screen.fixture) return;
   forgetRefusal(view);
   view.dismiss({ task: view.screen.taskId, n }, cx);
 }
@@ -276,7 +341,7 @@ export function dismiss(view, n, cx) {
 export function send(view, cx, force = false) {
   const s = view.screen;
   const m = model(view);
-  if (s.sending || !m || m.reason !== null) return;
+  if (s.fixture || s.sending || !m || m.reason !== null) return;
   let what = force ? s.retry : null;
   if (!what) {
     if (!m.ready || !m.count || s.editor) return;
@@ -432,6 +497,7 @@ function diffPane(view, m) {
   });
   const longest = patch.rows.reduce((n, r) => Math.max(n, r.text.length), 0);
   const gutter = size * 7.4 + 12;
+  Object.assign(s, { lines: rows.length, lineH });
   return v_flex().size_full().min_h(0)
     .when(patch.truncated, (el) => el.child(div().flex_none().px(12).py(4).bg(t.surface).text_size(12)
       .text_color(t.blocked).child("File diff truncated at 5,000 lines.")))
@@ -441,8 +507,10 @@ function diffPane(view, m) {
         .child(div().h_full().w_full().min_w(longest * advance + gutter)
           .child(v_virtual_list("review-diff", rows.length, rows.map((r) => r.h), (i) => rows[i].key,
             (range) => rows.slice(range.start, range.end).map((r) => diffRow(view, r, size)))
-            .size_full().on_item_click((key, cx) => clickRow(view, key, cx)))))
-      .child(Scrollbar.vertical("review-diff").viewport_from_layout().absolute().inset_0()));
+            .size_full().when(s.scroll, (el) => el.track_scroll(s.scroll))
+            .on_item_click((key, cx) => clickRow(view, key, cx)))))
+      .child(Scrollbar.vertical("review-diff").viewport_from_layout().absolute().inset_0())
+      .when(s.scroll, (el) => el.child(fps_monitor().frame_budget(16.7).anchor("top_left"))));
 }
 
 // Whether the text box is on an item listed above the files, so it shows there.
@@ -507,7 +575,7 @@ function header(view, m) {
       .child(div().font_weight(600).text_color(t.foreground).child([task.id, task.title].filter(Boolean).join(" · ")))
       .when(task.pr, (el) => el.child(button("screen-pr",
         task.pr_number == null ? "PR" : `PR #${task.pr_number}`, task.pr,
-        (_e, cx) => openPr(task.pr, cx), !/^https?:\/\//.test(task.pr))))
+        (_e, cx) => { if (!s.fixture) openPr(task.pr, cx); }, !/^https?:\/\//.test(task.pr))))
       .when(s.files.files.length, (el) => el.child(note(t.muted, diffTotals(s.files.files))))
       .child(div().flex_1())
       .when(m.reason === null, (el) => el.child(button("send",
