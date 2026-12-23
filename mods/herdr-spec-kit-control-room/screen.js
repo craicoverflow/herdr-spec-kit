@@ -2,7 +2,7 @@
 // covers it.
 
 import { languageForPath, pairDiffRows, tokenizeLine, wordDiff } from "./highlight.js";
-import { formatRequest, lineMaps, placeComments, placeFindings } from "./review.js";
+import { formatRequest, placeComments, placeFindings } from "./review.js";
 
 /** The task's done review still waiting on the person, or null. `closed`: closed here, though the report
  *  may not say so yet. One whose findings did not read is left alone. */
@@ -118,25 +118,37 @@ export function wrap(text, max) {
 
 // ---- a patch's rows, as drawn
 
-/** A file's rows with what drawing them needs: its language, the paired lines, the widest line (a tab
- *  counted as 4) and the line maps. Spans are worked out a row at a time, by rowSpans(). */
+/** A file's rows with what drawing them needs: its language, the paired lines and the widest line (a tab
+ *  counted as 4). Spans are worked out a row at a time, by rowSpans(). */
 export function preparePatch(rows, path) {
   return {
-    rows, lang: languageForPath(path), pairs: pairDiffRows(rows), maps: lineMaps(rows),
+    rows, lang: languageForPath(path), pairs: pairDiffRows(rows),
     longest: rows.reduce((n, r) => Math.max(n, r.text.replaceAll("\t", "    ").length), 0),
     spans: new Array(rows.length), words: new Map(),
   };
 }
 
+// Each span is an element to draw, and a space has no colour: it goes into its neighbour.
+function join(out, span) {
+  const last = out[out.length - 1];
+  if (last?.changed === span.changed && (!span.text.trim() || !last.text.trim())) {
+    if (!last.text.trim()) last.kind = span.kind;
+    last.text += span.text;
+  } else out.push(span);
+}
+
 /** `spans` cut again where `words` (one side of a wordDiff, or null) start and end. */
 export function mergeSpans(spans, words) {
-  if (!words) return spans.map((s) => ({ ...s, changed: false }));
   const out = [];
+  if (!words) {
+    for (const s of spans) join(out, { ...s, changed: false });
+    return out;
+  }
   let w = 0, used = 0;
   for (const { kind, text } of spans) {
     for (let at = 0; at < text.length;) {
       const n = Math.min(text.length - at, words[w].text.length - used);
-      out.push({ kind, text: text.slice(at, at + n), changed: words[w].changed });
+      join(out, { kind, text: text.slice(at, at + n), changed: words[w].changed });
       at += n;
       used += n;
       if (used === words[w].text.length) {

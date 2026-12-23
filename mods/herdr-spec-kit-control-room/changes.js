@@ -17,7 +17,7 @@ import {
 import {
   MOD, localReport, command, wantsYes, deliver, can, GO_ON, UNFOLLOWED,
 } from "./model.js";
-import { commentableReason, diffTotals, parsePatch, reviewCard } from "./review.js";
+import { commentableReason, diffTotals, lineMaps, parsePatch, reviewCard } from "./review.js";
 import {
   openReviewOf, pathsNeeded, screenItems, requestBody, afterSend, saveComment, removeComment, listRows,
   preparePatch, rowSpans, CARD_PAD,
@@ -226,7 +226,8 @@ export function model(view) {
   const need = needed(view);
   const waiting = new Set(need.filter((path) => !s.patches[path]?.rows));
   const maps = Object.fromEntries(Object.entries(s.patches)
-    .filter(([, p]) => p.rows).map(([path, p]) => [path, p.maps]));
+    // Only the files with comments or findings, and once: mapping 5,000 lines costs ~75 ms in the app.
+    .filter(([path, p]) => p.rows && need.includes(path)).map(([path, p]) => [path, p.maps ??= lineMaps(p.rows)]));
   const all = screenItems(state(view), review, maps, s.files.head);
   // One whose patch is not read yet is not "on an older version": it waits.
   const read = (list) => list.filter((i) => !waiting.has(i.path));
