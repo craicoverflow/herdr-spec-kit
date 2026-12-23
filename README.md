@@ -189,6 +189,7 @@ To change the order of an approved plan, or what a task depends on, tell the coo
 | `agent start\|wait\|reply\|end`, `approve` | the `spec`, `plan` and idea-refine coordinators |
 | `ask`, `done`, `review round\|finish`, `bundle`, `size`, `baseline` | the spec agent and the planner |
 | `finish`, `submit` | workers, triage and reviewers, to report by file |
+| `long` | workers, to run a slow build or test without losing their 5-minute prompt cache |
 | `argv`, `cost`, `link` | building an agent's command, the cost ledger |
 | `coordinator` | you: the line that starts your lean `run` session |
 

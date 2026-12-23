@@ -162,6 +162,17 @@ No `/effort` is ever sent to an agent: it saves the level as the person's defaul
 The first message names the build skill, the brief, the branch, the task id, the spec, plan and
 tasks paths, the coordinator and, if the repo has `ask` rules, "Avoid commands matching: ...".
 
+## hsk long
+
+A worker's prompt cache lives 5 minutes, so one blocking test or build run longer than that makes the
+next request write its whole context again. `hsk long -- <cmd>` runs the command detached, in the
+current folder, with both outputs in one log, and returns within 240 seconds: `finished` (the exit
+code, the log and its last 40 lines; hsk exits 3 if the command failed) or `running`, and then the
+worker makes the same call again. A finished result is handed over once. `hsk long --stop` ends the
+agent's jobs and drops results not handed over. The job ends with its worker (its `claude` process,
+else its terminal). `hsk finish --status done` refuses while a job runs; `--status blocked` ends it.
+State and logs are in `$XDG_STATE_HOME/herdr-spec-kit/long/`.
+
 ## hsk wait
 
 `hsk drive` looks at running workers itself; `hsk wait` is the same wait for one task, by hand.
