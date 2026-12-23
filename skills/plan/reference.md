@@ -61,9 +61,10 @@ tasks in one repo unless there is a reason to split.
 - Only the last task may have a `pr` or `manual` gate. Give the others a `cmd` gate.
 - Each task after the first needs the one before it (`needs T<n-1>`).
 - Only the first task may need `@merged` or `@verified`. Others need only tasks in the group or before it.
-- The group runs on its highest tier (`lint` warns when tiers are mixed). Context carries over across tasks in the group while context usage stays under 55% (and under 65k tokens on Haiku), falling back to `/clear` (or a fresh start) above that or when the next task has `clear`; `carry` forces carry-over even above the threshold. Each task runs at its own effort (never via `/effort`, which overwrites the person's saved default: `hsk` resumes the session with `claude --resume <id> --effort <level>` when carrying across an effort change, or starts a fresh `--effort` process when clearing). Still give each task its own tier and effort.
+- The group runs on its highest tier (`lint` warns when tiers are mixed). Context carries over across tasks in the group while context usage stays under 40% (`[workers] carry_max_pct`) (and under 65k tokens on Haiku), falling back to `/clear` (or a fresh start) above that or when the next task has `clear`; `carry` forces carry-over even above the threshold. Each task runs at its own effort (never via `/effort`, which overwrites the person's saved default: `hsk` resumes the session with `claude --resume <id> --effort <level>` when carrying across an effort change, or starts a fresh `--effort` process when clearing). Still give each task its own tier and effort.
 - Start a new group, or leave tasks ungrouped, for a separate PR, another repo, or a group too
   large for one agent's context (more than about six S or M tasks). Say why in the plan.
+- **Over the ceiling alone.** If a single task is estimated to use more than the `[workers] carry_max_pct` ceiling (default 40% of the window) on its own, say so in the plan and suggest a split. Warn only; do not block the plan or the run.
 - The person may ungroup or regroup at approval.
 
 ## Gate

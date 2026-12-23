@@ -47,7 +47,7 @@ tiers, the coordinator or the interview depth. The model and effort are still co
 | `profiles.dirs` | Folders searched (recursively) for domain profile files. Unset means `~/.config/herdr-spec-kit/profiles/` and `profiles/` in the current working folder; setting it replaces both; relative entries resolve against the current working folder | unset |
 | `workers.extra_args` | Extra `claude` arguments appended to every worker the `run` skill starts (after `--model`/`--effort`, before the prompt) | `[]` |
 | `workers.code_mode` | Claude Code's experimental Code Mode for workers: `false` never, `"task"` only tasks marked `code on`, `true` every worker except tasks marked `code off`. Needs a one-time opt-in in Claude Code (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude`, pick "Yes, turn on Code Mode") | `false` |
-| `workers.carry_max_pct` | Context percentage (`1`..`100`) at or above which a worker-group hand-over sends `/clear` instead of carrying context (lower this below Claude Code's `autoCompactWindow` ratio so clearing lands between tasks) | `55` |
+| `workers.carry_max_pct` | Context percentage (`1`..`100`) at or above which a worker-group hand-over sends `/clear` instead of carrying context (lower this below Claude Code's `autoCompactWindow` ratio so clearing lands between tasks) | `40` |
 | `workers.carry_max_tokens` | Context token ceiling (`> 0`) on Haiku at or above which a worker-group hand-over clears context | `65000` |
 | `lean.connectors` | Keep claude.ai connectors in the agents the kit launches (`true`), or turn them off (`false`). A `[lean.<role>]` table overrides it for one role | `false` |
 | `lean.skill_budget` | `SLASH_COMMAND_TOOL_CHAR_BUDGET` for launched agents: caps the skills list; `0` leaves it unset | `1500` |
@@ -174,7 +174,7 @@ argv = ["claude", "--model", "sonnet", "--effort", "medium"]
 [workers]
 extra_args = []
 code_mode = false
-carry_max_pct = 55
+carry_max_pct = 40
 carry_max_tokens = 65000
 
 [lean]

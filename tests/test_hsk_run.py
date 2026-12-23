@@ -189,8 +189,8 @@ class Run(unittest.TestCase):
         return [x["text"] for x in self.state().get("sent", []) if x["raw"]]
 
     def test_handover_clears_above_the_context_threshold(self):
-        _, out = self.hand_over(record={"model": "Sonnet 5.5", "context_pct": 55, "context_tokens": 40000})
-        self.assertEqual((out["cleared"], out["clear_why"]), (True, "context 55% >= 55%"))
+        _, out = self.hand_over(record={"model": "Sonnet 5.5", "context_pct": 40, "context_tokens": 40000})
+        self.assertEqual((out["cleared"], out["clear_why"]), (True, "context 40% >= 40%"))
         self.assertEqual(self.raw_sends(), ["/clear"])
 
     def test_handover_clears_haiku_on_tokens(self):
@@ -199,17 +199,17 @@ class Run(unittest.TestCase):
         self.assertEqual(self.raw_sends(), ["/clear"])
 
     def test_handover_below_the_threshold_keeps_context(self):
-        _, out = self.hand_over(record={"model": "Haiku 5.5", "context_pct": 54, "context_tokens": 64000})
+        _, out = self.hand_over(record={"model": "Haiku 5.5", "context_pct": 39, "context_tokens": 64000})
         self.assertFalse(out["cleared"])
         self.assertEqual(self.raw_sends(), [])
 
     def test_handover_respects_configured_carry_thresholds_and_validates(self):
-        # Lower carry_max_pct (for example 35% below a 40% autoCompactWindow) clears at 36% instead of 55%.
+        # Lower carry_max_pct (for example 35% below a 40% autoCompactWindow) clears at 36% instead of 40%.
         self.e.config("[workers]\ncarry_max_pct = 35\n")
         _, out = self.hand_over(record={"model": "Sonnet 5.5", "context_pct": 36, "context_tokens": 20000})
         self.assertEqual((out["cleared"], out["clear_why"]), (True, "context 36% >= 35%"))
         self.assertEqual(self.raw_sends(), ["/clear"])
-        # Raising carry_max_pct keeps 55% warm.
+        # Raising carry_max_pct keeps 60% warm.
         self.e.config("[workers]\ncarry_max_pct = 75\n")
         _, out = self.hand_over(record={"model": "Sonnet 5.5", "context_pct": 60, "context_tokens": 20000})
         self.assertFalse(out["cleared"])
