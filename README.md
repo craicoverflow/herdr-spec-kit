@@ -39,7 +39,9 @@ Every Claude agent the kit starts gets `CLAUDE_CODE_PROMPT_CACHE_TTL`, so a run 
 subscription (default 1 hour) and an API key (default 5 minutes). The spec agent, the idea agent and the
 planner wait on you, so they get `1h`. Workers, reviewers and triage get `5m`: a 1-hour write costs 2x input,
 a 5-minute one 1.25x, and they rarely wait 5 minutes between requests. `[cache] <role>` changes one role
-(Claude Code 2.1.242 or later; see `docs/spike-results.md`, V5).
+(Claude Code 2.1.242 or later; see `docs/spike-results.md`, V5). If your repo's gate takes more than about
+4 minutes, you may set `[cache] worker = "1h"` in your own machine-local config. Gate length belongs to each
+person's repos, so the kit sets nothing for them and does not guess.
 
 One phase per session: `spec` and `plan` end by telling you to `/clear` before the next skill, and `run` works
 well in a dedicated session, because its coordinator only runs commands and relays. Any agent and model you are
@@ -320,7 +322,7 @@ the `run` skill starts. Do not add `--disable-slash-commands`: probe V2 showed i
 
 The `run` skill passes one `--settings` JSON to every worker. It holds the status line and, when a task has an
 `advisor`, `advisorModel` (probe V4 showed this works on Claude Code 2.1.337; on a version where it does not, the run
-says advisors are unavailable). At a hand-over to the next task of a worker group, warm context carries over by default while context usage stays under 40% (and under 65k tokens on Haiku), falling back to `/clear` (or a fresh worker on an effort change) above that or when the next task has the `clear` flag; `carry` forces carry-over regardless. When effort changes across tasks while carrying context, `hsk` ends the worker and resumes its session with `claude --resume <id> --effort <level>`. The kit
+says advisors are unavailable). At a hand-over to the next task of a worker group, warm context carries over by default while context usage stays under 40% (and under 65k tokens on Haiku), falling back to `/clear` (or a fresh worker on an effort change) above that, when the worker's prompt cache is cold (idle longer than `[cache] worker`, 5 minutes by default) or when the next task has the `clear` flag; `carry` forces carry-over regardless. When effort changes across tasks while carrying context, `hsk` ends the worker and resumes its session with `claude --resume <id> --effort <level>`. The kit
 never sends `/effort`: it saves the level as your default in `~/.claude/settings.json` (probe V1). The effort raise
 after a failed gate ends the worker and resumes its session with `--effort` (probe 8). Cost attribution follows the
 new transcript that `/clear` starts. Every agent the kit waits on or ends starts with `hc run --no-notify`, so its
