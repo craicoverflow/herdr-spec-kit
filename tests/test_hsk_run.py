@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_hsk import HSK, Env, write  # noqa: E402
@@ -970,7 +971,8 @@ class Long(unittest.TestCase):
 
     def setUp(self):
         self.e = Env(self)
-        self.e.env.update(HSK_LONG_SLICE="1", HSK_BUSY="w1")
+        # Long enough that a fast command finishes in one call; the tests of `running` shorten it.
+        self.e.env.update(HSK_LONG_SLICE="20", HSK_BUSY="w1")
         self.work = os.path.join(self.e.root, "work")
         os.makedirs(self.work)
         # Runs before Env's rmtree, so no job outlives its test.
@@ -1015,6 +1017,7 @@ class Long(unittest.TestCase):
         self.assertEqual(len(self.read(out["log"])), 50)
 
     def test_a_command_that_outlives_two_slices_starts_once(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
         cmd = "echo start >> starts; for i in 1 2 3 4 5 6; do echo $i; sleep 0.45; done"
         code, out, calls = self.until_finished(cmd)
         self.assertGreaterEqual(len(calls), 3)
@@ -1073,6 +1076,7 @@ class Long(unittest.TestCase):
             return not hcio.pid_alive(pid)
 
     def test_the_command_ends_when_its_agent_goes(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
         # A shell whose process name is `claude`, as agent_pid() looks for; `read` keeps it from
         # exec-ing its last command.
         claude = os.path.join(self.e.root, "agent", "claude")
@@ -1097,7 +1101,36 @@ class Long(unittest.TestCase):
         self.assertEqual(out["event"], "running")
         wait_for(self, lambda: len(self.read(os.path.join(self.work, "starts"))) == 2)
 
+    def test_with_no_claude_ancestor_the_command_ends_with_its_terminal(self):
+        fake = os.path.join(self.e.root, "fake.json")
+        live = {"name": "w", "state": "live", "status": "working", "turn": 0}
+        write(fake, json.dumps({"terminals": {"t5": live}, "rules": [], "me": "t0"}))
+        # The fake calls the caller's own terminal live whatever its state, so hide whose call it is.
+        write(os.path.join(self.e.bin, "hc"), '#!/bin/sh\nunset HC_TERMINAL_ID\nexec %s %s "$@"\n'
+              % (shlex.quote(sys.executable), shlex.quote(FAKE)), 0o755)
+        env = dict(self.e.env, HC_TERMINAL_ID="t5", FAKE_HC_STATE=fake)
+        # In-process: a suite run under Claude Code always has a real `claude` ancestor.
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(hsk, "agent_pid", return_value=None):
+            folder = os.path.join(hsk.long_dir(), "job")
+            here = os.getcwd()
+            os.chdir(self.work)
+            try:
+                job = hsk.start_job(folder, self.CHILD, "again")
+            finally:
+                os.chdir(here)
+        self.assertEqual(job["watch"], {"term": "t5"})
+        pids = self.pids()
+        time.sleep(hsk.LONG_CHECK * (hsk.LONG_MISSES + 1))
+        self.assertFalse(any(self.gone(p) for p in pids))  # a live terminal keeps it
+        write(fake, json.dumps({"terminals": {}, "rules": [], "me": "t0"}))
+        wait_for(self, lambda: all(self.gone(p) for p in pids), 30)
+
+    def test_output_still_being_written_when_the_shell_exits_reaches_the_log(self):
+        _, out = self.long("echo hi > >(sleep 0.3; cat)")
+        self.assertEqual(out["tail"], ["hi"])
+
     def test_a_dead_supervisor_is_a_failed_job_not_a_running_one(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
         _, out = self.long(self.CHILD)
         pids = self.pids()
         with open(os.path.join(os.path.dirname(out["log"]), "job.json")) as f:
@@ -1111,6 +1144,7 @@ class Long(unittest.TestCase):
         wait_for(self, lambda: all(self.gone(p) for p in pids))
 
     def test_stop_ends_a_running_job(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
         _, first = self.long(self.CHILD)
         pids = self.pids()
         code, out, err = self.e.hsk("long", "--stop")
@@ -1121,6 +1155,7 @@ class Long(unittest.TestCase):
         self.assertNotEqual(out["log"], first["log"])
 
     def test_stop_drops_a_result_never_handed_over(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
         cmd = "echo start >> starts; sleep 1.5"
         _, first = self.long(cmd)
         self.assertEqual(first["event"], "running")
@@ -1145,6 +1180,7 @@ class Long(unittest.TestCase):
                           stdin=DONE.format(n=1).replace("done", status))
 
     def test_finish_done_refuses_while_a_job_runs(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
         self.long(self.CHILD)
         pids = self.pids()
         code, _, err = self.finish("done")
@@ -1156,6 +1192,7 @@ class Long(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.e.root, "plans", "p-handoffs", "T1.md")))
 
     def test_finish_blocked_ends_the_job(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
         self.long(self.CHILD)
         pids = self.pids()
         code, _, err = self.finish("blocked")
@@ -1163,6 +1200,7 @@ class Long(unittest.TestCase):
         self.assertTrue(all(self.gone(p) for p in pids))
 
     def test_finish_drops_results_never_handed_over(self):
+        self.e.env["HSK_LONG_SLICE"] = "1"
         _, first = self.long("sleep 1.5")
         wait_for(self, lambda: any(f.endswith(".result") for f in os.listdir(os.path.dirname(first["log"]))))
         code, _, err = self.finish("done")

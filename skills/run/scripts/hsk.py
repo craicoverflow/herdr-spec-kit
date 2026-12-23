@@ -2381,6 +2381,7 @@ LONG_MARGIN = 5     # kept back for start-up and the last look: LONG_SLICE + LON
 LONG_TAIL = 40
 LONG_START = 10     # seconds a new supervisor has to say the command runs
 LONG_POLL = 0.2
+LONG_DRAIN = 1      # seconds what the command left running may take to finish writing
 LONG_CHECK = 2      # seconds between the supervisor's looks at its agent
 LONG_MISSES = 3     # failed `hc get` in a row before a terminal counts as gone: one may be a hiccup
 
@@ -2592,7 +2593,11 @@ def supervise(folder):
             write_result(folder, job, dropped=True)
             return
         time.sleep(LONG_POLL)
-    # Whatever the command left behind would go on writing to the log, with nobody watching it.
+    # What the command left behind (a `> >(tee …)`) may still be writing. Then it is ended: it would
+    # go on writing to the log, with nobody watching it.
+    end = time.time() + LONG_DRAIN
+    while group_alive(p.pid) and time.time() < end:
+        time.sleep(0.05)
     end_group(p.pid, p.poll)
     code = p.returncode
     write_result(folder, job, exit=code if code >= 0 else 128 - code)

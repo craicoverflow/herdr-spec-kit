@@ -188,8 +188,7 @@ To change the order of an approved plan, or what a task depends on, tell the coo
 | `dispatch`, `wait`, `settle`, `triage`, `watch`, `pr-rule`, `end` | the steps `tick` takes: start a task (fresh or hand-over), run the gate and the failure ladder, follow a PR and run its `pr.md` rule. Also there to run by hand |
 | `agent start\|wait\|reply\|end`, `approve` | the `spec`, `plan` and idea-refine coordinators |
 | `ask`, `done`, `review round\|finish`, `bundle`, `size`, `baseline` | the spec agent and the planner |
-| `finish`, `submit` | workers, triage and reviewers, to report by file |
-| `long` | workers, to run a slow build or test without losing their 5-minute prompt cache |
+| `finish`, `submit`, `long` | workers, triage and reviewers, to report by file; `long`: workers, for a slow build or test without losing their 5-minute prompt cache |
 | `argv`, `cost`, `link` | building an agent's command, the cost ledger |
 | `coordinator` | you: the line that starts your lean `run` session |
 
