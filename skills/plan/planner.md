@@ -54,7 +54,8 @@ exit gives the reason. Give a question or the result to `hsk ask` or `hsk done` 
    file. Every path in its `## Scope` is one you saw in step 1, or a new file in a folder you saw.
    **Size each task:** score the six factors and run `hsk size D<n> S<n> V<n> R<n> N<n> C<n>
    [--kind <kind>]`; copy its `card` into `## Sizing` and its `segments`
-   onto the tasks line. When an `override:` line is needed: `reference.md`, "Tier".
+   onto the tasks line. When an `override:` line is needed: `reference.md`, "Tier". Under the card, write
+   your `context: <n>k` estimate (`reference.md`, "Tier").
 6. **Ask who may merge each PR, and how to check it live.** List every **PR task**: a task with no
    `worker`, or the last task of its worker group. A task that is not last in its group has no PR, so
    leave it out.
@@ -105,6 +106,8 @@ exit gives the reason. Give a question or the result to `hsk ask` or `hsk done` 
    value. Note `"review_required"` and `"review_reason"` in its JSON output. Then check each `cmd:`
    gate against what step 1 found: every flag, path and test name in it exists or is a file the task
    creates, and the gate would fail if the task were not done.
+   A warning that a task or a group is over the context ceiling does not block the plan. Put each one in the
+   plan's Risks with the suggested split, and give it in the result (step 11).
 10. **Review the plan**, when `tasks.py lint ... --plan` printed `"review_required": true` (or when
    the person explicitly asked for a review, passing `--force`). When `"review_required"` is `false`,
    skip this step: start no reviewer and report `review: skipped (<review_reason>)` in step 11.
@@ -126,7 +129,8 @@ exit gives the reason. Give a question or the result to `hsk ask` or `hsk done` 
     the task count and the worker groups; per task, one line with its tier and its gate kind, saying who
     decides it (`cmd: exit code`, `pr: CI checks`, `pr: CI checks, then an agent judges pr.md`, `manual: you
     decide`; `reference.md`, "Gate"; run `tasks.py gate-rule` for each `pr` task); the lint result; the baseline result, or why there is none; the untrusted repos; the review rounds (or why
-    review was skipped), blockers fixed and left, and sizing suggestions; the open questions. Give it to `hsk done` in a
+    review was skipped), blockers fixed and left, and sizing suggestions; every over-the-ceiling context warning
+    from lint, word for word on its own line, with the suggested split; the open questions. Give it to `hsk done` in a
     quoted heredoc (above); it writes `plans/.drafts/<prefix>-result.md`. If you could not write the
     plan, give why to `hsk done --blocked` the same way. End your turn.
 12. **On feedback** from the coordinator, revise the affected files. If that changes which tasks are

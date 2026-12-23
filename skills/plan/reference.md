@@ -50,6 +50,11 @@ Copy them; score the factors yourself. The model names are Haiku 5.5, Sonnet 5.5
   up, then a triage agent, then at most one tier up, so a too-low guess costs a retry, not the plan.
 - Ask the user first before giving Opus to more than half of the tasks.
 - A one-task spec takes the tier and gate of its hardest acceptance criterion.
+- **Context estimate:** under the card, write `context: <n>k`: your estimate of the tokens the task itself
+  adds to its worker's context, in thousands, without the lean start (about 11k). Take the lines to read
+  times about 12 tokens, plus 10k to 30k for tool output, edits and test runs. As a check, past fresh workers
+  in the herdr-spec-kit repo wrote 30k to 125k tokens of new context. It never changes the tier, effort or
+  advisor. `tasks.py lint --plan` compares it with the `[workers] carry_max_pct` ceiling.
 
 ## Workers
 
@@ -63,8 +68,9 @@ tasks in one repo unless there is a reason to split.
 - Only the first task may need `@merged` or `@verified`. Others need only tasks in the group or before it.
 - The group runs on its highest tier (`lint` warns when tiers are mixed). Context carries over across tasks in the group while context usage stays under 40% (`[workers] carry_max_pct`) (and under 65k tokens on Haiku), falling back to `/clear` (or a fresh start) above that or when the next task has `clear`; `carry` forces carry-over even above the threshold. Each task runs at its own effort (never via `/effort`, which overwrites the person's saved default: `hsk` resumes the session with `claude --resume <id> --effort <level>` when carrying across an effort change, or starts a fresh `--effort` process when clearing). Still give each task its own tier and effort.
 - Start a new group, or leave tasks ungrouped, for a separate PR, another repo, or a group too
-  large for one agent's context (more than about six S or M tasks). Say why in the plan.
-- **Over the ceiling alone.** If a single task is estimated to use more than the `[workers] carry_max_pct` ceiling (default 40% of the window) on its own, say so in the plan and suggest a split. Warn only; do not block the plan or the run.
+  large for one agent's context. Size a group by the sum of its tasks' `context:` estimates against the
+  ceiling, with about six S or M tasks as an upper bound. Say why in the plan.
+- **Over the ceiling alone.** If a single task is estimated to use more than the `[workers] carry_max_pct` ceiling (default 40% of the window) on its own, say so in the plan and suggest a split (`tasks.py lint --plan` prints the warning). Warn only; do not block the plan or the run.
 - The person may ungroup or regroup at approval.
 
 ## Gate
@@ -155,6 +161,7 @@ Effort: <level>.
 
 ## Sizing
 D0 S0 V1 R0 N0 C0 → haiku:medium · advisor none
+context: <n>k
 override: <optional: why the card departs from the mapping>
 
 ## Gate

@@ -137,10 +137,10 @@ No `/effort` is ever sent to an agent: it saves the level as the person's defaul
    nothing is stashed or reset.
 2. **Hand-over** when the group's agent is alive, owned by this coordinator and using the same Code
    Mode choice as the next task: warm repo context carries over by default while the latest session's
-   status-line record stays below `[workers] carry_max_pct` (default `55`%) and, on Haiku, below
+   status-line record stays below `[workers] carry_max_pct` (default `40`%) and, on Haiku, below
    `[workers] carry_max_tokens` (default `65000`), or there is no record. Lower `carry_max_pct` if Claude
-   Code's `autoCompactWindow` would compact the session earlier than 55% (for example, a 400k
-   `autoCompactWindow` on a 1M window compacts at 40%, so `carry_max_pct = 35` clears at a task boundary
+   Code's `autoCompactWindow` would compact the session earlier than 40% (for example, a 300k
+   `autoCompactWindow` on a 1M window compacts at 30%, so `carry_max_pct = 25` clears at a task boundary
    instead of compacting mid-task). Above that threshold—or
    when the next task has `clear`—the context is cleared (`carry` forces carry-over regardless). At
    the same effort, `hsk` keeps the live terminal, sends `/clear` only when clearing (without
