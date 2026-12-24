@@ -47,7 +47,7 @@ import { inspector, INSPECTOR } from "./inspector.js";
 import {
   changesModal, initScreen, loadFixture, measureScroll, pollScreen, screenView,
 } from "./changes.js";
-import { MOTION, RADIUS_MD, RADIUS_SM, UI_FONT, blendOver, codeFont, durations, parseReduceMotion } from "./style.js";
+import { RADIUS_MD, RADIUS_SM, UI_FONT, blendOver, codeFont, durations, parseReduceMotion } from "./style.js";
 
 const EVERY = 2000;
 const COMMENTS = `${MOD}.comments`; // the unsent comments and dropped findings, kept by Herdr
@@ -83,6 +83,9 @@ function slot(id, width, ms, content) {
     .when(content, (el) => el.child(content));
 }
 
+// A running task's spinner, `ms` a frame; a still mark under Reduce Motion, where that is 0.
+const spinner = (el, ms) => (ms ? el.frames(SPIN, ms) : el.child(SPIN[0]));
+
 // The moving edges, a view of their own so a frame of dashes rebuilds nothing else. GPUI's `loop`
 // swings there and back, so it cannot make dashes flow one way: the parent redraws this instead.
 class Flow extends View {
@@ -95,8 +98,8 @@ class Flow extends View {
   }
 
   render() {
-    const { view, edges } = this.scene;
-    const phase = dashPhase(Date.now());
+    const { view, edges, still } = this.scene;
+    const phase = still ? 0 : dashPhase(Date.now());
     const color = colors().edgeActive; // read here, so a change of theme shows
     return div().absolute().left(0).top(0).size_full().children(edges.map((edge) =>
       stroke(strokePoints(edge, view, phase), color, view.zoom, true)));
@@ -205,7 +208,9 @@ export default class ControlRoom extends View {
       } catch {
         this.reduceMotion = false;
       }
-      cx.notify();
+      // The room starts what moves only now.
+      if (this.flow) this.refresh(cx);
+      else cx.notify();
     });
   }
 
@@ -376,7 +381,7 @@ export default class ControlRoom extends View {
       const now = Date.now();
       const flags = diff(this.report, report);
       this.held = hold(this.held, flags, now);
-      this.counts = recount(this.counts, this.report, report, now);
+      this.counts = this.reduceMotion ? {} : recount(this.counts, this.report, report, now);
       this.expire = flags.unlocked.length + flags.lit.length > 0;
     }
     // While the last report is still here: the inspector slides shut showing it.
@@ -387,7 +392,8 @@ export default class ControlRoom extends View {
     const had = new Set(this.events.map((row) => row.key));
     this.events = ticker(report.events);
     // A run's first report is all old news: only later lines fade in.
-    this.entering = new Set(same ? this.events.filter((row) => !had.has(row.key)).map((row) => row.key) : []);
+    const later = same && !this.reduceMotion;
+    this.entering = new Set(later ? this.events.filter((row) => !had.has(row.key)).map((row) => row.key) : []);
     this.slide = this.entering.size > 0;
     this.sent = pruneSent(this.sent, this.file, report.needs_you);
     const listed = report.needs_you.map((item) => rowKey(this.file, item));
@@ -934,7 +940,7 @@ export default class ControlRoom extends View {
   refresh(cx) {
     const now = Date.now();
     const finished = this.report?.run?.finished_at ?? null;
-    const costs = finished ? {} : costsAt(this.counts, now);
+    const costs = finished || this.reduceMotion ? {} : costsAt(this.counts, now);
     const flags = finished ? {} : heldFlags(this.held, now);
     const g = this.report ? graph(this.report, { now, costs, ...flags }) : null;
     const placed = g?.nodes.length ? layout(g) : null;
@@ -974,8 +980,9 @@ export default class ControlRoom extends View {
     this.flow.set_props({
       view,
       edges: moving.map(([, { points, length }]) => ({ points, length })),
+      still: this.reduceMotion,
     });
-    this.flowing = moving.length;
+    this.flowing = this.reduceMotion ? 0 : moving.length;
     this.animate(cx);
     this.expireInspector(cx);
     cx.notify();
@@ -994,6 +1001,11 @@ export default class ControlRoom extends View {
   }
 
   animate(cx) {
+    if (this.reduceMotion) {
+      this.moving?.cancel();
+      this.moving = null;
+      return;
+    }
     if (this.moving || !(this.flowing || this.counting) || !this.onScreen()) return;
     this.moving = cx.timer.every(FRAME, (cx) => this.step(cx));
   }
@@ -1092,6 +1104,7 @@ export default class ControlRoom extends View {
 
   // A task's attempts, one row each, under the box's three lines.
   trail(node, id, p, z) {
+    const { spin } = this.motion();
     const color = (chip) => (this.scene.finished ? p.boxMuted : p.results[chip.result] ?? p.boxMuted);
     return v_flex().absolute().top(BOX.h * z).left(12 * z).right(12 * z)
       .children(node.chips.map((chip, i) => div().id(`${id}-chip-${i}`).flex().items_center()
@@ -1099,8 +1112,8 @@ export default class ControlRoom extends View {
         .text_color(color(chip))
         .child(div().min_w(0).truncate().text_size(10 * z).line_height(`${CHIP.h * z}px`)
           .child(chip.text))
-        .when(chip.running && !this.scene.finished, (el) => el.child(div().flex_none()
-          .text_size(10 * z).line_height(`${CHIP.h * z}px`).frames(SPIN, MOTION.spin)))));
+        .when(chip.running && !this.scene.finished, (el) => el.child(spinner(div().flex_none()
+          .text_size(10 * z).line_height(`${CHIP.h * z}px`), spin)))));
   }
 
   // The PR's pill, beside the box's last line. Its press stays here: no pan, and no modal. Its border is the
@@ -1132,6 +1145,7 @@ export default class ControlRoom extends View {
     const dim = p.boxMuted;
     const id = `${this.report.run?.key}-${node.id}`;
     const tint = this.tints[node.id];
+    const { status, spin } = this.motion();
     const whole = () => block(0, 0, at.w * z, at.h * z).rounded(10 * z);
     const base = p.status[tint.base];
     const over = p.status[tint.over];
@@ -1140,7 +1154,7 @@ export default class ControlRoom extends View {
     // pill needs the rest of the line.
     const last = node.tally?.recorded ? `worker: ${node.tally.short}` : node.cost;
     const fading = (el, part) =>
-      el.id(`${id}-${part}`).opacity(tint.top ? 1 : 0).transition("opacity", MOTION.status);
+      el.id(`${id}-${part}`).opacity(tint.top ? 1 : 0).transition("opacity", status);
     return block(view.x + at.x * z, view.y + at.y * z, at.w * z, at.h * z).id(id)
       .cursor_pointer().on_click((_e, cx) => {
         if (this.panned) return;
@@ -1164,9 +1178,9 @@ export default class ControlRoom extends View {
         .when(last, (el) => el.child(line(last, 11, dim, z))))
       .when(this.selected === node.id, (el) => el.child(block(-4 * z, -4 * z, (at.w + 8) * z, (at.h + 8) * z)
         .rounded(13 * z).border(Math.max(1, 2 * z)).border_color(p.focusRing)))
-      .when(node.task.status === "running", (el) => el.child(div().absolute()
+      .when(node.task.status === "running", (el) => el.child(spinner(div().absolute()
         .top(8 * z).right(10 * z).text_size(12 * z).line_height(`${16 * z}px`)
-        .text_color(p.status.cyan.text).frames(SPIN, MOTION.spin)))
+        .text_color(p.status.cyan.text), spin)))
       .when(node.chips.length, (el) => el.child(this.trail(node, id, p, z)))
       .when(node.pill, (el) => el.child(this.prPill(node.pill, id, p, z)));
   }
@@ -1283,7 +1297,7 @@ export default class ControlRoom extends View {
       this.railLeaving = null;
       const ms = this.motion().pane;
       if (!shown && ms) {
-        this.railLeaving = cx.timer.after(this.motion().pane, (cx) => {
+        this.railLeaving = cx.timer.after(ms, (cx) => {
           this.railLeaving = null;
           cx.notify();
         });
@@ -1449,11 +1463,12 @@ export default class ControlRoom extends View {
   tickerBar() {
     if (this.report?.v !== 1 || !this.events.length) return null;
     const t = theme();
+    const { ticker: ms } = this.motion();
     return v_flex().id("ticker").w_full().flex_none().max_h(96).overflow_y_scroll()
       .px(12).py(3).border_t(1).border_color(t.border).text_size(11)
       .children(this.events.map((row) => div().id(`event-${row.key}`).flex().flex_none().items_center()
         .gap(8).w_full().h(18)
-        .opacity(this.entering.has(row.key) ? 0 : 1).transition("opacity", MOTION.ticker)
+        .opacity(this.entering.has(row.key) ? 0 : 1).transition("opacity", ms)
         .child(div().flex_none().w(52).text_color(t.muted).child(row.time)) // Geist's digits differ in width
         .child(div().flex_none().w(36).font_family(this.codeFont).text_color(t.muted).child(row.task))
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.text))));
@@ -1486,7 +1501,7 @@ export default class ControlRoom extends View {
 
   render(cx) {
     this.codeFont = codeFont(settings(), this.installed); // Herdr's font may have changed
-    this.fadeMs = durations(this.reduceMotion).fade;
+    this.fadeMs = this.motion().fade;
     if (this.part?.bar) return shellBar(this);
     if (this.screen) return screenView(this);
     if (this.part) return reader(this);

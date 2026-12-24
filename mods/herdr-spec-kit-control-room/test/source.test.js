@@ -27,3 +27,20 @@ test("the rail and inspector slide, and the closing inspector goes after one sho
   assert.match(main, /slot\("inspector-slot"/);
   assert.match(main, /timer\.after\(this\.motion\(\)\.pane,/);
 });
+
+const animated = ["main.js", "changes.js", "inspector.js"];
+
+test("every animation's length comes from style.js, so Reduce Motion reaches all of them", () => {
+  for (const name of animated) {
+    assert.doesNotMatch(source(name), /\bMOTION\b|\bEASE\b/, name);
+    assert.doesNotMatch(source(name), /transition\("[a-z]+", *\d|\.frames\([^)]*\d/, name);
+  }
+});
+
+test("under Reduce Motion a spinner is a still mark, dashes hold and nothing counts up", () => {
+  assert.equal(main.match(/\.frames\(/g).length, 1);
+  assert.match(main, /ms \? el\.frames\(SPIN, ms\) : el\.child\(SPIN\[0\]\)/);
+  assert.match(main, /still \? 0 : dashPhase/);
+  assert.match(main, /this\.reduceMotion \? \{\} : recount/);
+  assert.match(main, /finished \|\| this\.reduceMotion \? \{\} : costsAt/);
+});
