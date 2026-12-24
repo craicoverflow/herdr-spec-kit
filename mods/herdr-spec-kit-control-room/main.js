@@ -38,7 +38,7 @@ import { edgePath, strokePoints, dashPhase, DASH, PILL } from "./edges.js";
 import { act, ask, listRuns } from "./kit.js";
 import { startWatcher, watch, GOTO } from "./watcher.js";
 import { shellBar, focusShell, openPr } from "./modal.js";
-import { button, colors, focusStyle } from "./controls.js";
+import { ICONS, button, colors, focusStyle, iconButton, tab } from "./controls.js";
 import { openDoc, reader } from "./reader.js";
 import { progress, coordinatorTerm } from "./work.js";
 import { startCoordinator, startWork } from "./start.js";
@@ -47,7 +47,7 @@ import { inspector } from "./inspector.js";
 import {
   changesModal, initScreen, loadFixture, measureScroll, pollScreen, screenView,
 } from "./changes.js";
-import { MOTION, UI_FONT, blendOver, codeFont, durations, parseReduceMotion } from "./style.js";
+import { MOTION, RADIUS_MD, UI_FONT, blendOver, codeFont, durations, parseReduceMotion } from "./style.js";
 
 const EVERY = 2000;
 const COMMENTS = `${MOD}.comments`; // the unsent comments and dropped findings, kept by Herdr
@@ -101,7 +101,6 @@ export default class ControlRoom extends View {
     // A tab's props come from props(), not from init's argument.
     const given = props() ?? {};
     this.installed = fonts(); // listed once: it is not free
-    this.font = this.installed.includes("IBM Plex Mono") ? "IBM Plex Mono" : settings().font_family;
     // Before the early returns: every copy of the mod draws with these.
     this.uiFont = UI_FONT;
     this.codeFont = codeFont(settings(), this.installed);
@@ -403,8 +402,14 @@ export default class ControlRoom extends View {
 
   // While `state` has the keyboard, it is not for the shortcuts.
   heed(state) {
-    state.on("focus", () => { this.typing = state; });
-    state.on("blur", () => { if (this.typing === state) this.typing = false; });
+    state.on("focus", (_e, cx) => {
+      this.typing = state;
+      cx?.notify(); // its ring
+    });
+    state.on("blur", (_e, cx) => {
+      if (this.typing === state) this.typing = false;
+      cx?.notify();
+    });
   }
 
   // A one-line field.
@@ -1144,9 +1149,18 @@ export default class ControlRoom extends View {
     return this.message ?? (g ? null : "Loading…");
   }
 
+  // A one-line field as drawn, its border the focus ring.
+  inputBox(input) {
+    const t = theme();
+    const p = colors();
+    return focusStyle(Input.new(input), p).flex_1().min_w(0).px(8).py(3).rounded(RADIUS_MD).border(1)
+      .border_color(this.typing === input ? p.focusRing : t.input).bg(t.background).text_color(t.foreground);
+  }
+
   // The run's title and progress, and what can be done to the whole of it.
   header() {
     const t = theme();
+    const p = colors();
     const report = this.report?.v === 1 ? this.report : null;
     const run = report?.run;
     const finished = run?.finished_at;
@@ -1154,14 +1168,15 @@ export default class ControlRoom extends View {
     const spec = specDocs(report);
     const deed = this.runDeed;
     const docked = panes().some((p) => p.terminal === term);
-    const ask = (kind, label, tooltip, confirm) =>
-      button(kind, label, tooltip, (_e, cx) => this.runAction(kind, label, confirm, cx), Boolean(deed?.pending));
+    const ask = (kind, label, tooltip, confirm, variant) =>
+      button(kind, label, tooltip, (_e, cx) => this.runAction(kind, label, confirm, cx), Boolean(deed?.pending),
+        variant);
     const controls = () => {
       if (deed?.asking) {
         return [
           div().text_color(t.muted).child("End every agent of this run?"),
-          ask(deed.kind, `Confirm ${deed.label.toLowerCase()}`, null, true),
-          button("run-cancel", "Cancel", null, (_e, cx) => { this.runDeed = null; cx.notify(); }),
+          ask(deed.kind, `Confirm ${deed.label.toLowerCase()}`, null, true, "primary"),
+          button("run-cancel", "Cancel", null, (_e, cx) => { this.runDeed = null; cx.notify(); }, false, "quiet"),
         ];
       }
       if (finished || !can(report, "pause")) return [];
@@ -1172,31 +1187,31 @@ export default class ControlRoom extends View {
     };
     return div().flex().flex_none().flex_wrap().items_center().gap(8).w_full().px(12).py(6)
       .border_b(1).border_color(t.border).text_size(12)
-      .child(button("rail-toggle", "☰", "Show or hide the runs",
+      .child(iconButton("rail-toggle", ICONS.menu, "Show or hide the runs",
         (_e, cx) => { this.railOpen = !this.railShown(); cx.notify(); }))
       .when(run, (el) => el
         .child(div().font_weight(600).text_color(t.foreground).child(run.title || run.key))
         .child(div().text_color(t.muted).child(progress(report)))
-        .when(run.paused, (x) => x.child(div().text_color(STATUS.amber[0]).child("paused"))))
+        .when(run.paused, (x) => x.child(div().text_color(p.status.amber.text).child("paused"))))
       .when(finished, (el) => el.child(div().text_color(t.muted)
         .child(`finished ${timeAgo(finished, Date.now())}`)))
       .when(term, (el) => el.child(button("coordinator", "Coordinator shell", "Talk to the run's coordinator",
         () => openOverlay(shellModal(term, "Coordinator", !docked)))))
       .when(run && !term && !finished && can(report, "coordinator"), (el) => el.child(button("start",
         this.starting ? "Starting…" : "Start coordinator", "No coordinator is running: nothing moves this run on",
-        (_e, cx) => this.startCoordinator(cx), this.starting)))
+        (_e, cx) => this.startCoordinator(cx), this.starting, deed?.asking ? "secondary" : "primary")))
       .when(spec.length, (el) => el.child(button("spec", "Spec", "Read the run's spec",
         () => openOverlay(readerModal("Spec", spec, spec[0], this.machine)))))
       .children(run ? controls() : [])
-      .when(deed?.pending, (el) => el.child(div().text_color(t.dim).child("working…")))
-      .when(deed?.error, (el) => el.child(div().text_color(STATUS.red[0]).child(`Failed: ${deed.error}`)))
+      .when(deed?.pending, (el) => el.child(div().text_color(t.muted).child("working…")))
+      .when(deed?.error, (el) => el.child(div().text_color(p.status.red.text).child(`Failed: ${deed.error}`)))
       .child(div().flex_1())
       .when(this.overlay, (el) => el
         .child(button("as-tab", "Open as tab", "Keep the control room in a tab of its own", () => {
           closeOverlay(this.overlay);
           command("tab.new", { name: "Control room", mod: MOD, props: this.chosen ? { tasks_file: this.chosen } : {} });
         }))
-        .child(button("close", "✕", "Close (Esc)", () => closeOverlay(this.overlay))));
+        .child(iconButton("close", ICONS.close, "Close (Esc)", () => closeOverlay(this.overlay))));
   }
 
   railShown() {
@@ -1210,27 +1225,27 @@ export default class ControlRoom extends View {
     const { saying, said } = this;
     const work = saying === "work";
     const to = work ? this.place() : this.coordinator();
-    const mode = (kind, label, tooltip) => button(`say-${kind}`, saying === kind ? `● ${label}` : label, tooltip,
-      (_e, cx) => {
-        this.saying = kind;
-        this.said = null;
-        this.fields[kind].focus();
-        cx.notify();
-      });
+    const mode = (kind, label, tooltip) => tab(`say-${kind}`, label, saying === kind, (_e, cx) => {
+      this.saying = kind;
+      this.said = null;
+      this.fields[kind].focus();
+      cx.notify();
+    }, { tooltip });
     return div().flex().flex_none().items_center().gap(8).w_full().px(12).py(6).text_size(12)
       .border_t(1).border_color(t.border)
       .child(mode("coordinator", "Coordinator", "Talk to the run's coordinator ( / )"))
       .child(mode("work", "New work", "Start an interview, then a spec, for something new ( n )"))
-      .child(Input.new(this.fields[saying]).flex_1().min_w(0).px(8).py(4).rounded(6).border(1)
-        .border_color(t.border).bg(t.background).text_color(t.foreground))
+      .child(this.inputBox(this.fields[saying]))
       .when(work, (el) => el.child(button("where", to ? to.folder.split("/").at(-1) || "/" : "Pick a folder",
         to ? `Starts in ${to.machine ? `${to.machine}: ` : ""}${to.folder}. Click for another folder.` : null,
         (_e, cx) => this.pick(cx))))
-      .when(!work && !to, (el) => el.child(div().flex_none().text_color(t.dim).child("no coordinator running")))
-      .when(said?.pending, (el) => el.child(div().flex_none().text_color(t.dim).child("sending…")))
-      .when(said?.ok, (el) => el.child(div().flex_none().text_color(t.dim).child(said.ok)))
-      .when(said?.error, (el) => el.child(div().max_w(360).truncate().text_color(STATUS.red[0]).child(said.error)))
-      .child(button("say", work ? "Start" : "Send", null, (_e, cx) => this.say(cx), !to || Boolean(said?.pending)));
+      .when(!work && !to, (el) => el.child(div().flex_none().text_color(t.muted).child("no coordinator running")))
+      .when(said?.pending, (el) => el.child(div().flex_none().text_color(t.muted).child("sending…")))
+      .when(said?.ok, (el) => el.child(div().flex_none().text_color(t.muted).child(said.ok)))
+      .when(said?.error, (el) => el.child(div().max_w(360).truncate().text_color(colors().status.red.text)
+        .child(said.error)))
+      .child(button("say", work ? "Start" : "Send", null, (_e, cx) => this.say(cx), !to || Boolean(said?.pending),
+        "primary"));
   }
 
   pick(cx) {
@@ -1365,8 +1380,8 @@ export default class ControlRoom extends View {
     this.codeFont = codeFont(settings(), this.installed); // Herdr's font may have changed
     this.fadeMs = durations(this.reduceMotion).fade;
     if (this.part?.bar) return shellBar(this);
-    if (this.screen) return screenView(this, this.font);
-    if (this.part) return reader(this, this.font);
+    if (this.screen) return screenView(this);
+    if (this.part) return reader(this);
     if (this.watcher) return div();
     this.takeGoto(cx);
     this.watchSpace(cx);
@@ -1375,7 +1390,7 @@ export default class ControlRoom extends View {
     const events = this.tickerBar();
     const say = this.sayBar();
     const node = this.selected && this.scene?.g?.nodes.find((n) => n.id === this.selected);
-    return v_flex().id("room").size_full().bg(theme().background).font_family(this.font)
+    return v_flex().id("room").size_full().bg(theme().background).font_family(UI_FONT)
       .track_focus(this.keys).on_key_down((e, cx) => this.key(e, cx))
       .on_size_change((size, cx) => {
         this.width = unzoom({ x: size.width, y: 0 }).x;

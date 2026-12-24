@@ -11,3 +11,7 @@ test("the graph takes its colours from style.js, so it follows every theme", () 
   assert.doesNotMatch(main, /["'`]#[0-9a-f]{3,8}["'`]/i);
   assert.doesNotMatch(main, /\bSITE\b|settings\(\)\.dark/);
 });
+
+test("the header and bottom line use the shared tabs and icons", () => {
+  assert.doesNotMatch(main, /IBM Plex Mono|[●☰✕]/);
+});
