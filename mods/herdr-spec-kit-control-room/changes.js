@@ -664,7 +664,7 @@ function header(view, m, p) {
         (_e, cx) => reload(view, cx), s.sending || Boolean(s.editor)))));
 }
 
-export function screenView(view) {
+export function screenView(view, cx) {
   const s = view.screen;
   const t = theme();
   const p = colors();
@@ -677,6 +677,9 @@ export function screenView(view) {
         () => closeOverlay(view.part.overlay))))
       .child(notice(s.problem ?? (view.report && s.files ? "That task is no longer in the run." : "Reading…")));
   }
+  // Another file fades in, and again when its lines arrive.
+  const shown = `${s.path}|${Boolean(s.patches[s.path]?.rows)}`;
+  view.fade(cx, shown);
   return root
     .child(header(view, m, p))
     .child(div().flex().flex_1().w_full().min_h(0)
@@ -686,5 +689,8 @@ export function screenView(view) {
           s.width = size.width / (Number(settings().zoom) || 1);
           cx.notify();
         })
-        .child(diffPane(view, m, p))));
+        // Keyed by what it shows, so that it starts clear instead of easing out of the last.
+        .child(v_flex().id(`diff-${shown}`).size_full().min_h(0)
+          .opacity(view.fading ? 0 : 1).transition("opacity", view.fadeMs)
+          .child(diffPane(view, m, p)))));
 }

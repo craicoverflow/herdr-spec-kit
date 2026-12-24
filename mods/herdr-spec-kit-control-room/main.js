@@ -114,7 +114,7 @@ export default class ControlRoom extends View {
     // Before the early returns: every copy of the mod draws with these.
     this.uiFont = UI_FONT;
     this.codeFont = codeFont(settings(), this.installed);
-    this.shown = null; // the inspector's task and tab, as last drawn
+    this.shown = null; // what fades in, as last drawn: see fade()
     this.fading = false; // its body is drawn clear, to fade in
     this.initMotion(given.reduce_motion, cx);
     const review = given.changes || given.changes_fixture;
@@ -587,10 +587,9 @@ export default class ControlRoom extends View {
     this.redraw(cx);
   }
 
-  // Draws the inspector's body clear once when its task or tab has changed: a transition eases later changes
-  // only. Safe to call at any time.
-  fade(cx) {
-    const now = this.selected ? `${this.selected}|${this.openTab}` : null;
+  // Draws a body clear once when what it shows, `now`, has changed: a transition eases later changes only.
+  // Safe to call at any time. `now` is the inspector's task and tab, or the review screen's file (changes.js).
+  fade(cx, now = this.selected ? `${this.selected}|${this.openTab}` : null) {
     if (now === this.shown) return;
     this.shown = now;
     const token = (this.faded ?? 0) + 1;
@@ -1503,7 +1502,7 @@ export default class ControlRoom extends View {
     this.codeFont = codeFont(settings(), this.installed); // Herdr's font may have changed
     this.fadeMs = this.motion().fade;
     if (this.part?.bar) return shellBar(this);
-    if (this.screen) return screenView(this);
+    if (this.screen) return screenView(this, cx);
     if (this.part) return reader(this);
     if (this.watcher) return div();
     this.takeGoto(cx);

@@ -44,3 +44,9 @@ test("under Reduce Motion a spinner is a still mark, dashes hold and nothing cou
   assert.match(main, /this\.reduceMotion \? \{\} : recount/);
   assert.match(main, /finished \|\| this\.reduceMotion \? \{\} : costsAt/);
 });
+
+test("the review screen fades in another file, and its lines once read", () => {
+  const changes = source("changes.js");
+  assert.match(changes, /view\.fade\(cx, /);
+  assert.match(changes, /\.opacity\(view\.fading \? 0 : 1\)\.transition\("opacity", view\.fadeMs\)/);
+});
