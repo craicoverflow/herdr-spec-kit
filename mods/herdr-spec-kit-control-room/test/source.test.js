@@ -20,3 +20,10 @@ test("main.js takes its buttons from controls.js, with no status colours of its 
   assert.doesNotMatch(main, /\b(STATUS|RESULT)\b|\.dim\b/);
   assert.doesNotMatch(source("modal.js"), /export\s*\{\s*button/);
 });
+
+test("the rail and inspector slide, and the closing inspector goes after one shot, not a loop", () => {
+  assert.match(main, /transition\("width", /);
+  assert.match(main, /slot\("rail-slot"/);
+  assert.match(main, /slot\("inspector-slot"/);
+  assert.match(main, /timer\.after\(this\.motion\(\)\.pane,/);
+});

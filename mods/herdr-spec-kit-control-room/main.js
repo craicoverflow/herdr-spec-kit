@@ -42,8 +42,8 @@ import { ICONS, button, colors, focusStyle, iconButton, tab } from "./controls.j
 import { openDoc, reader } from "./reader.js";
 import { progress, coordinatorTerm } from "./work.js";
 import { startCoordinator, startWork } from "./start.js";
-import { rail } from "./rail.js";
-import { inspector } from "./inspector.js";
+import { rail, RAIL } from "./rail.js";
+import { inspector, INSPECTOR } from "./inspector.js";
 import {
   changesModal, initScreen, loadFixture, measureScroll, pollScreen, screenView,
 } from "./changes.js";
@@ -74,6 +74,13 @@ function stroke(points, color, zoom, dashed) {
   if (dashed) path = path.dash_array([DASH.on * zoom, DASH.off * zoom]);
   points.forEach((p, i) => { path = i ? path.line_to(p.x, p.y) : path.move_to(p.x, p.y); });
   return window.paint_path(path.build(), color).absolute().left(0).top(0).size_full();
+}
+
+// A pane that slides: a clip `width` wide around the pane at its full width, or around nothing once shut.
+// It stays mounted, so GPUI has drawn it shut before it first opens.
+function slot(id, width, ms, content) {
+  return div().id(id).relative().flex().flex_none().h_full().overflow_hidden().w(width).transition("width", ms)
+    .when(content, (el) => el.child(content));
 }
 
 // The moving edges, a view of their own so a frame of dashes rebuilds nothing else. GPUI's `loop`
@@ -150,6 +157,9 @@ export default class ControlRoom extends View {
     this.typing = false;
     this.width = 0; // the whole room's
     this.railOpen = null; // shown or hidden by the person; null: by the width
+    this.railLeaving = null; // the timer that runs while the rail slides shut
+    this.railSnap = false; // the first measurement shows the rail at once
+    this.leaving = null; // the inspector sliding shut: {view, node, pane, timer}
     this.selected = null; // the id of the task in the inspector
     this.openTab = "overview"; // the inspector's tab, else a document's kind
     this.pane = this.emptyPane(); // the document it reads
@@ -369,6 +379,8 @@ export default class ControlRoom extends View {
       this.counts = recount(this.counts, this.report, report, now);
       this.expire = flags.unlocked.length + flags.lit.length > 0;
     }
+    // While the last report is still here: the inspector slides shut showing it.
+    if (this.selected && report.v === 1 && !report.tasks.some((t) => t.id === this.selected)) this.unselect();
     this.report = report;
     this.message = null;
     if (report.v !== 1) return;
@@ -380,7 +392,6 @@ export default class ControlRoom extends View {
     this.sent = pruneSent(this.sent, this.file, report.needs_you);
     const listed = report.needs_you.map((item) => rowKey(this.file, item));
     if (this.open && !listed.includes(this.open.key)) this.closeRow();
-    if (this.selected && !report.tasks.some((t) => t.id === this.selected)) this.unselect();
     const task = this.selectedTask();
     if (!task) return;
     const tab = shownTab(report, task, this.openTab);
@@ -432,7 +443,7 @@ export default class ControlRoom extends View {
   // Herdr's cleanup call: fields and code views hold memory until released.
   close() {
     for (const held of [this.open?.input, this.deed?.input, this.fields?.coordinator, this.fields?.work,
-      this.pane?.code, this.code, this.menu?.trigger, this.menu?.list, this.screen?.editor?.input,
+      this.pane?.code, this.leaving?.pane.code, this.code, this.menu?.trigger, this.menu?.list, this.screen?.editor?.input,
       this.screen?.pane.code, this.screen?.scroll]) held?.release();
   }
 
@@ -505,7 +516,9 @@ export default class ControlRoom extends View {
     return { code: null, doc: null, error: null, opened: (code) => this.heed(code) };
   }
 
-  unselect() {
+  // `closing`: the inspector slides shut, rather than going to another task.
+  unselect(closing = true) {
+    if (closing) this.keepInspector();
     this.release(this.deed?.input);
     this.deed = null;
     this.selected = null;
@@ -516,11 +529,46 @@ export default class ControlRoom extends View {
     this.pane = this.emptyPane();
   }
 
+  // Holds what the inspector shows until it has slid shut, apart from the room, which has moved on by then.
+  keepInspector() {
+    const node = this.selected && this.scene?.g?.nodes.find((n) => n.id === this.selected);
+    if (!node || !this.motion().pane) return;
+    this.dropInspector();
+    const { selected, openTab, pane, report, machine, menu } = this;
+    const view = Object.assign(Object.create(this), {
+      selected, openTab, pane, report, machine, deed: null, askError: null, fading: false,
+      menu: { ...menu, open: false },
+    });
+    if (pane.code && this.typing === pane.code) {
+      this.typing = false;
+      this.keys.focus();
+    }
+    this.leaving = { view, node, pane, timer: null };
+    this.pane = this.emptyPane(); // so that the kept one's code is not released yet
+  }
+
+  expireInspector(cx) {
+    const { leaving } = this;
+    if (!leaving || leaving.timer) return;
+    leaving.timer = cx.timer.after(this.motion().pane, (cx) => {
+      this.dropInspector();
+      cx.notify();
+    });
+  }
+
+  dropInspector() {
+    if (!this.leaving) return;
+    this.leaving.timer?.cancel();
+    this.leaving.pane.code?.release();
+    this.leaving = null;
+  }
+
   // Shows task `id` (null: none) in the inspector, on the same tab as the last one where it has it.
   select(id, cx) {
     if (id === this.selected) return;
     const kind = this.openTab;
-    this.unselect();
+    this.unselect(!id);
+    if (id) this.dropInspector();
     this.selected = id;
     const task = id && this.report.tasks.find((t) => t.id === id);
     const doc = task && kind !== "overview" && taskDocs(this.report, task).find((d) => d.kind === kind);
@@ -877,6 +925,11 @@ export default class ControlRoom extends View {
 
   // ---- motion
 
+  // Every animation's length in ms, each 0 while Reduce Motion is on.
+  motion() {
+    return durations(this.reduceMotion);
+  }
+
   // Rebuilds what is drawn, after a report or the passing of time.
   refresh(cx) {
     const now = Date.now();
@@ -924,6 +977,7 @@ export default class ControlRoom extends View {
     });
     this.flowing = moving.length;
     this.animate(cx);
+    this.expireInspector(cx);
     cx.notify();
   }
 
@@ -1188,7 +1242,7 @@ export default class ControlRoom extends View {
     return div().flex().flex_none().flex_wrap().items_center().gap(8).w_full().px(12).py(6)
       .border_b(1).border_color(t.border).text_size(12)
       .child(iconButton("rail-toggle", ICONS.menu, "Show or hide the runs",
-        (_e, cx) => { this.railOpen = !this.railShown(); cx.notify(); }))
+        (_e, cx) => this.moveRail(() => { this.railOpen = !this.railShown(); }, cx)))
       .when(run, (el) => el
         .child(div().font_weight(600).text_color(t.foreground).child(run.title || run.key))
         .child(div().text_color(t.muted).child(progress(report)))
@@ -1216,6 +1270,37 @@ export default class ControlRoom extends View {
 
   railShown() {
     return this.railOpen ?? this.width >= WIDE;
+  }
+
+  // Makes `change`, to railOpen or the width, and keeps the rail drawn while it slides shut.
+  moveRail(change, cx) {
+    const was = this.railShown();
+    this.railSnap = !this.width;
+    change();
+    const shown = this.railShown();
+    if (was !== shown) {
+      this.railLeaving?.cancel();
+      this.railLeaving = null;
+      const ms = this.motion().pane;
+      if (!shown && ms) {
+        this.railLeaving = cx.timer.after(this.motion().pane, (cx) => {
+          this.railLeaving = null;
+          cx.notify();
+        });
+      }
+    }
+    cx.notify();
+  }
+
+  // The inspector's clip: open on `node`, else shutting on the one kept.
+  inspectorSlot(node, ms) {
+    const { leaving } = this;
+    const content = node ? inspector(this, node, terminals())
+      : leaving ? inspector(leaving.view, leaving.node, terminals()) : null;
+    return slot("inspector-slot", node ? INSPECTOR : 0, ms, content)
+      // Presses on a closing inspector go nowhere: it is no longer the room's.
+      .when(!node && leaving, (el) => el.child(div().absolute().top(0).left(0).size_full()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())));
   }
 
   // The line that talks to the coordinator, or starts new work.
@@ -1413,20 +1498,21 @@ export default class ControlRoom extends View {
     const events = this.tickerBar();
     const say = this.sayBar();
     const node = this.selected && this.scene?.g?.nodes.find((n) => n.id === this.selected);
+    const ms = this.motion().pane;
+    const railShown = this.railShown();
     return v_flex().id("room").size_full().bg(theme().background).font_family(UI_FONT)
       .track_focus(this.keys).on_key_down((e, cx) => this.key(e, cx))
-      .on_size_change((size, cx) => {
-        this.width = unzoom({ x: size.width, y: 0 }).x;
-        cx.notify();
-      })
+      .on_size_change((size, cx) => this.moveRail(() => { this.width = unzoom({ x: size.width, y: 0 }).x; }, cx))
       .child(this.header())
       .child(div().flex().flex_1().w_full().min_h(0)
-        .when(this.railShown(), (el) => el.child(rail(this)))
+        // Held to its right edge, so that it slides rather than wipes.
+        .child(slot("rail-slot", railShown ? RAIL : 0, this.railSnap ? 0 : ms,
+          railShown || this.railLeaving ? rail(this) : null).justify_end())
         .child(v_flex().flex_1().h_full().min_w(0).min_h(0)
           .when(bar, (el) => el.child(bar))
           .child(div().flex_1().w_full().min_h(0).child(this.canvas()))
           .when(events, (el) => el.child(events)))
-        .when(node, (el) => el.child(inspector(this, node, terminals()))))
+        .child(this.inspectorSlot(node, ms)))
       .when(say, (el) => el.child(say));
   }
 
