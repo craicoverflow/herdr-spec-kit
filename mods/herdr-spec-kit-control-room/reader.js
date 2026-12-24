@@ -39,9 +39,10 @@ export function openDoc(view, doc, machine, cx) {
         language: doc.kind === "diff" ? "diff" : "markdown",
         readonly: true,
         value: value.slice(0, LONGEST),
+        // A key left out keeps the editor's dark-theme colour.
         syntax: {
-          keyword: syntax.keyword, string: syntax.string, comment: syntax.comment,
-          heading: syntax.heading, code: syntax.code, link: syntax.link,
+          ...syntax, strong: syntax.keyword, emphasis: syntax.keyword,
+          quote: syntax.comment, list: syntax.variable,
         },
       });
       view.opened?.(view.code);
