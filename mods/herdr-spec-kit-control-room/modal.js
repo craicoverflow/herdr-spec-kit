@@ -9,9 +9,6 @@ import { act } from "./kit.js";
 import { ICONS, button, iconButton } from "./controls.js";
 import { UI_FONT } from "./style.js";
 
-// main.js, inspector.js and changes.js still take it from here, until each is restyled.
-export { button };
-
 // An overlay does not say its terminal has the keyboard until asked, once the terminal is drawn.
 export function focusShell({ term }, cx) {
   cx.spawn(async (cx) => {

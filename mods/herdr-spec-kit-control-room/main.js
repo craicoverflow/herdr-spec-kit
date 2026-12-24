@@ -47,7 +47,7 @@ import { inspector } from "./inspector.js";
 import {
   changesModal, initScreen, loadFixture, measureScroll, pollScreen, screenView,
 } from "./changes.js";
-import { MOTION, RADIUS_MD, UI_FONT, blendOver, codeFont, durations, parseReduceMotion } from "./style.js";
+import { MOTION, RADIUS_MD, RADIUS_SM, UI_FONT, blendOver, codeFont, durations, parseReduceMotion } from "./style.js";
 
 const EVERY = 2000;
 const COMMENTS = `${MOD}.comments`; // the unsent comments and dropped findings, kept by Herdr
@@ -1256,9 +1256,30 @@ export default class ControlRoom extends View {
     });
   }
 
-  // One row of the needs-you bar, with its confirm or answer line under it when open.
+  // A row's text that selects its task: a Button, for the focus ring and the keys, around a face that
+  // takes the mouse.
+  link(id, value, color, onClick, p) {
+    const stay = (_e, cx) => cx.stop_propagation();
+    const face = div().id(`${id}-face`).w_full().min_w(0).truncate().rounded(RADIUS_SM - 1).text_color(color)
+      .cursor_pointer().tooltip(value).child(value)
+      .hover((s) => s.bg(p.hover)).active((s) => s.bg(p.pressed))
+      .on_mouse_down("left", stay)
+      .on_click((e, cx) => {
+        cx.stop_propagation();
+        onClick(e, cx);
+      });
+    // Enter follows the link, and must not reach the room, where it opens the shell.
+    return div().flex_1().min_w(0)
+      .on_key_down((e, cx) => { if (e.key === "enter") cx.stop_propagation(); })
+      .child(focusStyle(Button.new(id), p).flex().w_full().rounded(RADIUS_SM).border(1)
+        .border_color(`${p.focusRing.slice(0, 7)}00`).on_click(onClick).child(face));
+  }
+
+  // One row of the needs-you bar, with its confirm or answer line under it when open. Its one primary button
+  // is its own, or the confirming one while it asks.
   needRow(row) {
     const t = theme();
+    const p = colors();
     const { sent, key } = row;
     const open = this.open?.key === key && !row.disabled ? this.open : null;
     const note = sent?.pending ? (row.direct ? "working…" : "sending…")
@@ -1266,29 +1287,30 @@ export default class ControlRoom extends View {
         + (sent.unfollowed ? `: ${UNFOLLOWED}` : "") : null;
     const line = () => div().flex().items_center().gap(8).w_full();
     const cancel = () => button(`cancel-${key}`, "Cancel", null,
-      (_e, cx) => { this.closeRow(); cx.notify(); });
-    const go = (label, kind) => button(`go-${key}-${kind}`, label, null,
-      (_e, cx) => this.send(key, cx, kind));
+      (_e, cx) => { this.closeRow(); cx.notify(); }, false, "quiet");
+    const go = (label, kind, variant = "primary") => button(`go-${key}-${kind}`, label, null,
+      (_e, cx) => this.send(key, cx, kind), false, variant);
     const asks = row.direct ? (row.kind === "gate" ? "Did it pass?" : `Merge PR #${row.pr_number}?`)
       : `Send "${sentence(row)}"?`;
     const task = row.kind === "merge" ? this.report.tasks.find((x) => x.id === row.task) : null;
     const warning = task ? mergeWarning(task, this.unsentCount(task)) : null;
     return v_flex().w_full().gap(4).py(3)
       .child(line()
-        .child(div().id(`text-${key}`).flex_1().min_w(0).truncate()
-          .text_color(sent?.at ? t.dim : t.foreground).child(row.text)
-          .when(row.task, (el) => el.cursor_pointer().tooltip(row.text)
-            .on_click((_e, cx) => this.select(row.task, cx))))
-        .when(note, (el) => el.child(div().flex_none().text_color(t.dim).child(note)))
-        .child(button(`need-${key}`, row.button, row.tooltip, (_e, cx) => this.press(row, cx), row.disabled)))
-      .when(sent?.error, (el) => el.child(div().w_full().text_color(STATUS.red[0])
+        .child(row.task
+          ? this.link(`text-${key}`, row.text, sent?.at ? t.muted : t.foreground,
+            (_e, cx) => this.select(row.task, cx), p)
+          : div().flex_1().min_w(0).truncate().text_color(sent?.at ? t.muted : t.foreground).child(row.text))
+        .when(note, (el) => el.child(div().flex_none().text_color(t.muted).child(note)))
+        .child(button(`need-${key}`, row.button, row.tooltip, (_e, cx) => this.press(row, cx), row.disabled,
+          open ? "secondary" : "primary")))
+      .when(sent?.error, (el) => el.child(div().w_full().text_color(p.status.red.text)
         .child(`${row.direct ? "Failed" : "Not sent"}: ${sent.error}`)))
       .when(open && warning, (el) => el.child(div().w_full().whitespace_normal().text_color(t.blocked)
         .child(warning)))
       .when(open && !open.input, (el) => el.child(line().justify_end()
         .child(div().min_w(0).truncate().text_color(t.muted).child([row.note, asks].filter(Boolean).join(" · ")))
         .child(cancel())
-        .children(row.kind === "gate" ? [go("Failed", "failed"), go("Passed", "passed")]
+        .children(row.kind === "gate" ? [go("Failed", "failed", "secondary"), go("Passed", "passed")]
           : [go("Confirm merge")])))
       .when(open?.input, (el) => el.child(line()
         .on_key_down((e, cx) => {
@@ -1297,8 +1319,7 @@ export default class ControlRoom extends View {
           cx.notify();
           cx.stop_propagation();
         })
-        .child(Input.new(open.input).flex_1().min_w(0).px(8).py(3).rounded(6).border(1)
-          .border_color(t.border).bg(t.background).text_color(t.foreground))
+        .child(this.inputBox(open.input))
         .child(cancel())
         .child(go("Send"))));
   }
@@ -1306,6 +1327,7 @@ export default class ControlRoom extends View {
   // A review's card in the needs-you bar.
   cardRow(card) {
     const t = theme();
+    const p = colors();
     const key = this.taskKey(card.task);
     const state = this.closing[`${key}|${card.n}`];
     const busy = Boolean(state?.pending || state?.done);
@@ -1319,12 +1341,13 @@ export default class ControlRoom extends View {
     };
     return v_flex().w_full().gap(4).py(3)
       .child(div().flex().items_center().gap(8).w_full()
-        .child(div().id(`${card.kind}-${card.task}`).flex_1().min_w(0).truncate().text_color(t.foreground)
-          .cursor_pointer().tooltip(card.text).child(card.text)
-          .on_click((_e, cx) => this.select(card.task, cx)))
+        .child(this.link(`${card.kind}-${card.task}`, card.text, t.foreground,
+          (_e, cx) => this.select(card.task, cx), p))
+        // Dismiss is never the primary one; a failed review has no other, so no primary.
         .children(card.buttons.map((label) => button(`${card.kind}-${card.task}-${label}`, label, null,
-          (_e, cx) => press[label](cx), label === "Dismiss" && busy))))
-      .when(state?.error, (el) => el.child(div().w_full().text_color(STATUS.red[0])
+          (_e, cx) => press[label](cx), label === "Dismiss" && busy,
+          label === "Dismiss" ? "secondary" : "primary"))))
+      .when(state?.error, (el) => el.child(div().w_full().text_color(p.status.red.text)
         .child(`Failed: ${state.error}`)));
   }
 
@@ -1345,9 +1368,9 @@ export default class ControlRoom extends View {
       .px(12).py(3).border_t(1).border_color(t.border).text_size(11)
       .children(this.events.map((row) => div().id(`event-${row.key}`).flex().flex_none().items_center()
         .gap(8).w_full().h(18)
-        .opacity(this.entering.has(row.key) ? 0 : 1).transition("opacity", EASE)
-        .child(div().flex_none().text_color(t.dim).child(row.time))
-        .child(div().flex_none().w(36).text_color(t.muted).child(row.task))
+        .opacity(this.entering.has(row.key) ? 0 : 1).transition("opacity", MOTION.ticker)
+        .child(div().flex_none().text_color(t.muted).child(row.time))
+        .child(div().flex_none().w(36).font_family(this.codeFont).text_color(t.muted).child(row.task))
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.text))));
   }
 

@@ -15,3 +15,8 @@ test("the graph takes its colours from style.js, so it follows every theme", () 
 test("the header and bottom line use the shared tabs and icons", () => {
   assert.doesNotMatch(main, /IBM Plex Mono|[●☰✕]/);
 });
+
+test("main.js takes its buttons from controls.js, with no status colours of its own", () => {
+  assert.doesNotMatch(main, /\b(STATUS|RESULT)\b|\.dim\b/);
+  assert.doesNotMatch(source("modal.js"), /export\s*\{\s*button/);
+});
