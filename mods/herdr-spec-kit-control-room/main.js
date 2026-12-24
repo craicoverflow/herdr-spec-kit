@@ -18,7 +18,7 @@
 // keeps panning, to measure the frame budget.
 
 import { View, div, PathBuilder } from "gpui-kit";
-import { v_flex, InputState, Input } from "gpui-base";
+import { v_flex, Button, InputState, Input } from "gpui-base";
 import { fps_monitor } from "gpui-fps";
 import {
   hc, readTextFile, window as appWindow, checking, theme, settings, fonts, panes, focused,
@@ -37,7 +37,8 @@ import { layout, BOX, CHIP, fit, zoomAt, neighbour, reveal } from "./layout.js";
 import { edgePath, strokePoints, dashPhase, DASH, PILL } from "./edges.js";
 import { act, ask, listRuns } from "./kit.js";
 import { startWatcher, watch, GOTO } from "./watcher.js";
-import { shellBar, focusShell, openPr, button } from "./modal.js";
+import { shellBar, focusShell, openPr } from "./modal.js";
+import { button, colors, focusStyle } from "./controls.js";
 import { openDoc, reader } from "./reader.js";
 import { progress, coordinatorTerm } from "./work.js";
 import { startCoordinator, startWork } from "./start.js";
@@ -46,7 +47,7 @@ import { inspector } from "./inspector.js";
 import {
   changesModal, initScreen, loadFixture, measureScroll, pollScreen, screenView,
 } from "./changes.js";
-import { UI_FONT, codeFont, durations, parseReduceMotion } from "./style.js";
+import { MOTION, UI_FONT, blendOver, codeFont, durations, parseReduceMotion } from "./style.js";
 
 const EVERY = 2000;
 const COMMENTS = `${MOD}.comments`; // the unsent comments and dropped findings, kept by Herdr
@@ -54,26 +55,7 @@ const NO_RUN = "No herdr-spec-kit run in this space. Pick one on the left, or st
 const WIDE = 1000; // the width from which the rail shows by itself
 const CARD = 340; // a hover card's width
 const FRAME = 33; // moving dashes and counts, about 30 fps
-const EASE = 300; // a box's change of colour
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-
-// The graph in site/index.html. Boxes are dark cards in any theme.
-const SITE = {
-  box: "#070a11", panel: "#0f1624", line: "#25344f", edge: "#374d73", fg: "#f4f7fb", dim: "#94a7c2",
-  teal: "#2dd4bf", sky: "#7dd3fc", group: "#fbbf240a",
-};
-// A box's [border, fill, border width]: the site's status tints, already blended onto SITE.box.
-const STATUS = {
-  teal: [SITE.teal, "#0a1c21", 1.6],
-  verified: [SITE.teal, "#0d282b", 2.2],
-  cyan: [SITE.sky, "#121c26", 1.6],
-  dim: [SITE.dim, "#11151d", 1.6],
-  amber: ["#fbbf24", "#1f1c13", 1.6],
-  red: ["#fb7185", "#22151e", 1.6],
-  slate: [SITE.edge, SITE.box, 1.6],
-};
-// An attempt chip's text, by its result; any other is dim.
-const RESULT = { pass: SITE.teal, fail: "#fb7185", timeout: "#fb7185", exit: "#fb7185", running: SITE.sky };
 
 // Herdr's zoom: event positions and sizes are window px, styles are px before the zoom.
 const unzoom = (p) => {
@@ -108,8 +90,9 @@ class Flow extends View {
   render() {
     const { view, edges } = this.scene;
     const phase = dashPhase(Date.now());
+    const color = colors().edgeActive; // read here, so a change of theme shows
     return div().absolute().left(0).top(0).size_full().children(edges.map((edge) =>
-      stroke(strokePoints(edge, view, phase), edge.color, view.zoom, true)));
+      stroke(strokePoints(edge, view, phase), color, view.zoom, true)));
   }
 }
 
@@ -932,7 +915,7 @@ export default class ControlRoom extends View {
     const moving = view ? this.scene?.paths.filter(([edge]) => edge.animated) ?? [] : [];
     this.flow.set_props({
       view,
-      edges: moving.map(([, { points, length }]) => ({ points, length, color: SITE.teal })),
+      edges: moving.map(([, { points, length }]) => ({ points, length })),
     });
     this.flowing = moving.length;
     this.animate(cx);
@@ -1025,68 +1008,80 @@ export default class ControlRoom extends View {
 
   // ---- drawing: every length is a world length times the zoom, as a mod has no transform.
 
-  frame(group, view) {
+  frame(group, view, p) {
     const z = view.zoom;
     return block(view.x + group.x * z, view.y + group.y * z, group.w * z, group.h * z)
-      .rounded(12 * z).border(1).border_dashed().border_color(SITE.line).bg(SITE.group)
+      .rounded(12 * z).border(1).border_dashed().border_color(p.groupBorder).bg(p.groupBg)
       .child(block(12 * z, 6 * z, (group.w - 24) * z, 15 * z)
-        .child(line(group.label, 10.5, theme().muted, z)));
+        .child(line(group.label, 10.5, p.boxMuted, z)));
   }
 
   // An edge that is not moving.
-  edge(edge, path, view) {
-    const color = edge.dashed && edge.met && !this.scene.finished ? SITE.sky : SITE.edge;
+  edge(edge, path, view, p) {
+    const color = edge.dashed && edge.met && !this.scene.finished ? p.edgeMet : p.edge;
     return stroke(strokePoints(path, view), color, view.zoom, edge.dashed);
   }
 
-  pill(edge, path, view) {
+  pill(edge, path, view, p) {
     const z = view.zoom;
     const { x, y } = path.pill;
     return block(view.x + (x - PILL.w / 2) * z, view.y + (y - PILL.h / 2) * z, PILL.w * z, PILL.h * z)
-      .flex().items_center().justify_center().rounded(5 * z).bg(SITE.panel).border(1).border_color(SITE.line)
+      .flex().items_center().justify_center().rounded(5 * z).bg(p.pillBg).border(1).border_color(p.pillBorder)
       .text_size(10.5 * z).line_height(`${14 * z}px`)
-      .text_color(this.scene.finished ? SITE.dim : SITE.sky).child(edge.label);
+      .text_color(this.scene.finished ? p.boxMuted : p.pillText).child(edge.label);
   }
 
   // A task's attempts, one row each, under the box's three lines.
-  trail(node, id, dim, z) {
+  trail(node, id, p, z) {
+    const color = (chip) => (this.scene.finished ? p.boxMuted : p.results[chip.result] ?? p.boxMuted);
     return v_flex().absolute().top(BOX.h * z).left(12 * z).right(12 * z)
       .children(node.chips.map((chip, i) => div().id(`${id}-chip-${i}`).flex().items_center()
         .gap(4 * z).h(CHIP.h * z).tooltip(chip.tip)
-        .text_color(this.scene.finished ? dim : RESULT[chip.result] ?? dim)
+        .text_color(color(chip))
         .child(div().min_w(0).truncate().text_size(10 * z).line_height(`${CHIP.h * z}px`)
           .child(chip.text))
         .when(chip.running && !this.scene.finished, (el) => el.child(div().flex_none()
-          .text_size(10 * z).line_height(`${CHIP.h * z}px`).frames(SPIN, 90)))));
+          .text_size(10 * z).line_height(`${CHIP.h * z}px`).frames(SPIN, MOTION.spin)))));
   }
 
-  // The PR's pill, beside the box's last line. Its press stays here: no pan, and no modal.
-  prPill({ label, url }, z) {
-    return div().id("pr").absolute().top((BOX.h - 22) * z).right(8 * z).px(5 * z).rounded(5 * z)
-      .bg(SITE.panel).border(1).border_color(SITE.line).text_size(10.5 * z).line_height(`${14 * z}px`)
-      .text_color(this.scene.finished ? SITE.dim : SITE.sky).child(label)
-      .when(url, (el) => el.cursor_pointer()
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { cx.stop_propagation(); openPr(url, cx); }));
+  // The PR's pill, beside the box's last line. Its press stays here: no pan, and no modal. Its border is the
+  // Button's, so the focus ring takes no room.
+  prPill({ label, url }, id, p, z) {
+    const face = div().id(`${id}-pr-face`).px(5 * z).rounded(4 * z).text_size(10.5 * z).line_height(`${14 * z}px`)
+      .text_color(this.scene.finished || !url ? p.boxMuted : p.pillText).child(label);
+    const at = div().absolute().top((BOX.h - 22) * z).right(8 * z);
+    const shape = (el) => el.flex().rounded(5 * z).bg(p.pillBg).border(1).border_color(p.pillBorder);
+    if (!url) return at.child(shape(div()).child(face));
+    const open = (_e, cx) => {
+      cx.stop_propagation();
+      openPr(url, cx);
+    };
+    const stay = (_e, cx) => cx.stop_propagation();
+    return at.on_mouse_down("left", stay)
+      .on_key_down((e, cx) => { if (e.key === "enter") cx.stop_propagation(); })
+      .child(focusStyle(shape(Button.new(`${id}-pr`)), p).on_click(open)
+        .child(face.cursor_pointer()
+          .hover((s) => s.bg(blendOver(p.hover, p.pillBg)))
+          .active((s) => s.bg(blendOver(p.pressed, p.pillBg)))
+          .on_mouse_down("left", stay)
+          .on_click(open)));
   }
 
-  box(node, at, view) {
+  box(node, at, view, p) {
     const z = view.zoom;
-    const t = theme();
-    const dark = settings().dark !== false;
-    const fg = this.scene.finished ? SITE.dim : dark ? t.foreground : SITE.fg;
-    const dim = dark ? t.muted : SITE.dim;
+    const fg = this.scene.finished ? p.boxMuted : p.boxFg;
+    const dim = p.boxMuted;
     const id = `${this.report.run?.key}-${node.id}`;
     const tint = this.tints[node.id];
     const whole = () => block(0, 0, at.w * z, at.h * z).rounded(10 * z);
-    const [border, fill, width] = STATUS[tint.base];
-    const [overBorder, overFill, overWidth] = STATUS[tint.over];
-    const inset = overWidth * z;
+    const base = p.status[tint.base];
+    const over = p.status[tint.over];
+    const inset = over.width * z;
     // The worker's own results, once it gave any, in place of the cost, which the attempts show too: a PR's
     // pill needs the rest of the line.
     const last = node.tally?.recorded ? `worker: ${node.tally.short}` : node.cost;
     const fading = (el, part) =>
-      el.id(`${id}-${part}`).opacity(tint.top ? 1 : 0).transition("opacity", EASE);
+      el.id(`${id}-${part}`).opacity(tint.top ? 1 : 0).transition("opacity", MOTION.status);
     return block(view.x + at.x * z, view.y + at.y * z, at.w * z, at.h * z).id(id)
       .cursor_pointer().on_click((_e, cx) => {
         if (this.panned) return;
@@ -1098,23 +1093,23 @@ export default class ControlRoom extends View {
         else if (this.hover === node.id) this.hover = null;
         cx.notify();
       })
-      .child(whole().border(width * z).border_color(border).bg(fill))
+      .child(whole().border(base.width * z).border_color(base.border).bg(base.fill))
       // The new fill stops inside its border: GPUI paints a faded fill under the border too, which
       // darkens it half-way.
       .child(fading(block(inset, inset, at.w * z - 2 * inset, at.h * z - 2 * inset)
-        .rounded(10 * z - inset).bg(overFill), "fill"))
-      .child(fading(whole().border(inset).border_color(overBorder), "border"))
+        .rounded(10 * z - inset).bg(over.fill), "fill"))
+      .child(fading(whole().border(inset).border_color(over.border), "border"))
       .child(v_flex().relative().w_full().h(BOX.h * z).justify_center().px(12 * z)
         .child(line(node.heading, 12.5, fg, z).font_weight(600))
         .child(line(node.status, 11, dim, z))
         .when(last, (el) => el.child(line(last, 11, dim, z))))
       .when(this.selected === node.id, (el) => el.child(block(-4 * z, -4 * z, (at.w + 8) * z, (at.h + 8) * z)
-        .rounded(13 * z).border(Math.max(1, 2 * z)).border_color(t.accent)))
+        .rounded(13 * z).border(Math.max(1, 2 * z)).border_color(p.focusRing)))
       .when(node.task.status === "running", (el) => el.child(div().absolute()
         .top(8 * z).right(10 * z).text_size(12 * z).line_height(`${16 * z}px`)
-        .text_color(SITE.sky).frames(SPIN, 90)))
-      .when(node.chips.length, (el) => el.child(this.trail(node, id, dim, z)))
-      .when(node.pill, (el) => el.child(this.prPill(node.pill, z)));
+        .text_color(p.status.cyan.text).frames(SPIN, MOTION.spin)))
+      .when(node.chips.length, (el) => el.child(this.trail(node, id, p, z)))
+      .when(node.pill, (el) => el.child(this.prPill(node.pill, id, p, z)));
   }
 
   // The hovered task's title and purpose, under its box in the canvas's top half and over it in the
@@ -1399,6 +1394,7 @@ export default class ControlRoom extends View {
 
   canvas() {
     const t = theme();
+    const p = colors(); // once for the whole drawing: each call keys the theme again
     const { g = null, placed = null, paths = [] } = this.scene ?? {};
     const view = this.view();
     const notice = this.notice(g);
@@ -1423,23 +1419,22 @@ export default class ControlRoom extends View {
       .on_pinch((e, cx) => this.move((view) => zoomAt(view, this.local(e), 1 + e.delta), cx))
       // Edges first, so a box hides any edge that passes behind it.
       .when(placed && view, (el) => el
-        .children(placed.groups.map((group) => this.frame(group, view)))
+        .children(placed.groups.map((group) => this.frame(group, view, p)))
         .children(paths.filter(([edge]) => !edge.animated)
-          .map(([edge, path]) => this.edge(edge, path, view)))
+          .map(([edge, path]) => this.edge(edge, path, view, p)))
         .child(div().absolute().left(0).top(0).size_full().child(this.flow))
-        .children(g.nodes.map((node) => this.box(node, placed.boxes[node.id], view)))
+        .children(g.nodes.map((node) => this.box(node, placed.boxes[node.id], view, p)))
         .children(paths.filter(([edge]) => edge.dashed)
-          .map(([edge, path]) => this.pill(edge, path, view))))
+          .map(([edge, path]) => this.pill(edge, path, view, p))))
       .when(placed && view && this.hover, (el) => el.child(this.hoverCard(g, placed, view, live)))
       // Over the graph when there is one (a failed read keeps the last drawing), else in the middle.
       .when(notice, (el) => el.child(div().absolute().left(12).bottom(12).right(12)
         .when(!placed, (x) => x.top(12).flex().items_center().justify_center())
         .text_size(13).text_color(t.muted).child(notice)))
       .when(this.fps, (el) => el.child(fps_monitor().frame_budget(16.7).anchor("top_left")))
-      .when(placed, (el) => el.child(div().id("fit").absolute().top(12).right(12).px(10).py(4)
-        .rounded(6).bg(t.surface).border(1).border_color(t.border).cursor_pointer()
-        .text_size(12).text_color(t.foreground).child("Fit")
+      // The wrapper stops the press too: a button's border is outside its face.
+      .when(placed, (el) => el.child(div().absolute().top(12).right(12).text_size(12)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { this.manual = null; this.redraw(cx); })));
+        .child(button("fit", "Fit", null, (_e, cx) => { this.manual = null; this.redraw(cx); }))));
   }
 }
