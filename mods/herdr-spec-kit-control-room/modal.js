@@ -6,7 +6,8 @@ import { div } from "gpui-kit";
 import { exec, hc, run, notify, theme, openOverlay, closeOverlay } from "herdr";
 import { deliver, perform, readerModal, UNFOLLOWED } from "./model.js";
 import { act } from "./kit.js";
-import { button } from "./controls.js";
+import { ICONS, button, iconButton } from "./controls.js";
+import { UI_FONT } from "./style.js";
 
 // main.js, inspector.js and changes.js still take it from here, until each is restyled.
 export { button };
@@ -42,16 +43,16 @@ function controls(view, title, task) {
     return [
       note(t.muted, `${confirm.label} ${confirm.task}?`),
       button("confirm", `Confirm ${confirm.label.toLowerCase()}`, null,
-        (_e, cx) => start(view, confirm, task, cx)),
+        (_e, cx) => start(view, confirm, task, cx), false, "primary"),
       button("cancel", "Cancel", null, (_e, cx) => { view.confirm = null; cx.notify(); }),
     ];
   }
   const reads = task.docs.map((doc) => button(`read-${doc.kind}`, doc.label, null,
     () => openOverlay(readerModal(title, task.docs, doc, task.machine))));
-  if (sent?.pending) return [...reads, note(t.dim, "working…")];
+  if (sent?.pending) return [...reads, note(t.muted, "working…")];
   if (sent?.at) {
     const at = new Date(sent.at).toTimeString().slice(0, 5);
-    return [...reads, note(t.dim, `done ${at}${sent.unfollowed ? `: ${UNFOLLOWED}` : ""}`)];
+    return [...reads, note(t.muted, `done ${at}${sent.unfollowed ? `: ${UNFOLLOWED}` : ""}`)];
   }
   return [
     ...reads,
@@ -71,16 +72,16 @@ export function shellBar(view) {
   const { bar: { term, title, keep, task }, overlay } = view.part;
   const t = theme();
   return div().flex().items_center().gap(8).size_full().px(12).bg(t.background)
-    .border_b(1).border_color(t.border).text_size(12)
+    .border_b(1).border_color(t.border).text_size(12).font_family(UI_FONT)
     .child(div().min_w(0).truncate().font_weight(600).text_color(t.foreground).child(title))
-    .child(div().flex_none().text_color(t.muted).child(term))
+    .child(div().flex_none().font_family(view.codeFont).text_color(t.muted).child(term))
     .child(div().flex_1())
     .children(controls(view, title, task))
     .when(keep, (el) => el.child(button("keep", "Keep as tab", "Give this agent its own pane", () => {
       closeOverlay(overlay);
       run("terminal.keep", { terminal: term });
     })))
-    .child(button("close", "✕", "Close (the agent keeps running)", () => closeOverlay(overlay)));
+    .child(iconButton("close", ICONS.close, "Close (the agent keeps running)", () => closeOverlay(overlay)));
 }
 
 export function openPr(url, cx) {

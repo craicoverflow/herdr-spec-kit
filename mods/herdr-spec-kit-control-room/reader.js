@@ -3,11 +3,14 @@
 
 import { div } from "gpui-kit";
 import { v_flex, Editor, EditorState } from "gpui-base";
-import { readTextFile, theme, settings, closeOverlay } from "herdr";
+import { readTextFile, theme, settings, fonts, closeOverlay } from "herdr";
 import { ask } from "./kit.js";
-import { button } from "./modal.js";
+import { ICONS, colors, iconButton, tab } from "./controls.js";
+import { UI_FONT, codeFont } from "./style.js";
 
 const LONGEST = 400000; // characters of one document
+
+let installed; // fonts(), listed once: it is not free
 
 async function load(doc, machine) {
   if (doc.kind !== "diff") {
@@ -31,12 +34,15 @@ export function openDoc(view, doc, machine, cx) {
     try {
       const value = await load(doc, machine);
       if (view.doc !== doc) return; // another was opened meanwhile
-      const t = theme();
+      const { syntax } = colors();
       view.code = EditorState.new({
         language: doc.kind === "diff" ? "diff" : "markdown",
         readonly: true,
         value: value.slice(0, LONGEST),
-        syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, heading: t.ansi4, code: t.ansi3, link: t.ansi6 },
+        syntax: {
+          keyword: syntax.keyword, string: syntax.string, comment: syntax.comment,
+          heading: syntax.heading, code: syntax.code, link: syntax.link,
+        },
       });
       view.opened?.(view.code);
     } catch (e) {
@@ -51,22 +57,22 @@ export function openDoc(view, doc, machine, cx) {
 /** What openDoc() read into `view`. */
 export function docBody(view) {
   return view.code
-    ? Editor.new(view.code).font_family(settings().font_family).text_size(settings().font_size)
+    ? Editor.new(view.code).font_family(codeFont(settings(), installed ??= fonts())).text_size(settings().font_size)
       .flex_1().min_h(0)
-    : div().p(16).text_size(12).text_color(theme().muted).child(view.error ?? "Reading…");
+    : div().p(16).font_family(UI_FONT).text_size(12).text_color(theme().muted).child(view.error ?? "Reading…");
 }
 
-export function reader(view, font) {
+export function reader(view) {
   const { reader: { title, docs, machine }, overlay } = view.part;
   const t = theme();
   const open = view.doc?.kind;
-  return v_flex().size_full().min_h(0).bg(t.background).font_family(font)
+  return v_flex().size_full().min_h(0).bg(t.background).font_family(UI_FONT)
     .child(div().flex().flex_none().items_center().gap(8).w_full().px(12).py(6).text_size(12)
       .border_b(1).border_color(t.border)
       .child(div().min_w(0).truncate().font_weight(600).text_color(t.foreground).child(title))
       .child(div().flex_1())
-      .children(docs.map((doc) => button(`tab-${doc.kind}`, doc.kind === open ? `● ${doc.label}` : doc.label,
-        null, (_e, cx) => openDoc(view, doc, machine, cx))))
-      .child(button("close", "✕", "Close (Esc)", () => closeOverlay(overlay))))
+      .children(docs.map((doc) => tab(`tab-${doc.kind}`, doc.label, doc.kind === open,
+        (_e, cx) => openDoc(view, doc, machine, cx))))
+      .child(iconButton("close", ICONS.close, "Close (Esc)", () => closeOverlay(overlay))))
     .child(docBody(view));
 }
