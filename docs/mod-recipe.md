@@ -38,7 +38,7 @@ Open it once after installing: that also starts the watcher behind the toasts.
 ## What it shows
 
 - **Graph:** one box per task, with its status and dependencies.
-- **Rail:** every run on every machine, and the agents that belong to none. ☰ shows or hides it.
+- **Rail:** every run on every machine, and the agents that belong to none. The menu button shows or hides it.
 - **Inspector:** click a task, or walk the graph with the arrow keys. Its actions, its worker's result for each
   acceptance criterion, what it needs, its attempts, and its brief, handoff and diff.
 - **Needs you:** a task waiting on you gets a button: Merge, Fix, Answer, Check (a manual gate) or Resume.
@@ -50,7 +50,7 @@ Open it once after installing: that also starts the watcher behind the toasts.
   space shows its own machine's run.
 - **Hover:** a task's title and what it is meant to deliver, from its brief.
 - **Shells:** click a selected task with a live agent again (or press Enter) to open that agent's terminal in a
-  dialog, and type in it. **Coordinator shell** in the header does the same for the coordinator. Close with ✕;
+  dialog, and type in it. **Coordinator shell** in the header does the same for the coordinator. Close with the × button;
   Esc goes to the terminal. The selected tab does not change.
 - **Actions:** in the inspector, only those the task can take now: Merge, Gate passed or failed, Answer, Retry,
   Request change, Add to scope, Run earlier or later, Stop, Escalate. What cannot be taken back asks first.
@@ -70,11 +70,25 @@ It follows the focused space's run until focus moves to another space.
 
 ## For developers
 
-- Source: `mods/herdr-spec-kit-control-room/` (`main.js` for the view, `rail.js`,
-  `inspector.js`, `modal.js` and `reader.js` for its parts, `start.js` to start agents, `kit.js` to run `hsk`,
-  `model.js` and `work.js` for the data, `layout.js` and `edges.js` for drawing).
-- Tests: `node --test mods/herdr-spec-kit-control-room/test/`.
-- Props: `{tasks_file}` opens on that run. `{fixture, fixture_prev?, select?}` draws a saved report instead
-  of a live one, for screenshots (`fixtures/control-room.json`), with a task selected. `{fps: true}` shows the frame monitor.
+- Source: `mods/herdr-spec-kit-control-room/`:
+  - `main.js` for the view; `rail.js`, `inspector.js`, `changes.js` (the review screen), `modal.js` and
+    `reader.js` for its parts.
+  - `start.js` to start agents, `kit.js` to run `hsk`, `model.js`, `work.js` and `review.js` for the data,
+    `layout.js`, `edges.js` and `screen.js` for drawing.
+  - `style.js`: fonts, the dark and light palettes (contrast tested), diff tints, syntax colours, durations and
+    the Reduce Motion parser. No Herdr imports.
+  - `highlight.js`: a line tokenizer for 10 languages and the changed words of a diff line. No Herdr imports.
+  - `controls.js`: the shared buttons, tabs and icon buttons. `icons/` holds their one-colour SVGs.
+- Tests: `node --test mods/herdr-spec-kit-control-room/test/*.test.js`.
+- Props:
+  - `{tasks_file}` opens on that run.
+  - `{fixture, fixture_prev?, select?}` draws a saved report instead of a live one, for screenshots
+    (`fixtures/control-room.json`), with a task selected.
+  - `{changes_fixture}` draws the review screen from a saved JSON file (`fixtures/changes.json`,
+    `fixtures/changes-5000.json`). It runs no `hsk` and writes no shared comments.
+  - `{reduce_motion: true}` or `false` sets Reduce Motion instead of reading
+    `defaults read com.apple.universalaccess reduceMotion`.
+  - `{fps: true}` shows the frame monitor. The graph then pans and zooms, and the review screen scrolls its
+    diff, so the frame budget can be measured.
 
 More on the run itself is in [run.md](run.md#control-room).
