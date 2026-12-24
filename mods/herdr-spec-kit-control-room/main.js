@@ -1369,7 +1369,7 @@ export default class ControlRoom extends View {
       .children(this.events.map((row) => div().id(`event-${row.key}`).flex().flex_none().items_center()
         .gap(8).w_full().h(18)
         .opacity(this.entering.has(row.key) ? 0 : 1).transition("opacity", MOTION.ticker)
-        .child(div().flex_none().text_color(t.muted).child(row.time))
+        .child(div().flex_none().w(52).text_color(t.muted).child(row.time)) // Geist's digits differ in width
         .child(div().flex_none().w(36).font_family(this.codeFont).text_color(t.muted).child(row.task))
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(row.text))));
   }
