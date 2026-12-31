@@ -10,3 +10,5 @@ plans/
 # written by `herdr-app check`
 mods/herdr-spec-kit-control-room/gpui-kit.d.ts
 mods/herdr-spec-kit-control-room/jsconfig.json
+mods/herdr-chat/gpui-kit.d.ts
+mods/herdr-chat/jsconfig.json
