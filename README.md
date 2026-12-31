@@ -224,6 +224,22 @@ It installs itself when a Claude Code session starts (`hsk mod install` does it 
 `herdr-app do mod.open '{"name":"herdr-spec-kit-control-room"}'`, a dialog over your work; a toast tells you
 when a run needs you. Its buttons run `hsk` directly, with no coordinator and no tokens. More in [docs/run.md](docs/run.md#control-room).
 
+## Chat (experimental)
+
+`mods/herdr-chat` is a chat window for Claude Code in Herdr, in place of its terminal interface: streamed replies,
+edits as diffs, a card for each permission, question and plan, `/` and `@` completion, images, messages queued for the
+end of the turn, and a list of running chats. Each chat runs `claude` in its own `hc` terminal under your own login, so
+it goes on when the window closes, and it can move to a terminal tab and back.
+
+It needs Node.js 22 or newer. It does not install itself. From a clone of this repo:
+
+```sh
+ln -s "$PWD/mods/herdr-chat" ~/.config/herdr-app/mods/herdr-chat
+```
+
+Then open "Chat in a tab" from Herdr's command palette. Not there yet: other agents, chats on other machines, and a
+notification when a closed chat needs you.
+
 ## Status
 
 `plan` and `build` are built around the tasks-file contract, which `skills/run/scripts/tasks.py`

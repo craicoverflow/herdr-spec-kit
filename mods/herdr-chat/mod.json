@@ -1,0 +1,10 @@
+{
+  "place": "none",
+  "title": "Chat",
+  "focusable": true,
+  "overlay": { "kind": "dialog", "width": 0.9, "height": 0.92 },
+  "palette": [
+    { "title": "Chat in a tab", "command": "tab.new", "args": { "mod": "herdr-chat", "name": "Chat" }, "words": "claude agent talk conversation new" },
+    { "title": "Chat over your work", "command": "mod.open", "args": { "name": "herdr-chat" }, "words": "claude agent talk conversation" }
+  ]
+}

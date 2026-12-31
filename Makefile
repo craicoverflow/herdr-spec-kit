@@ -11,4 +11,4 @@ $(PY_TESTS):
 	python3 -m unittest discover -s tests -p $@.py -v
 
 test-mod:
-	node --test mods/herdr-spec-kit-control-room/test/*.test.js
+	node --test mods/herdr-spec-kit-control-room/test/*.test.js mods/herdr-chat/test/*.test.js
