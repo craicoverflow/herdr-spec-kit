@@ -226,19 +226,28 @@ when a run needs you. Its buttons run `hsk` directly, with no coordinator and no
 
 ## Chat (experimental)
 
-`mods/herdr-chat` is a chat window for Claude Code in Herdr, in place of its terminal interface: streamed replies,
-edits as diffs, a card for each permission, question and plan, `/` and `@` completion, images, messages queued for the
-end of the turn, and a list of running chats. Each chat runs `claude` in its own `hc` terminal under your own login, so
-it goes on when the window closes, and it can move to a terminal tab and back.
+`mods/herdr-chat` is a chat window for Claude Code and agy (Antigravity's CLI) in Herdr, in place of their terminal
+interfaces: streamed replies, edits as diffs, a card for each permission, question and plan, `/` and `@` completion,
+images, messages queued for the end of the turn, and a list of running chats. You pick the agent when you start a chat;
+agy is offered when it is installed. Each chat runs `claude` or `agy acp` in its own `hc` terminal under your own login,
+so it goes on when the window closes, and it can move to a terminal tab and back.
 
-It needs Node.js 22 or newer. It does not install itself. From a clone of this repo:
+When a chat you are not looking at needs you, or finishes a turn, Herdr shows a notice and plays its usual sound. The
+notice says which chat and what it wants; a click opens the chat window there. While Herdr itself is covered or
+minimized the sound comes at once and the notice waits until you can see it. Sounds follow Herdr's Settings > Alerts.
+
+Before the first chat in a folder the window asks whether you trust it, because a project's own hooks run in a chat
+without asking, with either agent. A few things differ with agy: you can also set its effort; its "Allow" is for one
+time only, since it offers no lasting one; and a "no" ends its turn, so what you type instead starts the next one.
+
+It needs Node.js 22 or newer, and agy 1.6.4 is the version it was made with. It does not install itself. From a clone
+of this repo:
 
 ```sh
 ln -s "$PWD/mods/herdr-chat" ~/.config/herdr-app/mods/herdr-chat
 ```
 
-Then open "Chat in a tab" from Herdr's command palette. Not there yet: other agents, chats on other machines, and a
-notification when a closed chat needs you.
+Then open "Chat in a tab" from Herdr's command palette. Not there yet: Codex, and chats on other machines.
 
 ## Status
 

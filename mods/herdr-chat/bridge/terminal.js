@@ -1,6 +1,6 @@
 // The bridge's own terminal: a plain log of the conversation, the status Herdr reads, and typed words. Pure.
 
-import { titleOf } from "../transcript.js";
+import { lastWords, titleOf } from "../transcript.js";
 
 const ESC = "\x1b";
 const START = `${ESC}[200~`, END = `${ESC}[201~`;
@@ -8,7 +8,7 @@ const START = `${ESC}[200~`, END = `${ESC}[201~`;
 /** Text safe to print: a tool's output must not be able to steer the terminal. */
 export const plain = (text) => String(text ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 
-/** The OSC 7501 report of what a conversation is doing. */
+/** The OSC 7501 report of what a conversation is doing. title: the chat. msg: what it waits for, or how its last turn went. */
 export function statusReport(conversation) {
   const { meta, asks } = conversation;
   const ask = asks[0];
@@ -16,8 +16,10 @@ export function statusReport(conversation) {
     : meta.state === "ended" ? "done" : "idle";
   const fields = [`state=${state}`, "app=herdr-chat"];
   if (ask) fields.push(`kind=${ask.kind === "questions" ? "question" : "permission"}`);
-  const msg = ask?.title ?? titleOf(conversation);
-  if (msg) fields.push(`msg=${Buffer.from(plain(msg).slice(0, 200), "utf8").toString("base64")}`);
+  const title = titleOf(conversation);
+  const add = (name, text) => { if (text) fields.push(`${name}=${Buffer.from(plain(text).slice(0, 200), "utf8").toString("base64")}`); };
+  add("msg", ask?.title ?? ((state !== "working" && lastWords(conversation)) || title));
+  add("title", title);
   return `${ESC}]7501;${fields.join(":")}${ESC}\\`;
 }
 
