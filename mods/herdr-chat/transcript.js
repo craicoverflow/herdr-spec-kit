@@ -95,15 +95,27 @@ export function toolMeta(item) {
   return { waiting: "Needs you", stopped: "Stopped", declined: "Declined", error: "Failed" }[item.state] ?? "";
 }
 
-/** What became of a message, when that is worth saying. */
-export const sendState = (item) => ({
-  held: "Sends when this turn ends", sending: "Sending…", queued: "Claude reads this at its next step", failed: item.error || "Not sent",
+/** What became of a message, when that is worth saying. agent: its name. */
+export const sendState = (item, agent = "Claude") => ({
+  held: "Sends when this turn ends", sending: "Sending…", queued: `${agent} reads this at its next step`, failed: item.error || "Not sent",
 }[item.state] ?? "");
 
 export function titleOf(conversation) {
   const first = conversation.items.find((i) => i.kind === "user" && i.text)?.text;
   const text = conversation.meta.title || first?.split("\n").find((l) => l.trim());
   return text ? (text.length > 80 ? `${text.slice(0, 79)}…` : text) : "New chat";
+}
+
+/** How the last turn went, in a line: the start of the agent's answer, or "Error: " and why. "" when it said nothing. */
+export function lastWords({ items }) {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const { kind, text, tone } = items[i];
+    if (kind === "user") break;
+    if (kind === "note" && tone === "error") return `Error: ${text.split("\n")[0]}`;
+    const line = kind === "text" && text.split("\n").find((l) => /[\p{L}\p{N}]/u.test(l) && !/^\s*(```|~~~)/.test(l));
+    if (line) return line.replace(/^(\s|#+ |> |[-*] )+/, "").replace(/\[([^\]]+)\]\([^)\s]*\)/g, "$1").replace(/\*\*|`/g, "").trim();
+  }
+  return "";
 }
 
 /** "36k of 1M (4%)" */
@@ -126,7 +138,7 @@ export const MODES = [
   { value: "auto", name: "Auto", about: "A safety check decides what needs you" },
   { value: "plan", name: "Plan", about: "Reads and plans, changes nothing" },
 ];
-export const modeName = (mode) => MODES.find((m) => m.value === mode)?.name
+export const modeName = (mode, modes = MODES) => modes.find((m) => m.value === mode)?.name
   ?? { manual: "Ask first", bypassPermissions: "Never ask", dontAsk: "Deny unless allowed" }[mode] ?? "Default";
 
 /**

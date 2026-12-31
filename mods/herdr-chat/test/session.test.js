@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { Session, claudeArgs, editPreview } from "../bridge/session.js";
+import { claudeArgs } from "../bridge/claude-agent.js";
+import { editPreview } from "../bridge/preview.js";
+import { Session } from "../bridge/session.js";
 import { Conversation } from "../conversation.js";
 
 const FAKE = [process.execPath, fileURLToPath(new URL("./fake-claude.js", import.meta.url))];

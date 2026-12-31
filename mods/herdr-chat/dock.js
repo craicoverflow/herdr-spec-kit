@@ -1,4 +1,4 @@
-// The card above the composer: what Claude waits on, whole enough to decide, and the ways to answer it.
+// The card above the composer: what the agent waits on, whole enough to decide, and the ways to answer it.
 
 import { div } from "gpui-kit";
 import { TextView, h_flex, v_flex } from "gpui-base";
@@ -21,7 +21,7 @@ function body(ask) {
 }
 
 /**
- * The questions of an AskUserQuestion. picks: Map of question to the Set of labels chosen so far.
+ * The agent's questions. picks: Map of question to the Set of labels chosen so far.
  * One question with one choice is answered by the click; anything else collects first.
  */
 function questions(ask, picks, on) {
@@ -58,8 +58,8 @@ export function trustCard(folder, on) {
 export const answeredAll = (ask, picks) => ask.questions.every((q) => picks.get(q.question)?.size);
 export const needsSend = (ask) => ask.questions.length > 1 || ask.questions.some((q) => q.multi);
 
-/** ask: asks.js's card. more: how many wait behind it. busy: its answer is on its way. on: {answer, pick, submit}. */
-export function askCard({ ask, more, picks, busy, on }) {
+/** ask: asks.js's card. agent: its name. more: how many wait behind it. busy: its answer is on its way. on: {answer, pick, submit}. */
+export function askCard({ ask, agent, more, picks, busy, on }) {
   const p = colors(), { t } = p;
   const look = p.status.amber;
   const say = (label, answer, variant, tooltip) => button(`ask-${label}`, label, (cx) => on.answer(ask, answer, cx), { variant, off: busy, tooltip });
@@ -82,7 +82,7 @@ export function askCard({ ask, more, picks, busy, on }) {
     .child(h_flex().w_full().gap(8).items_center()
       .child(icon("alert", look.text, 14))
       .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(t.foreground)
-        .child(ask.kind === "questions" ? "Claude has a question" : ask.title))
+        .child(ask.kind === "questions" ? `${agent} has a question` : ask.title))
       .when(more, (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child(`${more} more after this`))))
     .when(ask.reason, (el) => el.child(div().w_full().text_size(12).text_color(t.muted).whitespace_normal().child(ask.reason)))
     .child(ask.kind === "questions" ? questions(ask, picks, on) : body(ask))

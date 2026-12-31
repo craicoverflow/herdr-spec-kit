@@ -1,5 +1,5 @@
 // One row of the transcript, as a view of its own: a new token redraws this row and nothing else.
-// props: {row (transcript.js), open, full, still, on: {toggle, copy, whole, unsend}}.
+// props: {row (transcript.js), agent (its name), open, full, still, on: {toggle, copy, whole, unsend}}.
 
 import { View, div } from "gpui-kit";
 import { TextView, h_flex, v_flex } from "gpui-base";
@@ -24,9 +24,9 @@ export class Row extends View {
   }
 }
 
-function said({ row: { item }, on }) {
+function said({ row: { item }, agent, on }) {
   const p = colors(), { t } = p;
-  const state = sendState(item);
+  const state = sendState(item, agent);
   const failed = item.state === "failed";
   return v_flex().w_full().pt(14).pb(6).gap(4)
     .child(v_flex().w_full().px(12).py(9).gap(4).rounded(10).bg(t.raised)

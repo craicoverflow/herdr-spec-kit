@@ -137,12 +137,16 @@ test("typing, keys and Esc in the terminal", () => {
 });
 
 test("the status says what the person must do, and a title cannot break out of it", () => {
-  const decode = (s) => Buffer.from(/msg=([^\x1b:]*)/.exec(s)[1], "base64").toString();
+  const decode = (s, field = "msg") => Buffer.from(new RegExp(`${field}=([^\x1b:]*)`).exec(s)[1], "base64").toString();
   const blocked = statusReport({ items: [], meta: { state: "requires_action" }, asks: [{ kind: "command", title: "Run \x1b]0;x\x07" }] });
   assert.match(blocked, /^\x1b\]7501;state=blocked:app=herdr-chat:kind=permission:msg=/);
   assert.equal(decode(blocked), "Run ]0;x");
   const working = statusReport({ items: [{ kind: "user", text: "Fix the build\nplease" }], meta: { state: "running" }, asks: [] });
   assert.match(working, /state=working/);
   assert.equal(decode(working), "Fix the build");
+  const items = [{ kind: "user", text: "Fix the build" }, { kind: "text", text: "Done: it builds.\nMore" }];
+  const idle = statusReport({ items, meta: { state: "idle" }, asks: [] });
+  assert.deepEqual([decode(idle), decode(idle, "title")], ["Done: it builds.", "Fix the build"]);
+  assert.equal(decode(statusReport({ items, meta: { state: "running" }, asks: [{ kind: "command", title: "Run it" }] }), "title"), "Fix the build");
   assert.equal(plain("a\x1b[2Jb\tc\nd"), "a[2Jb\tc\nd");
 });

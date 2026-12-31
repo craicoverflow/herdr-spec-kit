@@ -23,17 +23,17 @@ const until = async (what, check) => {
   throw new Error(`never: ${what}`);
 };
 
-async function start(t) {
+async function start(t, agent = "claude") {
   const state = mkdtempSync(join(tmpdir(), "herdr-chat-"));
   const child = spawn(process.execPath, [here("../bridge/bridge.js"), "--chat", "c1", "--cwd", state,
-    "--claude", JSON.stringify([process.execPath, here("./fake-claude.js")])], { env: { ...process.env, HERDR_CHAT_STATE: state } });
+    "--agent", agent, "--argv", JSON.stringify([process.execPath, here(`./fake-${agent}.js`)])], { env: { ...process.env, HERDR_CHAT_STATE: state } });
   t.after(() => child.kill("SIGKILL"));
   let screen = "", errors = "";
   child.stdout.on("data", (d) => { screen += d; });
   child.stderr.on("data", (d) => { errors += d; });
   const file = join(state, "c1.json");
   await until(`the bridge's file ${errors}`, () => existsSync(file));
-  return { child, file, info: JSON.parse(readFileSync(file, "utf8")), screen: () => screen };
+  return { child, state, file, info: JSON.parse(readFileSync(file, "utf8")), screen: () => screen };
 }
 
 /** A window: a client-side socket and a conversation fed by it. */
@@ -129,7 +129,20 @@ test("what hc sends to its terminal is a message, and its status is reported", a
   assert.equal(w.conversation.items[0].text, "from\nanother agent");
   await until("the log", () => screen().includes("You said: from"));
   assert.match(screen(), /7501;state=working/);
-  assert.match(screen().slice(screen().lastIndexOf("7501;")), /^7501;state=idle/);
+  await until("the last status", () => screen().slice(screen().lastIndexOf("7501;")).startsWith("7501;state=idle"));
+});
+
+test("a chat with agy: its own id for the conversation, and what to offer next time, are written down", async (t) => {
+  const { state, file, info } = await start(t, "agy");
+  const w = await dial(info);
+  assert.equal((await w.ask({ t: "send", id: randomUUID(), text: "hello" })).ok, true);
+  await until("the answer", () => w.conversation.items.length === 2 && w.conversation.meta.state === "idle");
+  assert.deepEqual({ ...JSON.parse(readFileSync(file, "utf8")), session: null }, { ...info, session: null });
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).session, "s-new");
+  assert.equal((await w.ask({ t: "effort", effort: "low" })).ok, true);
+  await until("the new effort", () => w.conversation.meta.effort === "low");
+  const { models, modes } = JSON.parse(readFileSync(join(state, "agy.options"), "utf8"));
+  assert.deepEqual([models.map((m) => m.value), modes.map((m) => m.value)], [["fast", "deep"], ["default", "accept-edits", "auto", "plan"]]);
 });
 
 test("stopping ends claude, and takes the address away", async (t) => {

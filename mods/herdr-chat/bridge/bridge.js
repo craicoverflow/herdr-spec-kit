@@ -1,16 +1,18 @@
 #!/usr/bin/env node
-// One chat's own process: Claude Code on one side, any number of chat windows on the other. It runs in an hc
+// One chat's own process: its agent on one side, any number of chat windows on the other. It runs in an hc
 // terminal, so it outlives the window, shows in `hc ls` with its status, and takes `hc send` like any agent.
 //
-//   node bridge.js --chat <id> --cwd <folder> [--resume <session>] [--model m] [--mode m] [--effort e]
+//   node bridge.js --chat <id> --cwd <folder> [--agent claude | agy] [--resume <session>] [--model m] [--mode m] [--effort e]
 //
-// It writes <state>/<chat>.json (this user only): where to connect and with what token.
+// It writes <state>/<chat>.json (this user only): where to connect and with what token. For an agent that says what
+// it can be set to, also <state>/<agent>.options: what to offer before the next chat with it starts.
 
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { AGENTS } from "../agents.js";
 import { isMain } from "./cli.js";
 import { serve } from "./ws.js";
 import { Session } from "./session.js";
@@ -25,10 +27,11 @@ export async function run(opts, { stdin = process.stdin, stdout = process.stdout
   const file = join(dir, `${opts.chat}.json`);
   const token = randomBytes(24).toString("hex");
   const clients = new Set();
-  let lastReport = "";
+  let lastReport = "", lastOptions = null, server = null, info = null;
 
   const session = new Session(opts, {
     events: (seq, events) => {
+      if (session) keep(); // before a window can ask about it
       const text = JSON.stringify({ t: "events", seq, events });
       for (const client of clients) client.send(text);
       for (const line of terminalLines(events, session?.conversation)) stdout.write(`${line}\r\n`);
@@ -37,7 +40,7 @@ export async function run(opts, { stdin = process.stdin, stdout = process.stdout
     exit: (code, why) => {
       rmSync(file, { force: true });
       const failed = code !== 0 && !session.stopping;
-      if (failed) writeFileSync(join(dir, `${opts.chat}.log`), `${why || `Claude Code stopped with code ${code}`}\n`, { mode: 0o600 });
+      if (failed) writeFileSync(join(dir, `${opts.chat}.log`), `${why || `${session.words.program} stopped with code ${code}`}\n`, { mode: 0o600 });
       setTimeout(() => {
         server.close();
         process.exit(failed ? 1 : 0);
@@ -51,6 +54,20 @@ export async function run(opts, { stdin = process.stdin, stdout = process.stdout
     if (text !== lastReport) stdout.write(lastReport = text);
   }
 
+  function save(path, value) {
+    writeFileSync(`${path}.${process.pid}`, JSON.stringify(value), { mode: 0o600 });
+    renameSync(`${path}.${process.pid}`, path);
+  }
+
+  // What comes to be known as the agent starts: its id for the conversation, and what it offers.
+  function keep() {
+    if (info && info.session !== session.id) save(file, info = { ...info, session: session.id });
+    const { models, modes, provider } = session.conversation.meta;
+    if (!modes || models === lastOptions) return;
+    lastOptions = models;
+    save(join(dir, `${provider}.options`), { models, modes });
+  }
+
   const actions = {
     send: (m) => session.send(m),
     unsend: (m) => ({ text: session.unsend(m.id) }),
@@ -58,11 +75,12 @@ export async function run(opts, { stdin = process.stdin, stdout = process.stdout
     interrupt: () => session.interrupt(),
     mode: (m) => session.setMode(m.mode),
     model: (m) => session.setModel(m.model),
+    effort: (m) => session.setEffort(m.effort),
     full: (m) => ({ text: session.full.get(m.id) ?? null }),
     stop: () => session.stop(),
   };
 
-  const server = await serve({
+  server = await serve({
     token,
     onClient: (client) => {
       client.onText = async (text) => {
@@ -89,9 +107,8 @@ export async function run(opts, { stdin = process.stdin, stdout = process.stdout
 
   session.loadHistory();
   session.start();
-  const info = { v: 1, chat: opts.chat, port: server.port, token, pid: process.pid, terminal: process.env.HC_TERMINAL_ID ?? null, session: session.id, cwd: opts.cwd };
-  writeFileSync(`${file}.${process.pid}`, JSON.stringify(info), { mode: 0o600 });
-  renameSync(`${file}.${process.pid}`, file);
+  info = { v: 1, chat: opts.chat, port: server.port, token, pid: process.pid, terminal: process.env.HC_TERMINAL_ID ?? null, session: session.id, cwd: opts.cwd };
+  save(file, info);
 
   // Words typed or pasted into the terminal, as `hc send` does, are a message.
   if (stdin.isTTY) {
@@ -118,11 +135,12 @@ export async function run(opts, { stdin = process.stdin, stdout = process.stdout
 if (isMain(import.meta.url)) {
   const { values } = parseArgs({ options: {
     chat: { type: "string" }, cwd: { type: "string" }, resume: { type: "string" }, model: { type: "string" },
-    mode: { type: "string" }, effort: { type: "string" }, claude: { type: "string" },
+    mode: { type: "string" }, effort: { type: "string" }, agent: { type: "string", default: "claude" },
+    argv: { type: "string" }, // a stand-in for the agent's program, as JSON
   } });
-  if (!/^[a-z0-9-]{1,40}$/.test(values.chat ?? "") || !values.cwd) {
-    console.error("usage: bridge.js --chat <id> --cwd <folder> [--resume <session>] [--model m] [--mode m] [--effort e]");
+  if (!/^[a-z0-9-]{1,40}$/.test(values.chat ?? "") || !values.cwd || !Object.hasOwn(AGENTS, values.agent)) {
+    console.error("usage: bridge.js --chat <id> --cwd <folder> [--agent claude | agy] [--resume <session>] [--model m] [--mode m] [--effort e]");
     process.exit(2);
   }
-  await run({ ...values, argv: values.claude ? JSON.parse(values.claude) : undefined });
+  await run({ ...values, argv: values.argv ? JSON.parse(values.argv) : undefined });
 }

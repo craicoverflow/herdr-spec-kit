@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Wire } from "../wire.js";
-import { completing, contextText, foldTitle, keepBreaks, modelName, rank, rowsOf, sendState, titleOf, toolMeta } from "../transcript.js";
+import { completing, contextText, foldTitle, keepBreaks, lastWords, modelName, rank, rowsOf, sendState, titleOf, toolMeta } from "../transcript.js";
 
 /** A bridge that the test plays by hand: each connection is {say(message), cut(), heard}. */
 function bridge() {
@@ -158,6 +158,16 @@ test("the small print", () => {
   assert.deepEqual(["claude-haiku-4-5-20251001", "claude-opus-5-6", "claude-fable-5", "claude-opus-5-6[1m]", "my-model", null].map(modelName),
     ["Haiku 4.5", "Opus 5.6", "Fable 5", "Opus 5.6 (1M)", "my-model", "Default model"]);
   assert.equal(titleOf({ meta: {}, items: [{ kind: "user", text: "\nFix it\nplease" }] }), "Fix it");
+});
+
+test("how a turn went, in a line", () => {
+  const last = (...items) => lastWords({ items: [{ kind: "user", text: "Go" }, ...items] });
+  assert.equal(last({ kind: "text", text: "\n## **All** `my_test` files pass\nand more" }), "All my_test files pass");
+  assert.equal(last({ kind: "text", text: "Done: see [`a.txt`](file:///p/a.txt) and x[1] (new)" }), "Done: see a.txt and x[1] (new)");
+  assert.equal(last({ kind: "text", text: "First" }, { kind: "tool" }, { kind: "text", text: "```js\nlet x\n```" }), "let x");
+  assert.equal(last({ kind: "text", text: "First" }, { kind: "note", tone: "error", text: "Out of quota\nmore" }), "Error: Out of quota");
+  assert.equal(last({ kind: "text", text: "First" }, { kind: "note", tone: "quiet", text: "Stopped" }), "First");
+  assert.equal(lastWords({ items: [{ kind: "text", text: "Old" }, { kind: "user", text: "Go" }] }), "");
 });
 
 test("what is being completed", () => {

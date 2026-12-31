@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 
 const out = (m) => process.stdout.write(`${JSON.stringify(m)}\n`);
 const args = process.argv.slice(2);
+process.stdout.write("null\n"); // as a hook of the person's own can print anything
 const session = args[args.indexOf("--resume") + 1] && args.includes("--resume") ? args[args.indexOf("--resume") + 1] : args[args.indexOf("--session-id") + 1];
 let n = 0, turn = null;
 const waiting = new Map();
